@@ -121,6 +121,7 @@ server\data\          entity names, UI icons/art, command names
 server\state-cache.json  created at runtime (learnt state; safe to delete)
 server\keys-key1.bin  created at runtime (packet key read from the game)
 shared\               tunnel framing helpers
+AI-BUILD-PROMPT.txt   complete AI rebuild / fork brief
 
 Credits / notes
 ---------------

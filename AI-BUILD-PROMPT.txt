@@ -1,0 +1,793 @@
+================================================================================
+PETIT PLANET LOCAL PACKET COMPANION - COMPLETE AI REBUILD / FORK PROMPT
+================================================================================
+
+HOW TO USE THIS FILE
+--------------------
+Paste this entire file into an AI coding agent (Claude Code, Codex, Cursor,
+Devin, etc.) together with this extracted tool folder, or give the agent this
+file and tell it to build the project from scratch. It is written as a
+self-contained system brief + engineering specification + task prompt.
+
+The shipped build described here is the NA packet-companion build. It does
+NOT contain any region selector, manual key importer, key exporter, or stored
+key files. It reads the packet-XOR key live from the locally running game at
+runtime, exactly as the original project does. Sections marked "FORK NOTES"
+explain how to add region support or fork the tool for a different build.
+
+================================================================================
+1. MISSION AND HARD CONSTRAINTS
+================================================================================
+Build (or upgrade) a portable, local-only Windows desktop companion for the
+game Petit Planet. It captures the game's own UDP traffic on the player's PC,
+decrypts and parses the game's protocol, shows a localhost dashboard, and can
+inject crafted game requests for automation:
+
+  - live creature radar / scene entity table with names, icons, rarity, shiny
+  - capture log with DotGG creature icons / names / rarity stars / shiny sparkle
+  - automatic capture with adaptive max-safe-rate pacing and pipelining
+  - auto cook and auto eat (stamina-driven), with automatic "I'm Stuck" recovery
+  - auto sell creatures only (fish / shellfish & critters / insects), batches of
+    99, shiny/radiant included, plus optional periodic auto sell every 1-10 h
+  - fast travel points learned from the player's real teleports, label/delete/go
+  - hidden auto scene refresh and rapid 5001 sync (stealth resync, no loading
+    screen), engines implemented but their dashboard cards intentionally hidden
+  - debug mode with diagnostics, packet trace, copy/share debug log
+
+Non-negotiable constraints for this NA build:
+  1. Windows 10/11 x64 only. No Node.js install required: runtime\node.exe is
+     bundled. If runtime\node.exe is missing, fall back to "node" on PATH.
+  2. Pure Node.js ESM, zero third-party npm dependencies. package.json has
+     "type": "module" and engines.node >= 22.15.0. Only Node built-ins.
+  3. Everything stays on 127.0.0.1. Local relay TCP 9443 (or relayPort),
+     local dashboard HTTP 8787 (or PP_HTTP). No remote service, no telemetry,
+     no account/UID/Discord ID entry. Player identity comes from game packets.
+  4. Packet-based cheat logic only. The ONLY game process memory access is the
+     one-time/per-session read of the 4096-byte packet XOR key table from
+     GameAssembly.dll using ReadProcessMemory (no injection, no writes).
+  5. Administrator/UAC is required because WinDivert kernel capture driver and
+     cross-process memory reads need elevation. Start and Stop scripts
+     self-elevate.
+  6. Keep the folder portable: all paths relative to the tool root; config is
+     client-config.json at root; runtime state is server\state-cache.json;
+     runtime key cache is server\keys-key1.bin.
+  7. Fresh profile: client-config.json ships with blank token, no gameUid, no
+     saved account data, no state-cache.json, no log files. First start
+     generates a random local tunnel token.
+  8. Do not re-add removed features unless explicitly asked: manual key
+     import/export/region UI, catch category filters, "Cook anywhere", auto
+     gather/water UI cards, auto-sell shiny skipping. (Auto cook must still
+     never consume shiny/radiant ingredients; auto sell DOES sell shiny/radiant
+     creatures.)
+
+================================================================================
+2. TOP-LEVEL ARCHITECTURE AND DATA FLOW
+================================================================================
+Flow:
+
+  PetitPlanet.exe
+      |  UDP to game server (typically dst port 5341)
+      v
+  WinDivert driver + windivert-pipe.exe helper
+      |  intercepts process UDP packets; original outbound packets are dropped
+      v
+  client\local-proxy.js  (Node)
+      |  - polls the game process's UDP sockets every ~750 ms
+      |  - builds WinDivert filter: process UDP source ports + dst port 5341
+      |  - exchanges newline-delimited JSON tunnel messages with relay
+      |  - periodically runs client\helpers\read-key.ps1 and sends key table
+      v
+  local TCP 127.0.0.1:9443  (server\src\relay.js)
+      |  - verifies {"type":"hello","token":...}
+      |  - forwards c2s/s2c UDP payloads to/from the real game server
+      |  - relay's own UDP egress uses local ports 40000-40099; proxy excludes
+      |    that range to avoid capturing its own relay traffic
+      |  - feeds every payload through decoder (KCP -> XOR -> frames -> protobuf)
+      |  - decoder state drives dashboard, automation and injected frames
+      |  - injected frames are appended as an extra game frame in the payload of
+      |    the next c2s UDP datagram / KCP message (game server parses frames
+      |    sequentially in one message)
+      v
+  server\src\page.js  dashboard HTTP 127.0.0.1:8787
+      |  - serves single-page UI and /ui/* local art
+      |  - /api/* JSON endpoints for state + toggles + actions
+      v
+  Browser (opened by Start-PetitPlanet.cmd)
+
+Startup sequence (Start-PetitPlanet.cmd):
+  1. Uses PowerShell to read client-config.json; if token blank, writes a
+     GUID 'N' token (32 hex chars).
+  2. If not elevated (net session fails), relaunches itself with UAC RunAs and
+     arg "elevated"; exits parent.
+  3. Elevated: picks bundled runtime\node.exe else PATH node. Reads
+     server\tools\read-config.cjs output (token=..., gameProcess=...,
+     relayPort=...). Defaults gameProcess=PetitPlanet, port 9443, http 8787.
+     Env overrides: PP_PORT, PP_HTTP, PP_RELAY_ONLY, PP_SKIP_STOP.
+  4. Unless PP_SKIP_STOP: kills existing node.exe whose CommandLine matches
+     relay\.js or local-proxy\.js.
+  5. Starts relay hidden: node server\src\relay.js --host 127.0.0.1 --port
+     <port> --http-port <http>, stdout/stderr to server\relay.log and
+     server\relay.err.log. Waits up to ~10 s polling http://127.0.0.1:<http>/
+     api/state.
+  6. Unless PP_RELAY_ONLY: starts proxy hidden: node client\local-proxy.js
+     --server 127.0.0.1 --port <port> --plain --token <token> --process
+     <gameProcess>, stdout/stderr to client\client.log / client.err.log.
+  7. Opens browser to dashboard.
+
+Stop-PetitPlanet.cmd self-elevates and kills relay/local-proxy node processes
+and windivert-pipe.exe.
+
+================================================================================
+3. WIRE PROTOCOL REAL ENGINEERING NOTES
+================================================================================
+3.1 Tunnel protocol (newline-delimited JSON over TCP; optional TLS):
+  C->S {"type":"hello","token":"<token>"}
+  S->C {"type":"welcome","version":1} | {"type":"error","message":"..."}
+  C->S {"type":"c2s","src","sport","dst","dport","data":"<base64 UDP payload>"}
+  S->C {"type":"s2c","src","sport","dst","dport","data":"<base64 UDP payload>"}
+  C->S {"type":"status"} -> S->C {"type":"status", ...counters}
+  C->S {"type":"key","key":"<base64 key1>","key2":"<base64 key2>","flag":<n>}
+  Relay has --plain, --tls-cert/--tls-key, --flow-idle-ms, --udp-bind-port,
+  --http-port, --dump <jsonl>, --verbose, --no-decoder. Default binds
+  127.0.0.1 and only accepts configured token.
+
+3.2 WinDivert proxy (client/local-proxy.js):
+  - Default helper client\helpers\windivert\windivert-pipe.exe.
+  - WinDivert network layer cannot filter by processId, so the proxy asks
+    Windows via PowerShell for UDP sockets owned by the game process, then
+    constructs a WinDivert filter combining those local UDP source ports with
+    a constant destination-port guard (default 5341, --bootstrap-port /
+    --game-port / --no-bootstrap). It also excludes relay reserved source
+    ports 40000-40099.
+  - Outbound game packets matching the filter are read from the helper, sent
+    to relay as c2s, and dropped locally (the original packet must not also go
+    to the real server). Relay replies arrive as s2c and are rebuilt as
+    inbound IP/UDP packets with shared\ip-udp.js buildIpPacket and injected via
+    the WinDivert helper.
+  - Poll process UDP ports every --refresh-ms (default 750 ms); helper must be
+    started before game login because an already-established socket needs a
+    restart/relogin.
+  - Every ~2 s pumpGameKey() runs client\helpers\read-key.ps1 (PowerShell) and
+    when the signature changes sends a type "key" tunnel message. Script
+    returns one JSON line:
+      {"pid":N,"base":"0x...","flag":N,"key1":"<b64>","key2":"<b64>"}
+    Runs with 15 s timeout; failures are logged and retried.
+
+3.3 Live XOR key read (client/helpers/read-key.ps1):
+  - Embedded C# class PPKeyReader: OpenProcess(PROCESS_VM_READ|QUERY_INFORMATION),
+    ReadProcessMemory, CloseHandle.
+  - Finds process "PetitPlanet" and module "GameAssembly.dll"; base address is
+    module BaseAddress.
+  - RVAs in current NA build:
+      key1 slot  GameAssembly.dll + 0x53155E8
+      key2 slot  GameAssembly.dll + 0x53155F0
+      selector byte          + 0x530FE40
+  - Each slot points to an IL2CPP System.Byte[] array:
+      at array pointer + 0x18: int64 length
+      at array pointer + 0x20: raw bytes
+    Observed length 4096 bytes. Selector/flag byte observed always 0 in NA.
+  - Decoder uses key1 XOR stream: out[i] = in[i] ^ key1[i % key1.length],
+    index resets to 0 for EVERY logical KCP message (not per frame, not per
+    datagram). XOR is applied AFTER KCP reassembly. key2 is read and sent but
+    currently ignored by decoder. Never hardcode or ship key bytes: key is
+    regenerated randomly by the game each launch/connection; read live.
+  - To refresh after game update: find the two static array-slot pointers and
+    selector byte in GameAssembly.dll (IL2CPP global-metadata / dnSpy / IDA /
+    Ghidra / Cheat Engine pointer scan), update the three RVAs in read-key.ps1
+    (and any fork's region data), test with debug packet trace. Keys may also
+    be extrapolated from packet captures if necessary, but live read is the
+    supported path.
+
+3.4 Passive KCP reassembly (server/src/kcp.js):
+  The relay is not a KCP peer: it never ACKs or retransmits. It mirrors one
+  direction's receive window and reassembles messages. Wire format is not
+  standard ikcp: kcpnet.dll prefixes each segment with conv+token (32-byte
+  header, all little-endian except field widths shown):
+    offset 0  u32  conv
+    offset 4  u32  token
+    offset 8  u8   cmd: 0x51 PUSH, 0x52 ACK, 0x53 WASK, 0x54 WINS
+    offset 9  u8   frg
+    offset 10 u16  wnd
+    offset 12 u32  ts
+    offset 16 u32  sn
+    offset 20 u32  una
+    offset 24 u32  len
+    offset 28 u32  crc32 (0 in captures, check disabled)
+    offset 32 data[len]
+  One UDP datagram can contain several segments back to back. parseSegments
+  returns segments+consumed. KcpStream tracks conv, nextSn, pending Map by sn,
+  fragments by frg; drains PUSH segments in sn order, skips duplicate sn,
+  stitches fragments, resyncs on gaps (counters kcpPackets/kcpMessages/
+  kcpPending/kcpResyncs/kcpAckSkips). KCP control packets (20 bytes ping/
+  disconnect) are ignored. KcpStream exposes stats + feed(payload)->Buffer[].
+
+3.5 Game frame format (server/src/decoder.js):
+  Plain XOR-decrypted logical message contains one or more frames:
+    offset 0  u16le 0x6745   head magic ("45 67")
+    offset 2  u16be cmdId    command / proto message id
+    offset 4  u16be headLen  protobuf PacketHead length
+    offset 6  u32be bodyLen  protobuf body length
+    offset 10 headLen bytes  Proto.PacketHead (protobuf)
+    +headLen  bodyLen bytes  proto message for cmdId
+    last 2    u16le 0xAB89   end magic ("89 AB")
+  Total frame size = 12 + headLen + bodyLen. parseFrame validates magic, body
+  limit (2 MB), exact length and end magic. findFrame scans small prefix/padding
+  up to 16 bytes. PacketHead known fields: 1 packetId, 2 rpcId, 3
+  clientSequenceId, 5 enetIsReliable, 6 sentMs, 11 userId, 12 userIp, 13
+  userSessionId, 21 recvTimeMs, 22 rpcBeginTimeMs, 24 senderAppId, 25
+  senderLoad, 26 spanContextStr, 31 sourceService, 32 targetService, 34
+  isSetGameThread, 35 gameThreadIndex, 36 dispatchId, 37 worldId.
+  Injections: buildFrame(cmdId, head, body) with buildHead({packetId,rpcId,
+  clientSequenceId,...}) and proto-build helpers pbVarint/pbMessage/pbBytes/
+  writeVarint; then XOR with live key and append as extra frame to next c2s
+  KCP message payload. Decoder tracks rpcId/headState and maps responses via
+  head rpcId.
+
+3.6 Protobuf handling:
+  - server/src/proto.js: schema-less minimal wire reader (readMessage /
+    decodeMessage / summarize) for cheap logs/names.
+  - server/src/deep.js: deep wire reader for huge nested messages up to depth
+    16, 200k entries, max len 4 MB; fields have f/w/v or f/w/len/raw/m, fixed32
+    f32, fixed64 d/u64; helpers pfield, pfields, numOf, readTransform,
+    readVarintBig, varintBigOf. Used for cmd 5001 SceneAllData (~105 KB after
+    zstd) and nested entities/transforms.
+  - server/src/proto-build.js: protobuf encode helpers for injections.
+  - server/data/cmd-names.json: 1,949 cmd id -> proto message names extracted
+    from game assembly; /api/cmd-names; UI labels frames as e.g.
+    "MapPlayAttackReq · 125".
+  - cmd 5001 body can be a ZSTD-compressed scene blob; use node:zlib
+    zstdDecompressSync when magic/parse detects it, then deep parse.
+
+3.7 Important command IDs (c2s = client->server, s2c = server->client):
+  5001 s2c SelfEnterSceneNotify: scene id + all scene entities + player UID/
+       playGUID/nickname/position; source of radar, creature table, scene id.
+  5018 s2c spawn notification: EntityData for a new creature/entity; add live.
+  5017 s2c despawn: packed guids; remove entity; may confirm a capture reward.
+  920 / 10327 / 10328 live entity/world sync updates (position etc.).
+  909 entity drop notify (loot drops).
+  125 c2s MapPlayAttackReq: capture attempt; real template has playGUID,
+       objGUID, posInList; learn once from real capture then synthesize/splice
+       target guid. Invalid/shorter 125 (e.g. swings) must not overwrite
+       template.
+  124 s2c MapPlayAttackRsp: f1 retcode (0 accepted; 43 = rate limit), f4 objGUID;
+       clears pending immediately on ack or reject.
+  34 s2c rate-limit notification (also retcode); global backoff.
+  364 / 1670 capture reward / ack; 1631 bag add; 5017 removal of attacked
+       creature can confirm capture. Match FIFO against lastAcked window.
+  1631 s2c PlayerBagDataChangeNotify: each operation Item f1 configId, f2
+       guid, f4 count (0/absent = removed), f8 isTakeOn, f14 starLevel,
+       f16 sellPrice, f20 colorVariantId (0 normal, >0 shiny/radiant).
+  366 s2c MultiNpcShopSellListNotify: npcConfigId -> itemConfigId -> price;
+       source for sell NPC + prices.
+  178 c2s PlaySellReq: body field1 { f1 guid varint, f2 count } + f2 npcConfigId;
+       auto sell batches of <=99 per request; response handled with pending 5s.
+  3403 s2c StaminaChangeNotify: current/max stamina -> auto eat trigger at 0.
+  3931 s2c FoodQuickBarNotify: repeated f1 { f1 slotIndex, f2 itemGUID }.
+  3932 c2s FoodQuickBarSetReq: set slot 0 to food GUID before eat.
+  1619 c2s UseItemReq: eat request (learned template seeded 08f0cd0b10011802;
+       fields include item guid/slot/detail) and watering can splash in forks.
+  1620 s2c UseItemRsp: retcode (601 rejected food/quickbar issue).
+  3935 c2s CookFinishBatchReq: real batch cook request (recipe id, stove guid,
+       portion groups, ingredient guid/count pairs); learned from real manual
+       cook; 3936 s2c response includes resultFood config id.
+  5030 c2s "I'm Stuck" request: auto-sent 500 ms after cook (and cook-anywhere
+       if present in a fork) to clear soft-lock; response tracked by rpcId.
+  5001/5002/5021/5014/5015 scene handshake: server 5001 -> client 5002/5021/
+       5014 -> server 5015 loading done.
+  5026 c2s same-scene resync request (empty body): server sends fresh 5001 for
+       current scene; used by stealth auto refresh and rapid 5001 sync.
+  902 c2s ScenePointTransportReq {pointId, pointGuid}: fast travel / scene
+       enter/return; remembered as learned fast-travel point.
+  943 c2s PickUpEntityReq; 990 BatchPickUp; 3601 c2s HarvestPlantReq; 992 c2s
+       InteractEntityStartReq; 348; gather engines dormant in NA UI.
+  5036/5038/5002/5006/5014/5019/5021 scene intent/loading commands observed
+       for live-in-world detection.
+  144 etc. not needed.
+
+================================================================================
+4. FILE MAP AND RESPONSIBILITIES
+================================================================================
+Root:
+  Start-PetitPlanet.cmd     one-click UAC start (token gen, relay + proxy + UI)
+  Stop-PetitPlanet.cmd      UAC stop of relay/proxy/windivert helper
+  client-config.json        profile config (blank token/UID in fresh ship)
+  package.json              type module, engines node >=22.15
+  README.txt                end-user usage/troubleshooting/folder map
+  AI-BUILD-PROMPT.txt       this file
+  runtime\node.exe          bundled Node runtime (v26.x in this ship)
+  client\local-proxy.js     WinDivert capture + tunnel + key pump + reinjection
+  client\local-sender.js    helper for sending test UDP/raw packets
+  client\local-tun.js       alternative TUN transport (legacy; not started by cmd)
+  client\helpers\read-key.ps1      live ReadProcessMemory XOR key reader
+  client\helpers\send_packet.py    packet test helper
+  client\helpers\windivert\        WinDivert.dll, WinDivert64.sys, windivert-pipe.exe
+  client\helpers\wintun\           wintun.dll, wintun-pipe.exe (legacy)
+  client\scripts\build-windivert-helper.ps1 / build-wintun-helper.ps1
+  shared\ip-udp.js          parse/build IPv4+UDP packets, checksums
+  shared\README.md          protocol notes for shared helpers
+  server\src\relay.js       local relay, UDP flow forwarder, injection queue,
+                            tunnel auth, status counters, page host
+  server\src\kcp.js         passive kcpnet reassembler
+  server\src\decoder.js     giant state machine / protocol decoder / all
+                            automation engines / persistence (main logic)
+  server\src\proto.js       schema-less protobuf summary reader
+  server\src\deep.js        deep protobuf parser + field helpers
+  server\src\proto-build.js protobuf writer + frame/head builder
+  server\src\page.js        dashboard HTML/CSS/JS + HTTP API + /ui assets
+  server\src\catalog.js     creature/food/ingredient catalog lookup, rarity
+                            stars, recipe ingredient slot matching
+  server\data\cmd-names.json          cmd id -> proto name (1,949 entries)
+  server\data\entity-cfg.json         config id -> [[name,type,objType,kind]]
+  server\data\creature-catalog.json   config id -> name/icon/rarity/category/
+                                      creatureClass/sellByStars (DotGG data)
+  server\data\food-catalog.json       config id -> name/icon/quality/dishType/
+                                      ingredients/baseStrength/taste/outputQty/
+                                      cookRecipeId/...
+  server\data\ingredient-catalog.json config id -> name/source/tags/grade
+  server\data\ui\                     dashboard art + icons:
+      server\data\ui\creatures\<icon>.webp   (317 creature icons)
+      server\data\ui\food\<icon>.webp        (151 food icons)
+      app-*.webp/png, apple-touch-icon, etc.
+  server\tools\read-config.cjs  prints key=value lines for Start cmd
+  server\tools\read-config.cjs + analysis scripts (decode-jsonl, cmd-survey,
+      dump-keys.py, gen-entity-cfg.mjs, etc. - dev helpers, safe to leave)
+  server\state-cache.json   runtime learned state (absent in fresh ship)
+  server\keys-key1.bin      runtime cached live key (absent in fresh ship)
+  server\relay.log / relay.err.log / client\*.log  runtime logs
+
+NOTE: server\tools\dump-keys.py / watch-keys.py are old developer analysis
+scripts. They are not wired into the shipped workflow and no key file ships.
+
+================================================================================
+5. CONFIG, ENV, PERSISTENCE, API
+================================================================================
+client-config.json fields:
+  gameUid         "" (auto-filled from packets; no need to enter)
+  token           "" in fresh ship; Start generates GUID N token on first run
+  serverHost      "127.0.0.1" (keep localhost)
+  plain           true (plain TCP tunnel on loopback; TLS optional in relay)
+  gameProcess     "PetitPlanet"
+  relayPort       9443
+  locale          "en"
+  discordUserId   ""
+(No region field, no keyMode field in this NA build.)
+
+Env overrides for Start cmd: PP_PORT, PP_HTTP, PP_RELAY_ONLY, PP_SKIP_STOP.
+Manual run:
+  runtime\node.exe server\src\relay.js --host 127.0.0.1 --port 9443 --http-port 8787
+  runtime\node.exe client\local-proxy.js --server 127.0.0.1 --port 9443 --plain --token <token> --process PetitPlanet
+
+State persistence:
+  server\state-cache.json saved/loaded by decoder. Persists learned templates
+  and settings: attackTemplate (cmd 125 raw field chunks), autoCounter config
+  (enabled, governorMs/gap, depth, min/max), autoEat (enabled, eat template,
+  bad food guids), autoCook (enabled, learned recipe: recipeId, stove guid,
+  scene, output food config, groups/ingredient config ids, intervalMs),
+  autoSellPeriodic (enabled, hours 1-10, nextAt/lastRunAt), fastTravel points
+  (pointId, pointGuid, label, sceneId, bodyHex, count, lastAt), autoRefresh
+  and rapidSync settings, debug flags, learned gather/water templates, maybe
+  bag-seed.json optional initial bag. NEVER restore creature guids from cache
+  (old session ghosts); live 5001/5018 repopulates. Account change detection
+  clears cached bag/auto-cook learned state. stateDirty flag throttles writes.
+  UI state toggle prefs are saved too.
+
+Dashboard HTTP API (page.js; JSON POST bodies):
+  GET  /                     single-page dashboard (inline HTML/CSS/JS)
+  GET  /ui/<asset>           local UI assets (safe path traversal check; 404)
+  GET  /api/state            counters + creatures + sceneEntities + radar +
+                             autoCapture/autoEat/autoCook/autoSell/
+                             autoSellPeriodic/fastTravel/session/debug state
+  GET  /api/cmd-names        cmd id -> proto name map
+  POST /api/auto-capture     {enabled?, intervalMs?|governorMs?, depth?}
+  POST /api/auto-eat         {enabled}
+  POST /api/auto-cook        {enabled?, intervalMs?, forget?}
+  POST /api/auto-sell        {} (start auto-sell-all now)
+  POST /api/auto-sell-periodic {enabled?, hours?} (1-10)
+  POST /api/auto-refresh     {enabled, mode?, delayMs?}
+  POST /api/refresh-scene    {mode?} (resync | switch)
+  POST /api/rapid-sync       {enabled, intervalMs?, trigger?}
+  POST /api/auto-gather      {enabled?, drops?, shells?, plants?, trees?,
+                              minerals?, chests?, rangeM?, swingMs?, forget?}
+  POST /api/auto-water       {enabled?, rangeM?, batch?, intervalMs?, forget?}
+  POST /api/gather-learn     {category?, cancel?}
+  POST /api/fast-travel      {pointId}
+  POST /api/fast-travel-label {pointId, label}
+  POST /api/fast-travel-delete {pointId}
+  POST /api/debug            {enabled?, tracePackets?, clear?}
+  POST /api/debug/clear      {}
+  GET  /api/debug-log        plain-text diagnostics + ring log
+  POST /api/dev/inject       {cmd, body(base64)} (dev)
+  POST /api/dev/load-5001    {file?} (dev)
+  Any POST body is JSON; return updated slices from decoder API; errors JSON.
+
+UI layout (page.js, beige cozy game style, responsive cards):
+  Header brand/status pill (updating every 1s), player/session pills.
+  Cards: Auto capture (checkbox, Start gap ms, Pipeline depth, adaptive stats);
+  Auto food merged card (Auto cook: checkbox, Gap ms, Forget recipe, learned
+  recipe/status; Auto eat: checkbox, status); Auto sell (Auto-Sell Creatures
+  batches of 99 button; "Auto sell every [1-10] hr" checkbox + select,
+  periodic countdown/last run; detail line); Fast travel list (label, Go,
+  Rename, Delete, no inner scroll); Session (player, UID, scene, counters,
+  key source/bytes NOT in NA build); Creatures table (live nearby creature
+  rows with icon/name/rarity/category/pos/distance/state); Capture log table
+  (newest first; rows show icon + "{name} was caught! Rarity (★★★)" +
+  sparkle for shiny with yellow/glow class and rarity stars, failures shown
+  muted/red; quiet shine sound once when a new shiny capture appears); Debug
+  mode card at bottom (enable, trace all packets, Copy debug log, Clear logs,
+  diagnostics/issues table, recent events). Hidden cards for Auto scene
+  refresh / Rapid 5001 sync remain functional but not visible in UI; engines
+  stay off on fresh profile.
+
+================================================================================
+6. FEATURE SPECIFICATIONS (EXACT BEHAVIOR)
+================================================================================
+6.1 Session / identity / scene state:
+  Parse 5001 for player UID / playGUID / nickname / position, scene id and all
+  entities (creatures + gather nodes + NPCs). Names/kinds via entity-cfg.json
+  and creature-catalog.json. Track stamina 3403, bag 1631, quickbar 3931,
+  shop lists 366, scene changes. Compute distance/nearest targets from player
+  transform. Maintain counters: gameFrames, kcpPackets, kcpMessages, kcpPending,
+  kcpResyncs, kcpAckSkips, flows, phase2Ready, sceneId, commands map,
+  decodeErrors, creatures, sceneResets, opaqueSync, staminaPoints,
+  staminaLimit, staminaSource, unhandledCommands. Empty protobuf bodies are
+  valid; only real garbage counts decodeErrors.
+
+6.2 Creature radar + DotGG catalog + capture log:
+  creature-catalog.json loaded by configId: {name, icon, rarity (1-5),
+  category (fish/insect/...), creatureClass, sellByStars}. catalog.js
+  creatureInfo/foodInfo/ingredientInfo/rarityStars/parseIngredientSlots/
+  ingredientMatchesSlot are used for names, UI icons /ui/creatures/<icon>,
+  /ui/food/<icon>, rarity star strings, recipe ingredient matching.
+  pushCaptureLog(entry) attaches icon/rarity/name from catalog if absent; max
+  160 entries. On capture confirm (364/1631/5017): log ok true with name,
+  configId, guid, rpcId, rarity, shiny; on reject/timeout/evict log ok false
+  with detail. UI renders row icon + text; shiny rows add ✨ and .cap-shiny
+  styling (yellow/glow), play quiet shine sound once per new shiny key
+  (at|guid|rpcId). Creatures card shows live table incl. icons/names/rarity.
+
+6.3 Auto capture (adaptive max speed, v3):
+  - Enabled toggle. Start gap / Governor (default 45 ms, UI min ~20 ms) and
+    Pipeline depth (default 2, max 3) are starting values persisted.
+  - Targets nearest eligible creature (not shell-kind; fish/insect/shore etc.
+    per catalog/config filtering; exclude already captured, cooldown/ghost
+    evicted, invalid).
+  - First manual capture (valid 125 with playGUID + objGUID + posInList) is
+    learned as attackTemplate. Synthesize 125 body by reusing raw field chunks
+    and splicing target guid/config/pos as needed; maintain PacketHead rpcId/
+    sequence.
+  - Pipelined requests: up to depth pending in-flight attacks (Map of guid ->
+    pending record, FIFO ack list max 12, lastAcked 5-8 s window). Tick every
+    10 ms; next attack when now >= nextAt and pipeline has space.
+  - On 124 s2c: retcode 0 clears pending immediately, pushes ack record, arms
+    next attack quickly; nonzero retcode clears pending, marks rejected, logs
+    failure; retcode 43 / cmd 34 triggers backoff: pipeline cut to 1, gap x1.8
+    (min ~240 ms), target stays retryable, plus global rate-limit pacing
+    (starts 250 ms, doubles up to 1500 ms; each clean capture relaxes 100 ms).
+    No answer within timeout (~80-1200 ms; pending age checks) counts strike;
+    two fully unanswered attempts evict creature from map (ghost eviction) and
+    log evicted; an acked-but-no-reward is a miss not ghost strike. Reward
+    matching: 364 / 1631 bag add / 5017 removal confirm capture against ack
+    window; mark captured, remove from map, log success with shiny flag,
+    update counters. After 3 clean captures shrink gap 10% toward floor; after
+    10 clean captures pipeline +1 up to 3 (tunables in code). Rate-limit
+    notifications back off once then adapt. Persist gap/depth and templates.
+  - Shiny/radiant detection: s2c reward metadata colorVariantId > 0 or catalog/
+    item record; capture log includes shiny and UI sparkle/sound.
+
+6.4 Auto eat:
+  - Toggle. Stamina from 3403; when stamina reaches 0, find stocked food item
+    in bag (not badFoodUntil, prefer edible food not shiny ingredient rules;
+    food-catalog name/icon), set food quickbar slot 0 via c2s 3932 with its
+    item GUID, wait for quickbar update/next tick, send 1619 UseItemReq using
+    learned eatTemplate (refreshed whenever a real eat request is observed;
+    seeded hex 08f0cd0b10011802). Server rejects with retcode 601 unless slot
+    0 is that food; on 601 add guid to badFoodUntil and skip, refresh slot 0
+    next attempt. On 1620 success optimistic decrement/remove from bag until
+    1631 arrives; avoid double eating while pending. Status shows food name,
+    stamina, retries/rejections.
+
+6.5 Auto cook:
+  - Toggle. Manual cook once at stove teaches real c2s 3935 CookFinishBatchReq:
+    recipe id, stove guid, portion groups/ingredient selection, ingredient
+    guid/count pairs, plus 3936 response resultFood config id; autoCook state
+    stores learned recipe, stove guid, scene id, output food config, gap
+    intervalMs (default 1200 ms, UI min 200/max 15000). Also remember scene +
+    stove; if player leaves scene or moves too far from stove, wait (don't
+    spam rejected requests), resume when back.
+  - When enabled & learned: monitor bag count of cooked output food (1631) and
+    keep it stocked (wait while >1 portion; when <=1 or out, craft batch).
+    Build 3935 using current bag ingredient stacks matching learned ingredient
+    config ids/slots (ingredient-catalog tags/names via catalog matching) and
+    portion groups; if ingredients missing report "missing ingredients"; handle
+    nonzero 3936 retcodes; optimistic bag decrement, then reconcile 1631.
+    Auto cook never uses shiny/radiant ingredients: bagItemIsShiny
+    (colorVariantId > 0) items are skipped in ingredient selection.
+  - 500 ms after sending cook request schedule automatic "I'm Stuck" c2s 5030
+    (AUTO_UNSTUCK_DELAY_MS=500) via autoUnstuck timer to clear cooking soft
+    lock; track response by rpcId, count attempts/completions/errors, timeout
+    ~? (timer resets pending false with error if no reply). Default auto
+    Unstuck enabled and persisted. Forget recipe clears learned recipe.
+  - "Cook anywhere" feature removed from UI/handlers; do not reintroduce.
+
+6.6 Auto sell (creatures only, batches of 99, shiny included):
+  - Bag item model from 1631: guid, configId, count, at, colorVariantId,
+    starLevel, sellPrice, isTakeOn. Shop sell lists from 366:
+    sellNpcs Map npcId -> Map(configId -> price); scene id tracked. Manual
+    c2s 178 sell teaches autoSell.learnedNpcConfigId (and recent sell NPC).
+  - Click "Auto-Sell Creatures (batches of 99)": requires bag non-empty, shop
+    NPC known (from 366 or learned manual sell); queue only creature configs
+    (creatureInfo exists), skip count<=0, isTakeOn, sellUnsellableConfigs
+    (tools/equipment config blacklist listed in code), non-creatures; do NOT
+    skip shiny/radiant (colorVariantId > 0 is sellable). If no scene NPC and
+    sellPrice<=0 skip. Sort stacks with known positive sellPrice first then
+    configId/guid. Send c2s 178 per batch: body
+    pbMessage(1,[pbVarint(1, BigInt(guid)), pbVarint(2, count)]) + pbVarint(2, npcConfigId),
+    count = min(99, remaining), delay ~100 ms between requests, pending timeout
+    5 s; on response retcode 0 adjust bag/remaining, on reject retcode 620/601
+    (or unsellable) mark skipped/rejected/demote; stop after 3 consecutive
+    failures/timeouts; counters attempts/batches/soldUnits/completedItems/
+    failedItems/skippedUnsellable/rejectedItems; last result/error persists;
+    status shows current stack progress and detail line.
+  - Periodic: UI checkbox "Auto sell every" + select 1..10 hr; persisted
+    autoSellPeriodic {enabled,hours,nextAt,lastRunAt,...}; when enabled,
+    schedule first run after N hours, then every N hours; skip window if sell
+    run already in progress (don't stack), record last attempt/error; UI shows
+    next in countdown, last run time, hours; engine tick checks timer.
+  - Sell only creatures: never crops/meals/tools/equipped items.
+
+6.7 Fast travel:
+  - Observe every real c2s 902 ScenePointTransportReq {pointId, pointGuid}
+    from scene point/map teleport; remember bodyHex, pointId, pointGuid,
+    count, lastAt; pair with next 5001 to store sceneId. Replaceable/merge
+    same pointId. Persist points + labels in state-cache. UI list each point
+    with label (or "Point <id> / Scene <id>"), Go button POST /api/fast-travel
+    {pointId} injects recorded 902 via rpc pipeline; Rename POST label;
+    Delete POST delete. Fast travel resets in-flight refresh cycle and is
+    blocked while scene loading/stealth. Status note on error.
+
+6.8 Stealth auto scene refresh / rapid 5001 sync (hidden UI cards):
+  - autoRefresh engine defaults enabled? README says cards hidden and stay off
+    on fresh profile: ensure fresh defaults off/disabled in shipped state; code
+    struct has defaults; check state-cache absent/fresh behavior and initialize
+    off in UI/engine to honor README. Two modes:
+    * resync (default): when scene has 0 creatures for delayMs (default
+      2000 ms, 500-15000) and auto capture on (or manual button), send c2s
+      5026 empty body; server replies fresh 5001. Relay consumes 5001 for
+      decoder/radar/capture but does NOT forward it to game client (no loading
+      screen); relay completes 5002/5021/5014 handshake to server itself
+      using scene base fields (f1/f2/uid, scene index) so client stays
+      contiguous. Hidden server KCP packets (5041/5001/5040/5022/5015/5027/903)
+      have their frames replaced in-place with harmless no-op 5017 frame with
+      same KCP sn/length constraints (keep KCP stream contiguous, no
+      retransmit leak/sequence gap). Forward live 5017/5018 updates so client
+      world stays in sync. (Replaying 902 for current scene rejected 903
+      retcode 582.)
+    * switch mode: 10030 aux-scene round-trip via 902 enter/return for old
+      protocol; use known refreshBodies map (10030, 10000040) and last creature
+      scene.
+  - rapidSync: retrigger fresh 5001 repeatedly via 5026, hiding each loading
+    5001 from game and auto-completing handshake; waits per round (default gap
+    0 ms), grabs creatures immediately, chains captures on each 124 ack, sends
+    next 5026 once 5015 handshake done; pauses autoRefresh when on; "Trigger
+    5001 now" manual action; failure/timeout recovery; debug logs.
+  - Safety: don't inject during scene loading handshake except stealth-managed
+    path; allowInjectDuringSceneLoad flags; stealth stuck diagnostics; clear
+    stealth on scene change/error/timeouts; sceneLoading reset after 4 s;
+    don't send refresh while login screen / before liveInWorld detected;
+    client scene intent window ~12 s. Empty scene + auto capture triggers
+    refresh. Cards hidden but APIs/manual buttons exist in code.
+
+6.9 Dormant gather/water:
+  autoGather / autoWater engines + learn-gather remain in decoder/API for
+  compatibility (943 pickup, 3601 harvest, 992 interact, 1619 watering, etc.)
+  but cards were removed from UI. Leave engines dormant/off by default; do not
+  expose unless user asks.
+
+6.10 Debug mode:
+  - debugState enabled, tracePackets, ring log entries with at/level/tag/
+    message/meta, counters, diagnostics issues computed each tick (stealth
+    stuck, resync timeout, rapid wait timeout, capture stalled, pending_no_ack,
+    autoRefresh off while autoCapture, missing bodies, etc.), recent events,
+    unhandled commands. "Copy debug log"/GET /api/debug-log returns full
+    state + decisions + issues + log text. trace all packets logs every
+    decoded frame. Clear logs API. Strip noisy/oversized data so page stays
+    responsive.
+
+================================================================================
+7. BUILD-FROM-SCRATCH PLAN FOR AN AI AGENT
+================================================================================
+Follow these phases; after each phase run the acceptance checks.
+
+PHASE 0 - SCAFFOLD
+  Create folders client/helpers/windivert, client/scripts, server/src,
+  server/data/ui/creatures, server/data/ui/food, server/tools, shared,
+  runtime. Copy package.json (type module, node>=22.15), Start/Stop cmds,
+  config template with blank token, README, this prompt. If rebuilding
+  binaries from scratch, download/extract WinDivert official driver/helper or
+  compile windivert-pipe.exe from client/helpers/windivert-pipe.cs; keep
+  existing bundled runtime\node.exe and helper exes when working in this
+  folder.
+
+PHASE 1 - WIRE LAYER
+  Implement shared\ip-udp.js: parseIpPacket/buildIpPacket for IPv4+UDP with
+  correct IPv4 header checksum and UDP checksum (0 allowed), IPv4 addresses/
+  ports; parse/build roundtrip tests.
+  Implement server\src\proto.js, deep.js, proto-build.js, kcp.js as specified.
+  Test: KCP segments reassemble in order with duplicates/out-of-order; frame
+  parse/build roundtrip; XOR stream resets per message; deep parse nested
+  message and ZSTD 5001.
+
+PHASE 2 - KEY + PROXY
+  Implement client\helpers\read-key.ps1 C# reader and local-proxy.js:
+  process UDP socket discovery via PowerShell, WinDivert helper spawn/filter,
+  tunnel client, packet reinjection, key pump, logging/error handling. Verify
+  on a real game launch: proxy logs "WinDivert enabled", relay shows game
+  frames/kcp packets/messages counters increasing, key length 4096 logged.
+
+PHASE 3 - RELAY + DECODER BASELINE
+  Implement relay.js tunnel auth/status, per-flow UDP sockets bound in
+  40000-40099, forwarding verbatim, decoder hook, injection queue, HTTP page
+  host. Implement decoder createDecoder(options) with key update, KCP streams
+  per direction, frame parser, counters, 5001/5018/5017 handling, session and
+  creature map. Verify dashboard /api/state shows UID/player/scene/creatures.
+
+PHASE 4 - CATALOGS + DASHBOARD SHELL
+  Load entity-cfg, cmd-names, creature/food/ingredient catalogs, icons.
+  Build page.js template with cards/API; test page loads offline, icons 200,
+  path traversal blocked 404, /api/state shape matching decoder API.
+  Implement creature radar + capture log + shiny styling/sound.
+
+PHASE 5 - AUTOMATION
+  Implement in decoder.js, each with learn-from-real-packet template storage,
+  state persistence, debug logs, API slices:
+    a) auto capture (125/124/34/364/1631/5017, adaptive governor/pipeline)
+    b) auto eat (3403/3931/3932/1619/1620, quickbar slot 0, retcode 601 skip)
+    c) auto cook (3935/3936, recipe learning, ingredient matching, shiny skip,
+       stove/scene gating, auto I'm Stuck 5030 after 500 ms)
+    d) auto sell (178, 366, 1631, batches 99, creatures only, shiny included,
+       periodic hours 1-10)
+    e) fast travel (902 learning/labels/inject/delete)
+    f) stealth auto refresh/rapid 5001 (5026, hidden 5001, 5002/5021/5014,
+       hidden KCP frame replacement, no loading screen) - keep cards hidden
+       and default off on fresh profile
+    g) dormant gather/water compatibility + debug ring buffer.
+
+PHASE 6 - PACKAGING + VERIFY
+  Ensure fresh profile config blank token/no state/no keys/no logs. Build
+  zip with root contents (no parent folder). Run Node test suites if present:
+    runtime\node.exe tests\test-v2-fixes.mjs
+    runtime\node.exe tests\test-v2-fixes2.mjs
+    runtime\node.exe tests\test-gather.mjs
+    runtime\node.exe tests\test-v3-features.mjs
+    runtime\node.exe tests\test-cook-anywhere.mjs
+    runtime\node.exe tests\test-shiny-sell.mjs
+    runtime\node.exe tests\test-capture-filters.mjs
+    runtime\node.exe tests\test-bag-repair.mjs
+  (test files are dev-only and not shipped in this folder; recreate checks
+  from specs if building from scratch). Live test on NA game: start tool,
+  login, verify scene/creatures, manual capture learn, enable auto capture,
+  manual cook learn + auto cook + auto eat, auto sell at shop, fast travel,
+  inspect debug log.
+
+================================================================================
+8. FORK NOTES - UPDATE FOR A NEW REGION / CLIENT BUILD
+================================================================================
+The shipped NA build intentionally has NO region selector and NO key import
+tools. A fork may add them. Engineering notes from research:
+
+  - All four game server regions currently run the same client build and use
+    game UDP port 5341. The game's XOR key2/key1 arrays are generated randomly
+    per game launch/connection; there is no static per-region key to ship.
+    Live read from the local running game works for any region IF the client
+    build/loader and RVAs match.
+  - Observed server regions (player-facing table):
+      America      EST/UTC-5   North, Central, South America
+                   host 43.111.227.111 / later 43.111.227.252
+      Europe       CET/UTC+1   UK, Europe and surrounding regions
+                   host 47.87.180.36
+      Asia         SGT/UTC+8   East/Southeast/South Asia, Oceania
+                   host 43.92.83.233
+      TW, HK, MO   TST/UTC+8   Taiwan, Hong Kong, Macao
+                   host 43.92.115.72
+    UID prefixes observed per region: America 6, Europe 7, Asia 8, TW/HK/MO 9.
+    These are research notes; do NOT hardcode a region-specific flow that
+    blocks other servers. The proxy filter keys off the game process + UDP
+    dst port 5341, not server IP, so forwarding already works for any remote
+    server the game connects to. Region selection is mainly for UI display,
+    RVA override, and key-read fallback.
+  - Current client key RVAs: key1 slot 0x53155E8, key2 slot 0x53155F0,
+    flag byte 0x530FE40 relative to GameAssembly.dll module base. Key arrays
+    are 4096 bytes (IL2CPP array ptr: len at +0x18, bytes at +0x20). If a
+    region/client build uses different loader layout or RVAs, find them again
+    with dnSpy/IDA/Ghidra/CE on GameAssembly.dll (search static fields
+    referencing System.Byte[] / class BE7C37901D88AE7B method
+    B51DEDA5CCFF639D), then update read-key.ps1 (and fork's region table).
+  - To add region support in a fork:
+      1. Add "region" to client-config.json (america|europe|asia|tw-hk-mo or
+         na/eu aliases), and a first-run prompt in Start-PetitPlanet.cmd that
+         ALWAYS asks and saves if blank. Add PP_REGION env override.
+      2. Add server/data/regions.json (id, label, gamePort 5341, optional
+         key RVAs, server host hint) and server/src/regions.js lookup/display.
+      3. Relay: accept --region, expose region/id/server in /api/state, log
+         it; don't gate forwarding on it.
+      4. Proxy: accept --region/--game-port; if game server port differs, pass
+         it; choose RVAs from region config if overriding.
+      5. read-key.ps1: optionally accept -Region or RVA params from env;
+         default to current NA values.
+      6. TEST on each region: accept UAC, start game, log in, capture one
+         packet, verify key length 4096 and decode works; verify auto capture
+         learns on first real capture and adapts.
+    A manual key import workflow (raw .bin / hex / base64 / read-key JSON or
+    live extraction) can also be forked in: save key bytes to
+    server\keys-key1.bin, add keyMode "manual" in config so live key tunnel
+    messages don't overwrite it, and add a /api/key/reload endpoint. This is
+    OPTIONAL fork territory and intentionally absent from the shipped NA zip.
+  - If game update changes protocol: dump new packets, decode KCP/frames with
+    existing tools, recover protobuf field meanings from GameAssembly.dll /
+    il2cpp dump, update decoder parsing/templates; first real action of each
+    type re-learns templates automatically (attack 125, eat 1619, cook 3935,
+    sell 178 NPC, travel 902). If RVA/key reading breaks on a new build,
+    update RVAs or read key1 from memory once and cache it during the session
+    (key random per launch, never ship static keys). Refresh DotGG catalogs/
+    icons by scraping dotgg.gg Petit Planet creatures/recipes and mapping
+    config ids -> name/icon/rarity/category/sellByStars/ingredients.
+
+================================================================================
+9. KNOWN PITFALLS / REGRESSIONS TO AVOID
+================================================================================
+  - Never let relay UDP egress use ports outside 40000-40099 or proxy captures
+    its own traffic -> self-loop storm.
+  - Never forward a hidden stealth 5001/5015 to the game client (loading
+    screen) and never leave KCP sn sequence gaps: replace hidden frames with
+    same-sn harmless 5017 no-op frames; complete 5002/5021/5014 handshake.
+  - Do not replay 902 for current scene resync (server rejects 903 retcode
+    582); use 5026 for same-scene fresh 5001.
+  - Do not restore creature guids from state-cache (ghost creature timeouts);
+    fresh 5001/5018 repopulates; evict after 2 unanswered attacks.
+  - Do not overwrite attack template with short/invalid 125 (needs playGUID +
+    objGUID + posInList).
+  - Retcode handling: capture rate limit cmd 34 / 124 retcode 43 -> backoff
+    once then adapt, retryable; eat retcode 601 -> refresh quickbar slot 0
+    and blacklist guid temporarily; sell retcode 620/601 -> unsellable/skip;
+    cook nonzero 3936 -> mark failure; empty protobuf bodies valid.
+  - Do not let auto-cook use shiny/radiant ingredients; auto-sell DOES sell
+    shiny/radiant creatures (do not resurrect shiny skip).
+  - Do not sell non-creatures (crops/meals/tools/equipped); creature only.
+  - Auto I'm Stuck must be sent ~500 ms after cook to avoid soft-lock.
+  - Auto-eat requires quickbar slot 0 refresh (3932) before 1619 or retcode
+    601 loop.
+  - Fresh profile must have blank token/no state-cache/no key file; do not
+    ship saved account UID/bag/creature state.
+  - Keep UI text/JS syntax valid when embedded in page.js template literal:
+    avoid backticks / ${} inside generated inline script unless escaped;
+    use string concatenation inside template HTML JS. Test page syntax.
+  - Escape/sanitize dashboard text (escHtml) and block /ui path traversal.
+  - Keep page API endpoint paths matching page.js and decoder API slices.
+
+================================================================================
+10. READY-TO-PASTE AGENT PROMPT (SHORT FORM)
+================================================================================
+"You are a senior reverse engineer + Node.js/PowerShell/Windows systems
+developer. Rebuild or upgrade the Petit Planet local packet companion in this
+folder (or build it from scratch) following AI-BUILD-PROMPT.txt exactly.
+Constraints: Windows x64, pure Node ESM zero npm deps using bundled
+runtime\node.exe, localhost only 127.0.0.1:9443 TCP tunnel + :8787 dashboard,
+WinDivert process UDP capture on port 5341, live 4096-byte XOR key read from
+GameAssembly.dll +0x53155E8/+0x53155F0/+0x530FE40 via ReadProcessMemory, passive
+kcpnet reassembly (32-byte header), XOR after reassembly reset per message,
+game frame 45 67 | u16be cmd | u16be headLen | u32be bodyLen | head/body |
+89 AB, schema-less protobuf + deep/zstd 5001 parsing, injection by appending
+built frame to next c2s KCP message. Implement all features: creature radar
+with DotGG icons/names/rarity/shiny capture log + quiet shine sound, adaptive
+pipelined auto capture with rate-limit backoff/ghost eviction, auto cook
+(learn 3935/3936, shiny ingredient skip, auto I'm Stuck 5030 after 500 ms) +
+auto eat (3403/3932/1619/1620 slot-0 quickbar), creature-only auto sell
+(batches of 99, shiny included, 1-10 h periodic timer), fast travel
+(learn/inject 902), hidden stealth auto refresh/rapid 5001 (5026 + hidden
+5001/5015 + 5002/5021/5014 completion, no loading screen), debug mode and
+diagnostics. No region UI and no manual key import/export/static keys in the
+shipped NA build; read key live. Fresh profile: blank token, no state-cache,
+no key files, no logs. Keep all behavior/structure documented in
+AI-BUILD-PROMPT.txt; update README if UI/behavior changes; verify with tests
+and a live game session."
+================================================================================
