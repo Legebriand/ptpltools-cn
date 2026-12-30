@@ -58,17 +58,43 @@ Dashboard cards
 - Auto capture   Adaptive max-speed capture. Start gap / Pipeline are starting
                  values; a rate-limit notification backs off once, otherwise the
                  gap tightens and pipeline grows toward the fastest safe rate.
-- Auto food      Merged box with Auto cook and Auto eat.
+                 Priority can favour nearest, Fish King, rarest or unseen
+                 species; the server's call-limit map caps pipeline depth.
+- Auto food      Merged box with Auto cook and Auto eat. Shows food/recipe
+                 names, icons, missing ingredients, recipe proficiency and last
+                 cook result (first-time/perfect/great/star).
 - Auto sell      Creature-only sell in batches of 99, plus periodic timer.
+                 Uses the shop's observed price list and shows estimated/earned
+                 gold while selling.
 - Fast travel    Learns every teleport point; list grows to fit (no inner
                  scroll). Rename / Delete / Go per row.
 - Session        Player, UID, scene and connection counters.
-- Creatures      Live nearby creature table.
-- Capture log    Capture history (moved below Creatures).
+- Creatures      Live nearby creature table (Fish King marker + variant hints).
+- Capture log    Capture history with a persistent collection summary
+                 (total caught, unique species, shiny/Fish King counts, best
+                 rarity) and NEW / FISH KING badges.
 - Debug mode     Its own card at the bottom. Verbose trace + "trace all
-                 packets" + Copy debug log / Clear logs.
+                 packets" + Copy debug log / Clear logs, plus schema-drift,
+                 shadow-parse, rate-governor and injection diagnostics.
 - Auto scene refresh and Rapid 5001 sync are still implemented and working,
   but their cards are hidden in the UI. They stay off on a fresh profile.
+
+Protocol hardening (decomp-derived, passive/additive)
+-----------------------------------------------------
+- A compact protobuf schema table (server\src\schema.js) adds readable debug
+  summaries, schema validation before injections, and exact parsing of key
+  notifications (bag 1631, capture reward 364, cook 3901/3902/3936, scene
+  5001, rate limits 22/34, sell 178/366, travel 902/903).
+- Shadow parsing compares live packets against the schema and records any
+  unexpected/missing fields as protocol drift without changing forwarding or
+  breaking old fallback templates. Unknown commands still pass through.
+- One shared rate governor consumes the server's call-limit and rate-limit
+  notifications across capture, eat, cook, sell and scene requests; global
+  escape retcodes are treated as non-fatal instead of feature failures.
+- Wrong retcode 582 adds a scene-request cooldown, 504 backs off cook retries,
+  601 blacklists rejected food for a while, and 620 skips rejected sell stacks.
+- Dev helpers: POST /api/dev/decode (decode a body by cmd id) and
+  GET /api/dev/protocol-drift. Nothing is sent anywhere; all local.
 
 Portable / multi-user notes
 ---------------------------
@@ -116,7 +142,8 @@ Folder map
 Start-PetitPlanet.cmd / Stop-PetitPlanet.cmd   one-click start / stop
 runtime\node.exe      bundled Node.js runtime
 client\               WinDivert capture proxy + helpers
-server\src\           relay, decoder, dashboard (page.js), protocol
+server\src\           relay, decoder, dashboard (page.js), protocol,
+                      compact schema codec (schema.js)
 server\data\          entity names, UI icons/art, command names
 server\state-cache.json  created at runtime (learnt state; safe to delete)
 server\keys-key1.bin  created at runtime (packet key read from the game)

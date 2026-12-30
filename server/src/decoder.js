@@ -22,7 +22,11 @@ import { KcpStream } from './kcp.js';
 import { decodeMessage, summarize } from './proto.js';
 import { parseDeep, pfield, pfields, numOf, readTransform, readVarintBig, varintBigOf } from './deep.js';
 import { buildFrame, buildHead, pbVarint, pbMessage, pbBytes, writeVarint } from './proto-build.js';
-import { creatureInfo, foodInfo, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot } from './catalog.js';
+import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot } from './catalog.js';
+import {
+  messageForCmd, shortMessageName, summarizeSchema, decodeSchema, validateMessageBody,
+  isGloballyEscapedRetcode, isEscapeRetcode,
+} from './schema.js';
 
 const HEREDIR = path.dirname(fileURLToPath(import.meta.url));
 
@@ -89,8 +93,8 @@ export const FRAME_MIN_SIZE = 12;
 export const PACKET_HEAD_FIELDS = {
   1: 'packetId', 2: 'rpcId', 3: 'clientSequenceId', 5: 'enetIsReliable',
   6: 'sentMs', 11: 'userId', 12: 'userIp', 13: 'userSessionId',
-  21: 'recvTimeMs', 22: 'rpcBeginTimeMs', 24: 'senderAppId', 25: 'senderLoad',
-  26: 'spanContextStr', 31: 'sourceService', 32: 'targetService',
+  21: 'recvTimeMs', 22: 'rpcBeginTimeMs', 23: 'extMap', 24: 'senderAppId', 25: 'senderLoad',
+  26: 'spanContextStr', 31: 'sourceService', 32: 'targetService', 33: 'serviceAppIdMap',
   34: 'isSetGameThread', 35: 'gameThreadIndex', 36: 'dispatchId', 37: 'worldId',
 };
 
@@ -129,6 +133,16 @@ export function decodeHead(head) {
   const named = {};
   for (const entry of fields) {
     const name = PACKET_HEAD_FIELDS[entry.f] || `f${entry.f}`;
+    if ((entry.f === 23 || entry.f === 33) && Array.isArray(entry.m)) {
+      const map = {};
+      let k = null;
+      for (const pair of entry.m) {
+        if (pair.f === 1) k = pair.v;
+        else if (pair.f === 2 && k !== null) { map[String(k)] = pair.v; k = null; }
+      }
+      named[name] = map;
+      continue;
+    }
     named[name] = entry.s !== undefined ? entry.s
       : entry.m ? entry.m
         : entry.w === 5 ? (entry.f32 && Math.abs(entry.f32) > 1e-6 && Math.abs(entry.f32) < 1e9 ? entry.f32 : entry.v)
@@ -196,7 +210,8 @@ function isValidCaptureTemplate(fields) {
 
 const SEMANTIC_CMDS = new Set([
   5001, 5015, 5017, 5018, 10327, 10328, 920, 150, 8967, 10337, 108, 4329, 4314, 4318,
-  4589, 4590, 125, 124, 34, 364, 1670, 3403, 1631, 3931, 178, 317, 366,
+  4589, 4590, 125, 124, 22, 34, 364, 1670, 3403, 1631, 3931, 178, 317, 366,
+  3901, 3902, 909,
 ]);
 
 function emptySemantic() {
@@ -242,6 +257,8 @@ function emptyAutoCapture() {
     acks: [],             // FIFO [{ guid, configId, name, rpcId, at }] accepted, reward pending
     lastAcked: null,      // most recent acked attack (status)
     capturedGuids: new Set(),
+    priority: 'nearest',  // nearest | fishking | rarest | unseen
+    configLimit: null,    // cmd 22 callLimitMap[125], used as a conservative depth cap
   };
 }
 
@@ -281,6 +298,7 @@ function emptyAutoCook() {
     ingredients: [], // flattened [{ guid, configId, count }] for status/allocation
     outputConfigId: null, // cooked food item config learned from the cook response
     outputCount: 0,
+    lastResult: null, // { at, recipeId, outputConfigId, outputRecipeId, starLevel, isGreatSuccess, isFirstTime, isPerfect, itemGuid, count, results }
     templateHex: null,
     learnedAt: 0,
     learnedFrom: null,
@@ -416,6 +434,99 @@ export function createDecoder(options = {}) {
     dlog('tick', `${kind}: ${reason}${detail ? ' — ' + detail : ''}`, { kind, reason, detail });
   }
 
+  // ---- shared rate-limit governor + protocol drift helpers ------------
+  const RATE_BASE_MS = { 125: 90, 3935: 1500, 3926: 1500, 1619: 1000, 3932: 1000, 178: 500, 902: 2000 };
+  const noteLimitConfig = (cmdId, limit) => {
+    const id = Number(cmdId);
+    const lim = Number(limit);
+    if (!Number.isFinite(id) || !Number.isFinite(lim) || lim < 0) return;
+    rateGovernor.limits.set(id, lim);
+    if (id === 125) autoCapture.configLimit = lim > 0 ? lim : null;
+    stateDirty = true;
+    dlog('rate', `limit config cmd=${id} limit=${lim}`, { cmdId: id, limit: lim });
+  };
+  const noteFreqLimit = (cmdId, retcode, now, override = {}) => {
+    const id = Number(cmdId);
+    if (!Number.isFinite(id)) return null;
+    let st = rateGovernor.stats.get(id);
+    if (!st) {
+      st = { limits: 0, lastLimitAt: 0, strikes: 0, backoffMs: 0, until: 0, lastRetcode: null, total: 0 };
+      rateGovernor.stats.set(id, st);
+    }
+    const newEpisode = !st.lastLimitAt || now - st.lastLimitAt > 1500;
+    st.limits += 1;
+    st.total += 1;
+    st.lastRetcode = retcode;
+    if (newEpisode) {
+      st.strikes += 1;
+      const base = Number(override.baseMs) || RATE_BASE_MS[id] || 500;
+      const prev = st.backoffMs || 0;
+      st.backoffMs = Math.max(base, Math.min(15000, prev ? Math.round(prev * 1.8) : base));
+    }
+    if (Number.isFinite(Number(override.backoffMs))) {
+      st.backoffMs = Math.max(1, Math.min(15000, Math.round(Number(override.backoffMs))));
+    }
+    const until = Number.isFinite(Number(override.until))
+      ? Math.max(st.until, Number(override.until))
+      : Math.max(st.until, now + st.backoffMs);
+    st.until = Math.max(st.until, until);
+    st.lastLimitAt = now;
+    rateGovernor.lastNoticeAt = now;
+    stateDirty = true;
+    if (newEpisode || st.strikes <= 1) {
+      dlog('rate', `freq-limit cmd=${id} retcode=${retcode} strikes=${st.strikes} backoff=${st.backoffMs}ms`, {
+        cmdId: id, retcode, newEpisode, strikes: st.strikes, backoffMs: st.backoffMs,
+      }, st.strikes >= 3 ? 'warn' : 'debug');
+    }
+    return { newEpisode, state: st, backoffMs: st.backoffMs, until: st.until };
+  };
+  const cmdBackoffLeft = (cmdId, now = Date.now()) => {
+    const st = rateGovernor.stats.get(Number(cmdId));
+    if (!st) return 0;
+    return Math.max(0, (st.until || 0) - now);
+  };
+  const rateGovernorView = () => ({
+    limits: Object.fromEntries([...rateGovernor.limits.entries()]),
+    stats: Object.fromEntries([...rateGovernor.stats.entries()].map(([id, st]) => [id, { ...st }])),
+    lastNoticeAt: rateGovernor.lastNoticeAt,
+  });
+
+  const recordProtocolDrift = (kind, cmdId, message, unknown, detail = '') => {
+    const key = `${kind}:${cmdId}:${unknown.join(',')}`;
+    const prev = protocolDrift.get(key);
+    protocolDrift.set(key, { at: Date.now(), cmdId: Number(cmdId), kind, message, unknown, detail, count: (prev?.count || 0) + 1 });
+    if (protocolDrift.size > 80) {
+      const oldest = [...protocolDrift.entries()].sort((a, b) => a[1].at - b[1].at)[0];
+      if (oldest) protocolDrift.delete(oldest[0]);
+    }
+    if (!prev || Date.now() - prev.at > 5000) {
+      dlog('schema', `protocol drift ${kind} cmd=${cmdId} ${message || ''} unknown=[${unknown.join(',')}]${detail ? ' ' + detail : ''}`, {
+        kind, cmdId: Number(cmdId), message, unknown, detail,
+      }, 'warn');
+    }
+  };
+  const shadowNote = (cmdId, message, existing, schemaValue, detail = '') => {
+    shadowStats.checks += 1;
+    const mismatch = String(JSON.stringify(existing)) !== String(JSON.stringify(schemaValue));
+    if (!mismatch) return false;
+    shadowStats.mismatches += 1;
+    shadowStats.lastMismatch = { at: Date.now(), cmdId: Number(cmdId), message, existing, schemaValue, detail };
+    dlog('schema', `shadow mismatch cmd=${cmdId} ${shortMessageName(message)} existing=${JSON.stringify(existing)} schema=${JSON.stringify(schemaValue)}${detail ? ' ' + detail : ''}`, {
+      cmdId: Number(cmdId), message, existing, schemaValue, detail,
+    }, 'warn');
+    return true;
+  };
+  const readUintMap = (fields, fieldNo) => {
+    const out = {};
+    for (const e of pfields(fields, fieldNo)) {
+      if (!e.m) continue;
+      const k = numOf(pfield(e.m, 1));
+      const v = numOf(pfield(e.m, 2));
+      if (k !== null && v !== null) out[String(k)] = v;
+    }
+    return out;
+  };
+
   // ---- semantic extraction -------------------------------------------
   const entities = new Map(); // entityId -> { id, x, y, z, yaw, kind, uid, name, lastSeen }
   const creatures = new Map(); // guid -> { guid, configId, type, name, kind, x, y, z, yaw, plane, lastSeen }
@@ -480,6 +591,9 @@ export function createDecoder(options = {}) {
     attempts: 0,
     batches: 0,
     soldUnits: 0,
+    totalUnits: 0,
+    estimatedGold: 0,
+    earnedGold: 0,
     completedItems: 0,
     failedItems: 0,
     consecutiveFailures: 0,
@@ -505,6 +619,29 @@ export function createDecoder(options = {}) {
   // npcConfigId -> Map(itemConfigId -> price).
   const sellNpcs = new Map();
   let sellNpcsSceneId = null;
+  let sellReqTemplate = null; // raw fields of a real c2s 178 manual sell
+  let quickBarTemplate = null; // raw fields of a real c2s 3932 quickbar set
+  let sceneRequestBackoffUntil = 0; // cmd 34 backoff for 902 scene requests
+  // Shared adaptive rate-limit governor (cmd 22 config + cmd 34 notices).
+  const rateGovernor = {
+    limits: new Map(), // cmdId -> configured call limit from ProtoLimitConfigNotify
+    stats: new Map(),  // cmdId -> { limits, lastLimitAt, strikes, backoffMs, until, lastRetcode, total }
+    lastNoticeAt: 0,
+  };
+  // Recipe list from s2c 3901/3902 (CookRecipe) used for status + ingredient fallback.
+  const cookRecipes = new Map(); // recipeId -> parsed CookRecipe
+  // Persistent capture collection summary (saved in state-cache).
+  const collection = {
+    totalCaught: 0,
+    shinyCount: 0,
+    fishKingCount: 0,
+    bestRarity: 0,
+    species: new Set(),
+  };
+  // Protocol drift / shadow-schema diagnostics.
+  const protocolDrift = new Map(); // key -> { at, cmdId, message, unknown, detail }
+  const shadowStats = { checks: 0, mismatches: 0, lastMismatch: null };
+  const shadowSceneSeen = new Set();
   // Configs the server explicitly rejected as unsellable (retcode 620/601) or
   // that are tools/equipment we must never try to sell.
   const sellUnsellableConfigs = new Set([
@@ -556,6 +693,7 @@ export function createDecoder(options = {}) {
     if (now - sceneLoadingSince >= 4000) { sceneLoading = false; return false; }
     return true;
   };
+  const fastTravelCooldowns = new Map(); // pointId -> ms until retry allowed (903 retcode 582)
   const autoRefresh = {
     enabled: true,
     // 'resync' re-enters the current scene (no scene switch); 'switch' uses the
@@ -691,6 +829,19 @@ export function createDecoder(options = {}) {
     if (rapidSync.enabled && rapidSync.waitingAt) {
       add('info', 'rapid_waiting_seq', `rapid waiting seq=${rapidSync.waitingSeq} current=${sceneLoadSeq}`);
     }
+    for (const [id, st] of rateGovernor.stats.entries()) {
+      if (st.until > now) {
+        add(st.strikes >= 3 ? 'warn' : 'info', 'rate_backoff', `cmd ${id} rate-limit backoff ${st.until - now}ms left (strikes ${st.strikes})`);
+      }
+    }
+    for (const d of protocolDrift.values()) {
+      if (now - d.at < 60000) {
+        add('warn', 'protocol_drift', `${d.kind} cmd=${d.cmdId} ${d.message || ''} unknown fields [${d.unknown.join(',')}]`);
+      }
+    }
+    if (shadowStats.mismatches > 0 && shadowStats.lastMismatch && now - shadowStats.lastMismatch.at < 60000) {
+      add('warn', 'schema_shadow_mismatch', `shadow parser mismatch cmd=${shadowStats.lastMismatch.cmdId} ${shortMessageName(shadowStats.lastMismatch.message)} (checks ${shadowStats.checks}, mismatches ${shadowStats.mismatches})`);
+    }
     return {
       at: now,
       scene,
@@ -713,6 +864,9 @@ export function createDecoder(options = {}) {
       hasEatTemplate: eatCmd !== null,
       bagItems: itemBag.size,
       quickFoodSlots: quickFoodSlots.size,
+      rateGovernor: rateGovernorView(),
+      protocolDrift: [...protocolDrift.values()].sort((a, b) => b.at - a.at).slice(0, 12),
+      shadow: { ...shadowStats },
       issues,
     };
   }
@@ -730,6 +884,10 @@ export function createDecoder(options = {}) {
       quickFoodSlots.clear();
       sellNpcs.clear();
       sellNpcsSceneId = null;
+      fastTravelCooldowns.clear();
+      sceneRequestBackoffUntil = 0;
+      rateGovernor.stats.clear();
+      cookRecipes.clear();
       autoSell.running = false;
       autoSell.pending = null;
       autoSell.current = null;
@@ -890,6 +1048,11 @@ export function createDecoder(options = {}) {
     const kind = cfg ? cfg.kind : '';
     if (!kind || kind === 'shell') return null; // creature entities only; shells are skipped
     const pos = readLocation(pfield(m, 4));
+    const dropE = pfield(m, 44);
+    const dropItem = dropE && dropE.m ? {
+      configId: numOf(pfield(dropE.m, 1)),
+      count: numOf(pfield(dropE.m, 2), 0),
+    } : null;
     return {
       guid: String(guid),
       configId,
@@ -901,6 +1064,13 @@ export function createDecoder(options = {}) {
       z: pos ? pos.z : null,
       yaw: pos ? pos.yaw : null,
       plane: pos ? pos.plane : null,
+      // Extra EntityData metadata (decomp schema v1: fields 14/21/44/46/61).
+      outConfigId: numOf(pfield(m, 14)),
+      isAllowedPickup: (numOf(pfield(m, 21), 0) || 0) !== 0,
+      dropItem,
+      colorId: numOf(pfield(m, 46), 0) || 0,
+      isFishKing: (numOf(pfield(m, 61), 0) || 0) !== 0,
+      outDataMap: readUintMap(m, 11),
       lastSeen: Date.now(),
     };
   };
@@ -1074,11 +1244,31 @@ export function createDecoder(options = {}) {
     if (!scene || !scene.m) return;
     const f = scene.m;
     let parsedSceneId = null;
+    let shadowExpect = null;
     const prevSceneBefore = semantic.sceneId;
     const base = pfield(f, 1);
     if (base && base.m) {
       const sceneId = numOf(pfield(base.m, 3));
-      if (sceneId !== null) { semantic.sceneId = sceneId; counters.sceneId = sceneId; parsedSceneId = sceneId; }
+      if (sceneId !== null) {
+        semantic.sceneId = sceneId; counters.sceneId = sceneId; parsedSceneId = sceneId;
+        if (debugInfo.enabled || !shadowSceneSeen.has(sceneId)) {
+          shadowSceneSeen.add(sceneId);
+          try {
+            const shadow = decodeSchema('Proto.SelfEnterSceneNotify', dec, { maxArray: 512, maxDepth: 4 });
+            if (shadow) {
+              if (shadow.unknown.length) recordProtocolDrift('body', 5001, 'Proto.SelfEnterSceneNotify', shadow.unknown);
+              const sd = (shadow.value && shadow.value.sceneData) || {};
+              const bd = sd.baseData || {};
+              const list = sd.entityData && Array.isArray(sd.entityData.dataList) ? sd.entityData.dataList : [];
+              shadowExpect = {
+                sceneId: Number(bd.resourceId) || 0,
+                entities: list.length,
+                capped: list.length >= 512,
+              };
+            }
+          } catch { /* shadow is diagnostics only */ }
+        }
+      }
       // Handshake bodies (5002/5021/5014) use base f1/f2/f5 (scene type,
       // instance, uid); remember them so hidden resyncs can synthesize them.
       sceneBaseFields = {
@@ -1133,6 +1323,15 @@ export function createDecoder(options = {}) {
       }
       sceneEntities = total;
       stateDirty = true;
+      if (shadowExpect) {
+        shadowNote(5001, 'Proto.SelfEnterSceneNotify', {
+          sceneId: Number(parsedSceneId) || 0,
+          entities: total,
+        }, {
+          sceneId: shadowExpect.sceneId,
+          entities: shadowExpect.capped ? total : shadowExpect.entities,
+        });
+      }
     }
     if (parsedSceneId !== null) {
       // Shop sell lists are scene-scoped (same-scene resync keeps them).
@@ -1272,7 +1471,7 @@ export function createDecoder(options = {}) {
   const pushCaptureAck = (pend) => {
     const rec = {
       guid: pend.guid, configId: pend.configId, name: pend.name,
-      rpcId: pend.rpcId, at: Date.now(),
+      rpcId: pend.rpcId, isFishKing: pend.isFishKing === true, at: Date.now(),
     };
     autoCapture.acks.push(rec);
     if (autoCapture.acks.length > 12) autoCapture.acks.shift();
@@ -1303,6 +1502,30 @@ export function createDecoder(options = {}) {
     const shiny = !!(rewardMeta && rewardMeta.shiny);
     const colorVariantId = rewardMeta && rewardMeta.colorVariantId !== undefined && rewardMeta.colorVariantId !== null
       ? rewardMeta.colorVariantId : null;
+    const rewardCountBefore = rewardMeta && Number.isFinite(Number(rewardMeta.countBefore)) ? Number(rewardMeta.countBefore) : null;
+    const rewardCountPost = rewardMeta && Number.isFinite(Number(rewardMeta.countPost)) ? Number(rewardMeta.countPost) : null;
+    const rewardItemGuid = rewardMeta && rewardMeta.itemGuid ? String(rewardMeta.itemGuid) : null;
+    const isFishKing = pend.isFishKing === true;
+    const rarityNum = Number(rewardStars || (info && info.rarity) || 0) || 0;
+    const speciesKey = String(pend.configId);
+    const newSpecies = !collection.species.has(speciesKey);
+    collection.species.add(speciesKey);
+    collection.totalCaught += 1;
+    if (shiny) collection.shinyCount += 1;
+    if (isFishKing) collection.fishKingCount += 1;
+    if (rarityNum > collection.bestRarity) collection.bestRarity = rarityNum;
+    // Shiny probe: record observed spawn color/out hints vs authoritative 364
+    // reward (debug diagnostics only; never fabricates a shiny result).
+    const spawnHint = (Number(pend.spawnColorId) > 0)
+      || (pend.spawnOutConfigId !== null && pend.spawnOutConfigId !== undefined)
+      || !!(pend.spawnOutDataMap && Object.keys(pend.spawnOutDataMap).length);
+    if (shiny || spawnHint) {
+      dlog('capture', `shiny probe ${shownName}: reward colorVariantId=${colorVariantId ?? 0} spawnColorId=${pend.spawnColorId ?? 0} outConfigId=${pend.spawnOutConfigId ?? '?'} outData=${JSON.stringify(pend.spawnOutDataMap || {})}`, {
+        configId: pend.configId, guid: pend.guid, shiny, colorVariantId,
+        spawnColorId: pend.spawnColorId ?? 0, spawnOutConfigId: pend.spawnOutConfigId ?? null,
+        spawnOutDataMap: pend.spawnOutDataMap || {}, starLevel: rewardStars,
+      });
+    }
     autoCapture.capturedGuids.add(String(pend.guid));
     if (autoCapture.capturedGuids.size > 2000) {
       const oldest = autoCapture.capturedGuids.values().next().value;
@@ -1356,7 +1579,15 @@ export function createDecoder(options = {}) {
       starLevel: rewardStars,
       shiny,
       colorVariantId,
-      detail: `config ${pend.configId} · rpc ${pend.rpcId}`,
+      rewardItemGuid,
+      rewardCountBefore,
+      rewardCountPost,
+      isFishKing,
+      newSpecies,
+      detail: `config ${pend.configId} · rpc ${pend.rpcId}`
+        + (rewardStars ? ` · star ${rewardStars}` : '')
+        + (rewardCountPost !== null ? ` · count ${rewardCountPost}` : '')
+        + (isFishKing ? ' · Fish King' : ''),
     });
     return true;
   };
@@ -1374,6 +1605,7 @@ export function createDecoder(options = {}) {
     let changed = false;
     let captureCfg = null;
     let captureAck = null;
+    const parsedOps = [];
     for (const opE of pfields(root, 3)) {
       const op = opE.m;
       if (!op) continue;
@@ -1386,7 +1618,18 @@ export function createDecoder(options = {}) {
       const guidBig = varintBigOf(pfield(item, 2));
       if (cfg === null || guidBig === null) continue;
       const guid = guidBig.toString();
-      const count = numOf(pfield(item, 4), 0);
+      const itemCount = numOf(pfield(item, 4), 0);
+      const targetCount = numOf(pfield(oper.m, 3));
+      const fromCount = numOf(pfield(oper.m, 2));
+      // ItemOperation.targetCount is the authoritative new stack count when
+      // present; older/partial notifications only carry Item.count (f4).
+      let count = itemCount;
+      if (targetCount !== null && targetCount !== undefined) count = Number(targetCount) || 0;
+      else if (!itemCount && fromCount !== null && fromCount !== undefined && Number(fromCount) === 0) count = 0;
+      if (targetCount !== null && targetCount !== undefined && Number(targetCount) !== Number(itemCount) && debugInfo.enabled) {
+        dlog('bag', `1631 count mismatch guid=${guid}: item.count=${itemCount} from=${fromCount ?? '?'} target=${targetCount}; using targetCount`);
+      }
+      parsedOps.push({ configId: cfg, guid, count });
       if (count > 0) {
         const prev = itemBag.get(guid) || null;
         const cvRaw = numOf(pfield(item, 20));
@@ -1414,6 +1657,26 @@ export function createDecoder(options = {}) {
       }
       changed = true;
     }
+    // Shadow schema parser: decode the same 1631 payload with the field tables
+    // and compare the operation list; never feeds itemBag.
+    try {
+      const shadow = decodeSchema('Proto.PlayerBagDataChangeNotify', body, { maxArray: 256 });
+      if (shadow) {
+        if (shadow.unknown.length) recordProtocolDrift('body', 1631, 'Proto.PlayerBagDataChangeNotify', shadow.unknown);
+        const schemaOps = (shadow.value.operationListNew || []).map((op) => {
+          const inner = op && op.operation ? op.operation : {};
+          const item = inner.item || {};
+          const tc = inner.targetCount !== undefined ? Number(inner.targetCount) || 0 : null;
+          const ic = Number(item.count) || 0;
+          return {
+            configId: Number(item.conFigID),
+            guid: String(item.gUID ?? ''),
+            count: tc !== null ? tc : ic,
+          };
+        }).filter((o) => Number.isFinite(o.configId) && o.guid && o.guid !== 'undefined');
+        shadowNote(1631, 'Proto.PlayerBagDataChangeNotify', parsedOps, schemaOps);
+      }
+    } catch { /* shadow is diagnostics only */ }
     if (changed && itemBag.size > 1200) {
       const all = [...itemBag.values()].sort((a, b) => (a.at || 0) - (b.at || 0));
       while (all.length > 1000) itemBag.delete(all.shift().guid);
@@ -1581,23 +1844,69 @@ export function createDecoder(options = {}) {
     return null;
   }
 
+  // CookExtraInfo (Proto.CookExtraInfo): 1 isFirstTime, 2 isLearned,
+  // 3 isOverCooked, 4 isFullyProficient, 5 starLevel, 6 isFirstPerfect,
+  // 7 recipeId, 9 isPerfectByFullyProficient, 11 itemGuid,
+  // 13 isGreatSuccess, 14 isStirUpgrade, 15 outputRecipeId, 16 outputType.
+  function parseCookExtraFields(fields) {
+    if (!fields || !fields.length) return null;
+    const extra = {
+      isFirstTime: false, isLearned: false, isOverCooked: false, isFullyProficient: false,
+      isFirstPerfect: false, isPerfectByFullyProficient: false, isGreatSuccess: false,
+      isStirUpgrade: false, starLevel: null, recipeId: null, itemGuid: null,
+      outputRecipeId: null, outputType: null,
+    };
+    let saw = false;
+    for (const e of fields) {
+      if (e.w !== 0) continue;
+      const v = numOf(e, 0);
+      if (e.f === 1) { extra.isFirstTime = !!v; saw = true; }
+      else if (e.f === 2) { extra.isLearned = !!v; saw = true; }
+      else if (e.f === 3) { extra.isOverCooked = !!v; saw = true; }
+      else if (e.f === 4) { extra.isFullyProficient = !!v; saw = true; }
+      else if (e.f === 5) { extra.starLevel = Number(v) || 0; saw = true; }
+      else if (e.f === 6) { extra.isFirstPerfect = !!v; saw = true; }
+      else if (e.f === 7) { extra.recipeId = Number(v) || null; saw = true; }
+      else if (e.f === 9) { extra.isPerfectByFullyProficient = !!v; saw = true; }
+      else if (e.f === 11) { const gb = varintBigOf(e); if (gb !== null) { extra.itemGuid = gb.toString(); saw = true; } }
+      else if (e.f === 13) { extra.isGreatSuccess = !!v; saw = true; }
+      else if (e.f === 14) { extra.isStirUpgrade = !!v; saw = true; }
+      else if (e.f === 15) { extra.outputRecipeId = Number(v) || null; saw = true; }
+      else if (e.f === 16) { extra.outputType = Number(v) || null; saw = true; }
+    }
+    return saw ? extra : null;
+  }
+
   // CookFinishBatchResult (actual schema): f1 resultFood (RewardItemData),
   // f2 extraInfo (CookExtraInfo). Detect by content so older layouts work too.
   function parseCookBatchResult(fields) {
     if (!fields || !fields.length) return null;
     let extra = null;
+    let extraFields = null;
     let food = null;
     for (const e of fields) {
       if (e.w !== 2 || !e.m) return null;
+      if (e.f === 1) {
+        const rf = parseRewardItemFields(e.m);
+        if (rf) { if (!food) food = rf; continue; }
+      }
+      if (e.f === 2) {
+        if (!extraFields) extraFields = parseCookExtraFields(e.m);
+        if (!extra) extra = e.m;
+        continue;
+      }
       const rf = parseRewardItemFields(e.m);
       if (rf) {
         if (!food) food = rf;
         continue;
       }
-      if (!extra) extra = e.m;
+      if (!extra) {
+        extra = e.m;
+        extraFields = parseCookExtraFields(e.m);
+      }
     }
     if (!food) return null;
-    return { extra, food };
+    return { extra: extraFields || extra, extraFields, food };
   }
 
   function parseCookFinishRspBody(buf) {
@@ -1607,6 +1916,7 @@ export function createDecoder(options = {}) {
     let req = null;
     let retcode = 0;
     let extra = null;
+    let extraFields = null;
     let food = null;
     const results = [];
     for (const e of root) {
@@ -1626,6 +1936,7 @@ export function createDecoder(options = {}) {
         if (res && res.food) {
           results.push(res);
           if (!food) food = res.food;
+          if (!extraFields && res.extraFields) { extraFields = res.extraFields; extra = res.extra; }
           continue;
         }
       }
@@ -1639,6 +1950,7 @@ export function createDecoder(options = {}) {
       if (res && res.food) {
         results.push(res);
         if (!food) food = res.food;
+        if (!extraFields && res.extraFields) { extraFields = res.extraFields; extra = res.extra; }
         continue;
       }
       // Legacy CookFinishRsp f2 resultFood (RewardItemData).
@@ -1647,10 +1959,16 @@ export function createDecoder(options = {}) {
         if (!food) food = rf;
         continue;
       }
+      const parsedExtra = parseCookExtraFields(e.m);
+      if (parsedExtra) {
+        extraFields = extraFields || parsedExtra;
+        extra = extra || parsedExtra;
+        continue;
+      }
       if (!extra) { extra = e.m; continue; }
     }
     if (!req) return null;
-    return { req, retcode, extra, food, results, mode: req.mode };
+    return { req, retcode, extra: extraFields || extra, extraFields, food, results, mode: req.mode };
   }
 
   function syncCookIngredientConfigs() {
@@ -1719,6 +2037,81 @@ export function createDecoder(options = {}) {
     finishAutoCookAttempt(now, true, 'ingredients consumed');
   }
 
+  function abortAutoCookAttempt(now, detail) {
+    autoCook.pending = null;
+    autoCook.pendingAt = 0;
+    autoCook.pendingUntil = 0;
+    autoCook.lastError = detail || null;
+    autoCook.nextAt = Math.max(autoCook.nextAt, now + Math.max(1500, autoCook.intervalMs || 1500));
+    stateDirty = true;
+    dlog('cook', `cook attempt ended without failure: ${detail || 'aborted'}`);
+  }
+
+  function readPackedVarints(fields, fieldNo) {
+    const out = [];
+    for (const e of pfields(fields, fieldNo)) {
+      if (e.w === 0) { const v = numOf(e); if (v !== null) out.push(Number(v)); continue; }
+      if (e.w !== 2 || !e.raw) continue;
+      let pos = 0;
+      while (pos < e.raw.length) {
+        const v = readVarintBig(e.raw, pos);
+        if (!v) break;
+        pos = v.pos;
+        out.push(Number(v.value));
+      }
+    }
+    return out;
+  }
+
+  function parseCookRecipeFields(fields) {
+    if (!fields || !fields.length) return null;
+    const id = numOf(pfield(fields, 1));
+    if (id === null || !Number.isFinite(Number(id)) || Number(id) <= 0) return null;
+    const slots = [];
+    for (const e of pfields(fields, 16)) {
+      if (!e.m) continue;
+      const slotIndex = numOf(pfield(e.m, 1));
+      const itemIdList = readPackedVarints(e.m, 2);
+      slots.push({ slotIndex, itemIdList });
+    }
+    return {
+      id: Number(id),
+      isLearned: (numOf(pfield(fields, 2), 0) || 0) !== 0,
+      proficiency: numOf(pfield(fields, 3), 0) || 0,
+      cookCount: numOf(pfield(fields, 4), 0) || 0,
+      isFullyProficient: (numOf(pfield(fields, 5), 0) || 0) !== 0,
+      isPerfectEver: (numOf(pfield(fields, 6), 0) || 0) !== 0,
+      isCookwareDiscovered: (numOf(pfield(fields, 10), 0) || 0) !== 0,
+      cookRecipeType: numOf(pfield(fields, 11), 0) || 0,
+      stoveConfigId: varintBigOf(pfield(fields, 13))?.toString() || null,
+      lastSelectedIngredientConfigIdList: readPackedVarints(fields, 14),
+      isCollected: (numOf(pfield(fields, 15), 0) || 0) !== 0,
+      lastSelectedIngredientList: slots,
+      at: Date.now(),
+    };
+  }
+
+  function trackCookRecipeNotify(cmdId, body) {
+    const root = parseDeep(body);
+    let updated = 0;
+    const absorb = (fields) => {
+      const rec = parseCookRecipeFields(fields);
+      if (!rec) return;
+      cookRecipes.set(rec.id, rec);
+      updated += 1;
+    };
+    if (cmdId === 3901) {
+      for (const e of pfields(root, 1)) if (e.m) absorb(e.m);
+    } else if (cmdId === 3902) {
+      const data = pfield(root, 2);
+      if (data && data.m) absorb(data.m);
+    }
+    if (updated) {
+      stateDirty = true;
+      dlog('cook', `${cmdId === 3901 ? 'recipe list' : 'recipe update'}: ${updated} CookRecipe record(s), total=${cookRecipes.size}`, { cmdId, updated, total: cookRecipes.size });
+    }
+  }
+
   function learnCookRequestFrame(cmdId, body, parsed, source) {
     const now = Date.now();
     const prev = autoCook.cmd !== null && autoCook.recipeId === parsed.recipeId
@@ -1771,6 +2164,20 @@ export function createDecoder(options = {}) {
     autoCook.lastRetcode = parsed.retcode;
     if (firstResponse) stateDirty = true;
     if (firstResponse) dlog('cook', `learned cook response cmd=${cmdId} retcode=${parsed.retcode}`, { cmdId, retcode: parsed.retcode });
+    if (parsed.retcode !== 0 && isEscapeRetcode(cmdId, parsed.retcode)) {
+      dlog('cook', `cook response retcode=${parsed.retcode} is a global/escape retcode; ignoring without counting a failure`, {
+        cmdId, retcode: parsed.retcode, req: parsed.req,
+      });
+      if (cookAnywhere.pending) {
+        const p = cookAnywhere.pending;
+        cookAnywhere.pending = null;
+        cookAnywhere.lastError = null;
+        cookAnywhere.last = { ok: false, skipped: true, retcode: parsed.retcode, recipeId: p.recipeId, foodConfigId: p.foodConfigId, quantity: p.quantity, detail: `retcode ${parsed.retcode} ignored`, at: now };
+        stateDirty = true;
+      }
+      if (autoCook.pending) abortAutoCookAttempt(now, null);
+      return;
+    }
     if (parsed.food && Number.isInteger(parsed.food.configId) && parsed.food.configId > 0
         && parsed.retcode === 0) {
       const changed = autoCook.outputConfigId !== parsed.food.configId;
@@ -1779,6 +2186,39 @@ export function createDecoder(options = {}) {
       autoCook.outputCount = Array.isArray(parsed.results) && parsed.results.length
         ? parsed.results.reduce((sum, r) => sum + ((r.food && r.food.count) || 0), 0)
         : (parsed.food.count || 0);
+      const firstExtra = parsed.extraFields
+        || parsed.extra
+        || (Array.isArray(parsed.results) ? (parsed.results.find((r) => r && r.extraFields)?.extraFields
+          || parsed.results.find((r) => r && r.extra && typeof r.extra === 'object' && !Array.isArray(r.extra))?.extra) : null)
+        || {};
+      const firstResult = Array.isArray(parsed.results) && parsed.results.length ? parsed.results[0] : null;
+      autoCook.lastResult = {
+        at: now,
+        recipeId: parsed.req.recipeId,
+        outputConfigId: learnedCfg,
+        outputRecipeId: firstExtra.outputRecipeId ?? null,
+        outputType: firstExtra.outputType ?? null,
+        starLevel: Number(firstExtra.starLevel) || null,
+        isGreatSuccess: firstExtra.isGreatSuccess === true,
+        isFirstTime: firstExtra.isFirstTime === true,
+        isPerfect: firstExtra.isFirstPerfect === true || firstExtra.isPerfectByFullyProficient === true,
+        isOverCooked: firstExtra.isOverCooked === true,
+        isFullyProficient: firstExtra.isFullyProficient === true,
+        itemGuid: firstExtra.itemGuid || null,
+        count: autoCook.outputCount,
+        results: (parsed.results || []).map((r) => ({
+          configId: r.food ? r.food.configId : null,
+          count: r.food ? r.food.count : 0,
+          starLevel: Number(r.extraFields?.starLevel) || null,
+          isGreatSuccess: r.extraFields?.isGreatSuccess === true,
+          outputRecipeId: r.extraFields?.outputRecipeId ?? null,
+          itemGuid: r.extraFields?.itemGuid || null,
+        })),
+      };
+      dlog('cook', `cook result recipe=${parsed.req.recipeId} food=${learnedCfg} x${autoCook.outputCount} star=${firstExtra.starLevel ?? '-'} great=${firstExtra.isGreatSuccess === true} perfect=${firstExtra.isFirstPerfect === true || firstExtra.isPerfectByFullyProficient === true} outputRecipe=${firstExtra.outputRecipeId ?? '-'} itemGuid=${firstExtra.itemGuid || '-'}`, {
+        recipeId: parsed.req.recipeId, outputConfigId: learnedCfg, outputCount: autoCook.outputCount,
+        extra: firstExtra, results: autoCook.lastResult.results,
+      });
       if (changed) {
         stateDirty = true;
         dlog('cook', `learned cooked food item config=${autoCook.outputConfigId} count=${autoCook.outputCount}`, { outputConfigId: autoCook.outputConfigId, outputCount: autoCook.outputCount });
@@ -1876,7 +2316,36 @@ export function createDecoder(options = {}) {
       if (parsed) learnCookRequestFrame(frame.cmdId, body, parsed, 'manual cook request');
     } else {
       const parsed = parseCookFinishRspBody(body);
-      if (parsed) learnCookResponseFrame(frame.cmdId, body, parsed);
+      if (parsed) {
+        learnCookResponseFrame(frame.cmdId, body, parsed);
+        if (frame.cmdId === 3936) {
+          try {
+            const shadow = decodeSchema('Proto.CookFinishBatchRsp', body, { maxArray: 64 });
+            if (shadow) {
+              if (shadow.unknown.length) recordProtocolDrift('body', 3936, 'Proto.CookFinishBatchRsp', shadow.unknown);
+              const list = Array.isArray(shadow.value.resultList) ? shadow.value.resultList : [];
+              const first = list[0] || {};
+              const rf = first.resultFood || {};
+              const ex = first.extraInfo || {};
+              const schemaInfo = {
+                retcode: Number(shadow.value.retcode) || 0,
+                foodConfigId: Number(rf.itemConfigId) || (shadow.value.resultFood ? Number(shadow.value.resultFood.itemConfigId) || 0 : 0),
+                foodCount: Number(rf.count) || (shadow.value.resultFood ? Number(shadow.value.resultFood.count) || 0 : 0),
+                results: list.length,
+                starLevel: Number(ex.starLevel) || 0,
+              };
+              const existingInfo = {
+                retcode: parsed.retcode,
+                foodConfigId: parsed.food ? parsed.food.configId : 0,
+                foodCount: parsed.food ? parsed.food.count : 0,
+                results: Array.isArray(parsed.results) ? parsed.results.length : 0,
+                starLevel: Number(parsed.extraFields?.starLevel) || 0,
+              };
+              shadowNote(3936, 'Proto.CookFinishBatchRsp', existingInfo, schemaInfo);
+            }
+          } catch { /* shadow is diagnostics only */ }
+        }
+      }
     }
   }
 
@@ -1895,25 +2364,95 @@ export function createDecoder(options = {}) {
     }
   };
 
+  const validateInjectedBody = (cmdId, body) => {
+    const msg = messageForCmd(cmdId);
+    if (!msg) return { ok: true, skipped: true };
+    const res = validateMessageBody(msg, body);
+    if (!res.ok) {
+      counters.injectionSchemaWarnings = (counters.injectionSchemaWarnings || 0) + 1;
+      dlog('inject', `schema warning cmd=${cmdId} ${shortMessageName(msg)}: ${res.reason}`, {
+        cmdId, message: msg, reason: res.reason,
+      }, 'warn');
+    }
+    return res;
+  };
+  const replaceRawTemplateField = (templateBufOrFields, fieldNo, valueBig) => {
+    const fields = Array.isArray(templateBufOrFields)
+      ? templateBufOrFields
+      : rawFields(Buffer.isBuffer(templateBufOrFields)
+        ? templateBufOrFields
+        : Buffer.from(String(templateBufOrFields || ''), 'hex'));
+    const parts = [];
+    let wrote = false;
+    for (const f of fields) {
+      if (f.f === fieldNo) {
+        if (!wrote) { parts.push(pbVarint(fieldNo, valueBig)); wrote = true; }
+      } else {
+        parts.push(f.raw);
+      }
+    }
+    if (!wrote) parts.unshift(pbVarint(fieldNo, valueBig));
+    return Buffer.concat(parts);
+  };
+
   const buildEatBodyForGuid = (guid) => {
     const fields = rawFields(eatTemplate || Buffer.alloc(0));
     const parts = [];
+    const sceneIdNum = Number(semantic.sceneId);
+    const haveScene = Number.isFinite(sceneIdNum) && sceneIdNum > 0;
     let wroteGuid = false;
+    let wroteScene = false;
     for (const f of fields) {
       if (f.f === 1) {
         if (!wroteGuid) { parts.push(pbVarint(1, BigInt(guid))); wroteGuid = true; }
+      } else if (f.f === 3) {
+        if (haveScene) {
+          if (!wroteScene) { parts.push(pbVarint(3, sceneIdNum)); wroteScene = true; }
+        } else {
+          parts.push(f.raw);
+        }
       } else {
         parts.push(f.raw);
       }
     }
     if (!wroteGuid) parts.unshift(pbVarint(1, BigInt(guid)));
-    return Buffer.concat(parts);
+    if (haveScene && !wroteScene) parts.push(pbVarint(3, sceneIdNum));
+    const body = Buffer.concat(parts);
+    const check = validateInjectedBody(1619, body);
+    if (!check.ok && eatTemplate) {
+      // Fallback to the exact captured template (only itemGuid replaced).
+      const fallback = replaceRawTemplateField(eatTemplate, 1, BigInt(guid));
+      dlog('eat', `schema validation failed for scene-refreshed UseItemReq; using captured template fallback`, {
+        reason: check.reason, sceneId: haveScene ? sceneIdNum : null,
+      }, 'warn');
+      validateInjectedBody(1619, fallback);
+      return fallback;
+    }
+    return body;
   };
 
   // FoodQuickBarSetReq (c2s cmd 3932): set slot 0 to the food we are about to eat.
   // The server rejects PlayEateReq with retcode 601 unless the item is the active
   // (slot 0) quickbar food, even when it is in the bag.
-  const buildQuickBarSetBody = (guid) => pbMessage(1, [pbVarint(2, BigInt(guid))]);
+  const buildQuickBarSetBody = (guid) => {
+    const body = pbMessage(1, [pbVarint(2, BigInt(guid))]);
+    const check = validateInjectedBody(3932, body);
+    if (check.ok || !quickBarTemplate) return body;
+    const parts = [];
+    let wrote = false;
+    for (const f of quickBarTemplate) {
+      if (f.f === 1) {
+        if (!wrote) { parts.push(body); wrote = true; }
+      } else {
+        parts.push(f.raw);
+      }
+    }
+    if (!wrote) parts.unshift(body);
+    const fallback = Buffer.concat(parts);
+    dlog('eat', `schema validation failed for FoodQuickBarSetReq; using captured template fallback`, { reason: check.reason }, 'warn');
+    validateInjectedBody(3932, fallback);
+    return fallback;
+  };
 
   const pickFoodCandidate = (now) => {
     const cfg = autoEat.food && autoEat.food.configId !== undefined && autoEat.food.configId !== null
@@ -1960,6 +2499,26 @@ export function createDecoder(options = {}) {
     if (lastGuid && !isBad(lastGuid)) {
       const it = itemBag.get(lastGuid);
       if (!it || it.count > 0) return { guid: lastGuid, at: 0, source: 'last' };
+    }
+    // No learned meal yet: pick the highest-stamina known food in the bag.
+    let bestBag = null;
+    for (const it of itemBag.values()) {
+      if (!it || it.count <= 0 || it.configId === null || it.configId === undefined) continue;
+      if (isBad(it.guid)) continue;
+      const info = foodInfo(it.configId);
+      if (!info) continue;
+      const strength = Number(info.baseStrength) || 0;
+      if (!bestBag || strength > bestBag.strength
+          || (strength === bestBag.strength && (it.at || 0) > bestBag.at)) {
+        bestBag = { guid: it.guid, at: it.at || 0, source: 'bag-best', configId: it.configId, strength };
+      }
+    }
+    if (bestBag) {
+      if (!autoEat.food) autoEat.food = {};
+      if (autoEat.food.configId === undefined || autoEat.food.configId === null) {
+        autoEat.food = { ...autoEat.food, configId: bestBag.configId };
+      }
+      return bestBag;
     }
     return null;
   };
@@ -2163,10 +2722,26 @@ export function createDecoder(options = {}) {
       const root = parseDeep(frame.body);
       const npcId = numOf(pfield(root, 2));
       if (npcId !== null && npcId > 0 && !autoSell.pending) {
+        const rf = rawFields(frame.body);
+        if (rf.length) sellReqTemplate = rf;
         if (autoSell.learnedNpcConfigId !== npcId) {
           autoSell.learnedNpcConfigId = npcId;
           stateDirty = true;
           dlog('sell', `learned shop npcConfigId=${npcId} from manual sell`, { npcConfigId: npcId });
+        }
+      }
+      return;
+    }
+    if (cmd === 3932 && direction === 'c2s') {
+      // Learn the real quickbar-set request layout (used as schema fallback).
+      const rf = rawFields(frame.body);
+      if (rf.length) {
+        const v = validateMessageBody('Proto.FoodQuickBarSetReq', frame.body);
+        if (v.ok) {
+          quickBarTemplate = rf;
+          if (debugInfo.enabled) dlog('eat', `learned quickbar set template (${rf.length} fields)`, { fields: rf.length });
+        } else if (!quickBarTemplate) {
+          quickBarTemplate = rf;
         }
       }
       return;
@@ -2215,6 +2790,15 @@ export function createDecoder(options = {}) {
         return;
       }
       // Eat response: 1 retcode (0 omitted) 2 echo of request
+      if (ret !== 0 && isEscapeRetcode(1620, ret)) {
+        dlog('eat', `UseItemRsp retcode=${ret} is a global/escape retcode; ignoring without blacklisting food`, { retcode: ret });
+        autoEat.pendingUntil = 0;
+        autoEat.pendingGuid = null;
+        autoEat.preparedGuid = null;
+        autoEat.nextAt = Math.max(autoEat.nextAt, Date.now() + 1200);
+        stateDirty = true;
+        return;
+      }
       if (ret !== 0) {
         const badGuid = autoEat.pendingGuid || (autoEat.food && autoEat.food.guid ? String(autoEat.food.guid) : null);
         if (badGuid) {
@@ -2319,14 +2903,31 @@ export function createDecoder(options = {}) {
     if (cmd === 903 && direction === 's2c') {
       const root = parseDeep(frame.body);
       const ret = numOf(pfield(root, 1));
-      dlog('refresh', `s2c 903 scene enter ack retcode=${ret}`, { retcode: ret, body: frame.body.toString('hex') });
+      const ackPointId = numOf(pfield(root, 2));
+      const now903 = Date.now();
+      dlog('refresh', `s2c 903 scene enter ack retcode=${ret} point=${ackPointId ?? '-'}`, { retcode: ret, pointId: ackPointId ?? null, body: frame.body.toString('hex') });
+      if (ret !== null && ret !== undefined && ret !== 0 && isEscapeRetcode(903, ret)) {
+        dlog('refresh', `903 retcode=${ret} is a global/escape retcode; ignored`, { retcode: ret });
+        return;
+      }
+      if (ret === 582) {
+        const pid = ackPointId !== null && ackPointId !== undefined
+          ? Number(ackPointId)
+          : (fastTravel.lastPointId !== null && fastTravel.lastPointId !== undefined
+            ? Number(fastTravel.lastPointId) : (autoRefresh.targetScene ?? null));
+        if (pid !== null && Number.isFinite(pid)) fastTravelCooldowns.set(pid, now903 + 30000);
+        sceneRequestBackoffUntil = Math.max(sceneRequestBackoffUntil, now903 + 3000);
+        dlog('refresh', `scene transport replay rejected retcode 582; cooling point ${pid ?? '?'} for 30s`, { retcode: ret, pointId: pid }, 'warn');
+      }
       if (ret !== null && ret !== undefined && ret !== 0
           && (autoRefresh.phase === 'waiting_enter' || autoRefresh.phase === 'waiting_return')) {
         const phase = autoRefresh.phase;
         autoRefresh.phase = 'idle';
         autoRefresh.failures += 1;
-        autoRefresh.nextAt = Date.now() + 5000;
-        autoRefresh.lastError = `scene refresh ${phase === 'waiting_enter' ? 'enter' : 'return'} rejected (retcode ${ret})`;
+        autoRefresh.nextAt = now903 + (ret === 582 ? 30000 : 5000);
+        autoRefresh.lastError = ret === 582
+          ? `scene refresh ${phase === 'waiting_enter' ? 'enter' : 'return'} replay rejected (retcode 582); retry cooled down`
+          : `scene refresh ${phase === 'waiting_enter' ? 'enter' : 'return'} rejected (retcode ${ret})`;
         dlog('refresh', autoRefresh.lastError, { phase, retcode: ret, target: autoRefresh.targetScene, auxSceneId });
         pushEvent('refresh', autoRefresh.lastError);
       }
@@ -2354,6 +2955,23 @@ export function createDecoder(options = {}) {
       }
       return;
     }
+    if (cmd === 22 && direction === 's2c') {
+      // ProtoLimitConfigNotify: f1 map<cmdId, limit> (callLimitMap).
+      const root = parseDeep(frame.body);
+      let count = 0;
+      for (const e of pfields(root, 1)) {
+        if (!e.m) continue;
+        const id = numOf(pfield(e.m, 1));
+        const lim = numOf(pfield(e.m, 2), 0);
+        if (id !== null && id !== undefined) { noteLimitConfig(id, lim); count += 1; }
+      }
+      if (count) dlog('rate', `cmd 22 limit config updated (${count} entries)`, { entries: count });
+      return;
+    }
+    if ((cmd === 3901 || cmd === 3902) && direction === 's2c') {
+      trackCookRecipeNotify(cmd, frame.body);
+      return;
+    }
     if (cmd === 34 && direction === 's2c') {
       // ProtoFreqLimitNotify: retcode + rejected cmdId. The attack was not
       // processed, so back off the governor and leave the target retryable.
@@ -2361,6 +2979,7 @@ export function createDecoder(options = {}) {
       const ret = numOf(pfield(root, 1));
       const related = numOf(pfield(root, 2));
       const now34 = Date.now();
+      const shared = related !== 125 ? noteFreqLimit(related, ret, now34) : null;
       if (related === 125) {
         const pend = autoCapture.pending;
         const prevLimitAt = autoCapture.lastLimitAt || 0;
@@ -2399,16 +3018,50 @@ export function createDecoder(options = {}) {
           dlog('capture', `rate-limited retcode ${ret} (cmd ${related}); governor=${autoCapture.governorMs}ms depth=${autoCapture.depth} episode=${newEpisode}`, { retcode: ret, cmdId: related, affected: affected.length, rpcId: pend && pend.rpcId });
           if (affected.length) pushEvent('capture', `rate-limited; slowing to ${autoCapture.governorMs}ms`);
         }
+        noteFreqLimit(125, ret, now34, { backoffMs: autoCapture.governorMs, until: autoCapture.nextAt });
+      } else if (Number(related) === 3935 || Number(related) === 3926
+          || (autoCook.cmd !== null && Number(related) === Number(autoCook.cmd))) {
+        if (autoCook.pending) {
+          finishAutoCookAttempt(now34, false, `cook rate-limited retcode ${ret} (cmd ${related})`);
+        }
+        autoCook.nextAt = Math.max(autoCook.nextAt, shared ? shared.until : now34 + 1500);
+        autoCook.lastError = `rate-limited retcode ${ret} (cmd ${related}); backoff ${shared ? shared.backoffMs : 1500}ms`;
+        stateDirty = true;
+        dlog('cook', autoCook.lastError, { retcode: ret, cmdId: Number(related), shared }, 'warn');
+        pushEvent('cook', autoCook.lastError);
+      } else if (Number(related) === 1619 || Number(related) === 3932) {
+        if (Number(related) === 1619 && autoEat.pendingGuid) {
+          autoEat.pendingUntil = 0;
+          autoEat.pendingGuid = null;
+          autoEat.preparedGuid = null;
+        }
+        autoEat.nextAt = Math.max(autoEat.nextAt, shared ? shared.until : now34 + 1000);
+        autoEat.lastError = `eat rate-limited retcode ${ret} (cmd ${related}); backoff ${shared ? shared.backoffMs : 1000}ms`;
+        stateDirty = true;
+        dlog('eat', autoEat.lastError, { retcode: ret, cmdId: Number(related), shared }, 'warn');
+        pushEvent('eat', autoEat.lastError);
+      } else if (Number(related) === 902) {
+        sceneRequestBackoffUntil = Math.max(sceneRequestBackoffUntil, shared ? shared.until : now34 + 2000);
+        autoRefresh.nextAt = Math.max(autoRefresh.nextAt, shared ? shared.until : now34 + 2000);
+        rapidSync.nextAt = Math.max(rapidSync.nextAt, shared ? shared.until : now34 + 2000);
+        if (autoRefresh.phase === 'waiting_enter' || autoRefresh.phase === 'waiting_return' || autoRefresh.phase === 'waiting_resync') {
+          autoRefresh.phase = 'idle';
+          autoRefresh.failures += 1;
+        }
+        autoRefresh.lastError = `scene request rate-limited retcode ${ret} (cmd 902); backoff ${shared ? shared.backoffMs : 2000}ms`;
+        stateDirty = true;
+        dlog('refresh', autoRefresh.lastError, { retcode: ret, cmdId: 902, shared }, 'warn');
+        pushEvent('refresh', autoRefresh.lastError);
       } else if (autoGather.pending && Number(related) === autoGather.pending.cmd) {
         const pg = autoGather.pending;
         autoGather.paceMs = Math.min(1500, Math.max(250, Math.round((autoGather.paceMs || 0) * 2) || 250));
-        autoGather.nextAt = Math.max(autoGather.nextAt, now34 + autoGather.paceMs);
+        autoGather.nextAt = Math.max(autoGather.nextAt, now34 + autoGather.paceMs, shared ? shared.until : 0);
         failGatherPending(`rate-limited (retcode ${ret}, cmd ${related}); pacing +${autoGather.paceMs}ms`, pg);
       } else if (autoWater.pending && Number(related) === 1619) {
         const pw = autoWater.pending;
         autoWater.failed += 1;
         autoWater.pending = null;
-        autoWater.nextAt = now34 + Math.max(500, autoWater.intervalMs * 2);
+        autoWater.nextAt = Math.max(now34 + Math.max(500, autoWater.intervalMs * 2), shared ? shared.until : 0);
         autoWater.lastError = `watering rate-limited (retcode ${ret})`;
         pushGatherLog({ ok: false, status: 'water-failed', name: `${pw.guids.length} flowers`, guid: '', detail: autoWater.lastError });
       } else if (autoSell.pending && Number(related) === 178) {
@@ -2425,30 +3078,64 @@ export function createDecoder(options = {}) {
         dlog('sell', `sell rate-limited retcode ${ret} (${nm}); pacing ${autoSell.delayMs}ms`, { retcode: ret, cmdId: related, guid: ps.guid }, 'warn');
         pushEvent('sell', `sell rate-limited; pacing ${autoSell.delayMs}ms`);
         if (autoSell.consecutiveFailures >= 3) finishAutoSell(false, `stopped after ${autoSell.consecutiveFailures} failures: ${autoSell.lastError}`);
-        else autoSell.nextAt = now34 + autoSell.delayMs;
+        else autoSell.nextAt = Math.max(now34 + autoSell.delayMs, shared ? shared.until : 0);
+      } else if (related !== null && related !== undefined) {
+        dlog('rate', `freq-limit notify for cmd=${related} retcode=${ret} (no matching in-flight injector)`, { retcode: ret, cmdId: related, shared });
       }
       return;
     }
     if (cmd === 364 && direction === 's2c') {
-      // DailyObtainItemNotify: f1 itemConfigId. Real capture rewards arrive
-      // here with the captured creature's config; only this (or the matching
-      // bag add in 1631) confirms a capture.
+      // DailyObtainItemNotify: f1 itemConfigId, f2 countBeforeObtain,
+      // f3 countPostObtain, f4 starLevel, f5 itemGuid, f6 colorVariantId.
+      // Real capture rewards arrive here with the captured creature's config;
+      // only this (or the matching bag add in 1631) confirms a capture.
       const root = parseDeep(frame.body);
       const cfg = numOf(pfield(root, 1));
       if (cfg === null) return;
+      const countBefore = numOf(pfield(root, 2));
+      const countPost = numOf(pfield(root, 3));
       const starLevel = numOf(pfield(root, 4));
+      const itemGuidBig = varintBigOf(pfield(root, 5));
+      const itemGuid = itemGuidBig !== null ? itemGuidBig.toString() : null;
       const colorVariantId = numOf(pfield(root, 6));
       const rewardMeta = {
+        countBefore,
+        countPost,
+        itemGuid,
         starLevel,
         colorVariantId,
         shiny: colorVariantId !== null && colorVariantId !== 0,
       };
+      try {
+        const shadow = decodeSchema('Proto.DailyObtainItemNotify', frame.body);
+        if (shadow) {
+          if (shadow.unknown.length) recordProtocolDrift('body', 364, 'Proto.DailyObtainItemNotify', shadow.unknown);
+          const sv = shadow.value;
+          shadowNote(364, 'Proto.DailyObtainItemNotify', {
+            itemConfigId: Number(cfg) || 0,
+            countBefore: Number(countBefore) || 0,
+            countPost: Number(countPost) || 0,
+            starLevel: Number(starLevel) || 0,
+            itemGuid: itemGuid || '0',
+            colorVariantId: Number(colorVariantId) || 0,
+          }, {
+            itemConfigId: Number(sv.itemConfigId) || 0,
+            countBefore: Number(sv.countBeforeObtain) || 0,
+            countPost: Number(sv.countPostObtain) || 0,
+            starLevel: Number(sv.starLevel) || 0,
+            itemGuid: String(sv.itemGuid ?? '0'),
+            colorVariantId: Number(sv.colorVariantId) || 0,
+          });
+        }
+      } catch { /* shadow is diagnostics only */ }
       const pend = [...autoCapture.pendings.values()].find((p) => p.configId === cfg);
       const acked = pend ? null : takeCaptureAck(cfg);
       if (pend || acked) {
         checkCaptureConfirmed(cfg, pend || acked, rewardMeta);
         try { autoCaptureTick(); } catch (error) { autoCapture.lastError = error.message; }
         try { rapidSyncTick(); } catch (error) { rapidSync.lastError = error.message; }
+      } else {
+        dlog('capture', `364 reward for cfg=${cfg} star=${starLevel ?? '-'} colorVariant=${colorVariantId ?? 0} count=${countBefore ?? '?'}->${countPost ?? '?'} (no pending capture)`, rewardMeta);
       }
       return;
     }
@@ -2460,6 +3147,10 @@ export function createDecoder(options = {}) {
       const ret124raw = numOf(pfield(root124, 1));
       const ret124 = (ret124raw === null || ret124raw === undefined) ? 0 : ret124raw;
       const objGuid124 = varintBigOf(pfield(root124, 4));
+      if (ret124 !== 0 && isEscapeRetcode(124, ret124)) {
+        dlog('capture', `MapPlayAttackRsp retcode=${ret124} is a global/escape retcode; ignoring without failure`, { retcode: ret124 });
+        return;
+      }
       let pend124 = null;
       if (objGuid124 !== null) pend124 = autoCapture.pendings.get(String(objGuid124)) || null;
       if (!pend124 && autoCapture.pendings.size) pend124 = autoCapture.pendings.values().next().value;
@@ -2631,7 +3322,21 @@ export function createDecoder(options = {}) {
       if (plane) parts.push(pbMessage(14, [pbVarint(1, plane.x), pbVarint(2, plane.y), pbVarint(3, plane.dir || 1)]));
       else parts.push(pbMessage(14, [pbVarint(1, 855), pbVarint(2, 416), pbVarint(3, 1)])); // fallback mypos guess
     }
-    return Buffer.concat(parts);
+    const body = Buffer.concat(parts);
+    const check = validateInjectedBody(125, body);
+    if (!check.ok && tpl) {
+      const fallback = Buffer.concat(tpl.map((e) => {
+        if (e.f === 3) return pbVarint(3, creature.guid);
+        if (e.f === 1 && playerGuid !== null) return pbVarint(1, playerGuid);
+        return e.raw;
+      }));
+      dlog('capture', `schema validation failed for MapPlayAttackReq; using raw captured template fallback`, {
+        reason: check.reason, guid: creature.guid,
+      }, 'warn');
+      validateInjectedBody(125, fallback);
+      return fallback;
+    }
+    return body;
   };
 
   const sendCaptureRequest = (creature) => {
@@ -2648,24 +3353,26 @@ export function createDecoder(options = {}) {
       autoCapture.lastError = 'no injector';
       return false;
     }
-    headState.rpcId += 1;
-    headState.clientSequenceId += 1;
-    const rpcId = headState.rpcId;
-    const head = buildHead({ rpcId, clientSequenceId: headState.clientSequenceId, sentMs: Date.now() });
     const body = buildAttackBody(creature);
-    const frame = buildFrame(125, head, body);
-    onInject(frame);
+    const res = injectCommand(125, body);
+    if (!res) { autoCapture.lastError = 'no injector'; return false; }
+    const rpcId = res.rpcId;
     autoCapture.attempts += 1;
     const pend = {
       guid: creature.guid, configId: creature.configId, name: creature.name,
       rpcId, at: Date.now(), ackedAt: 0,
+      isFishKing: creature.isFishKing === true,
+      spawnColorId: creature.colorId || 0,
+      spawnOutConfigId: creature.outConfigId ?? null,
+      spawnOutDataMap: creature.outDataMap || {},
     };
     autoCapture.pendings.set(String(creature.guid), pend);
     autoCapture.pending = pend;
     autoCapture.currentTarget = { guid: creature.guid, name: creature.name, configId: creature.configId };
     attempted.set(String(creature.guid), Date.now());
-    dlog('inject', `capture 125 rpc=${rpcId} guid=${creature.guid} cfg=${creature.configId} name=${creature.name || '?'}`, {
+    dlog('capture', `sent capture cfg=${creature.configId} name='${creature.name || '?'}' guid=${creature.guid} rpc=${rpcId} schema=${res.schemaOk === null ? 'n/a' : (res.schemaOk ? 'ok' : 'warn')}`, {
       rpcId, guid: creature.guid, configId: creature.configId, dist: distanceToCreature(creature),
+      isFishKing: creature.isFishKing === true, spawnColorId: creature.colorId || 0, spawnOutConfigId: creature.outConfigId ?? null,
     });
     pushEvent('attack', `sent capture request for ${creature.name || creature.guid} (rpc ${rpcId})`);
     return true;
@@ -2712,8 +3419,13 @@ export function createDecoder(options = {}) {
       }
     }
 
-    if (autoCapture.pendings.size >= Math.max(1, autoCapture.depth)) {
-      ddecision('autoCapture', 'pipeline full', `${autoCapture.pendings.size}/${autoCapture.depth}`);
+    const limitCap = autoCapture.configLimit !== null && autoCapture.configLimit !== undefined
+      && Number.isFinite(Number(autoCapture.configLimit)) && Number(autoCapture.configLimit) > 0
+      ? Math.max(1, Math.min(autoCapture.maxDepth, Math.floor(Number(autoCapture.configLimit))))
+      : autoCapture.maxDepth;
+    const effectiveDepth = Math.max(1, Math.min(autoCapture.depth, limitCap));
+    if (autoCapture.pendings.size >= effectiveDepth) {
+      ddecision('autoCapture', 'pipeline full', `${autoCapture.pendings.size}/${effectiveDepth}`);
       return;
     }
     if (now < autoCapture.nextAt) { ddecision('autoCapture', 'governor cooldown', `${autoCapture.nextAt - now}ms left`); return; }
@@ -2725,13 +3437,28 @@ export function createDecoder(options = {}) {
       ddecision('autoCapture', 'no capturable creatures', `total=${all.length} positioned=${positionsReady.length}`);
       return;
     }
-    candidates.sort((a, b) => distanceToCreature(a) - distanceToCreature(b));
+    const priority = autoCapture.priority || 'nearest';
+    const rarityNum = (c) => Number(creatureInfo(c.configId)?.rarity) || 0;
+    candidates.sort((a, b) => {
+      if (priority === 'fishking') {
+        const d = (b.isFishKing ? 1 : 0) - (a.isFishKing ? 1 : 0);
+        if (d) return d;
+      } else if (priority === 'rarest') {
+        const d = rarityNum(b) - rarityNum(a);
+        if (d) return d;
+      } else if (priority === 'unseen') {
+        const ua = collection.species.has(String(a.configId)) ? 1 : 0;
+        const ub = collection.species.has(String(b.configId)) ? 1 : 0;
+        if (ua !== ub) return ua - ub;
+      }
+      return distanceToCreature(a) - distanceToCreature(b);
+    });
     const retryMs = Math.max(5000, autoCapture.governorMs * 20);
     const pick = candidates.find((c) => now - (attempted.get(String(c.guid)) || 0) >= retryMs);
     if (!pick) { ddecision('autoCapture', 'all creatures in retry cooldown', `candidates=${candidates.length} retryMs=${retryMs}`); return; }
     if (sendCaptureRequest(pick)) {
       autoCapture.nextAt = now + autoCapture.governorMs;
-      ddecision('autoCapture', 'sent capture request', `${pick.name || pick.guid} cfg=${pick.configId} dist=${Math.round(distanceToCreature(pick))} governor=${autoCapture.governorMs} depth=${autoCapture.depth}`);
+      ddecision('autoCapture', 'sent capture request', `${pick.name || pick.guid} cfg=${pick.configId} dist=${Math.round(distanceToCreature(pick))} governor=${autoCapture.governorMs} depth=${effectiveDepth} priority=${priority}`);
     }
   };
 
@@ -2740,6 +3467,8 @@ export function createDecoder(options = {}) {
     if (autoRefresh.phase !== 'idle') { ddecision('autoEat', 'blocked by refresh phase', autoRefresh.phase); return; }
     const now = Date.now();
     if (sceneLoadBusy(now)) { ddecision('autoEat', 'scene loading'); return; }
+    const eatBackoff = Math.max(cmdBackoffLeft(1619, now), cmdBackoffLeft(3932, now));
+    if (eatBackoff > 0) { ddecision('autoEat', 'rate-limit backoff', `${eatBackoff}ms left`); return; }
     if (semantic.staminaPoints === null) { ddecision('autoEat', 'waiting for stamina packet'); return; }
     if (semantic.staminaPoints > 0) { ddecision('autoEat', 'stamina ok', `${semantic.staminaPoints}/${semantic.staminaLimit ?? '?'}`); return; }
     if (now < autoEat.nextAt) { ddecision('autoEat', 'cooldown', `${autoEat.nextAt - now}ms left`); return; }
@@ -2758,11 +3487,8 @@ export function createDecoder(options = {}) {
       const guid = autoEat.preparedGuid;
       const body = buildEatBodyForGuid(guid);
       autoEat.food = { ...(autoEat.food || {}), guid };
-      headState.rpcId += 1;
-      headState.clientSequenceId += 1;
-      const head = buildHead({ rpcId: headState.rpcId, clientSequenceId: headState.clientSequenceId, sentMs: now });
-      const frame = buildFrame(eatCmd, head, body);
-      onInject(frame);
+      const res = injectCommand(eatCmd, body);
+      if (!res) { autoEat.lastError = 'no injector'; return; }
       autoEat.attempts += 1;
       autoEat.nextAt = now + 1500;
       autoEat.lastSentAt = now;
@@ -2770,7 +3496,9 @@ export function createDecoder(options = {}) {
       autoEat.pendingGuid = guid;
       autoEat.preparedGuid = null;
       autoEat.lastError = null;
-      dlog('eat', `sent eat cmd=${eatCmd} guid=${guid} rpc=${headState.rpcId}`);
+      dlog('eat', `sent eat cmd=${eatCmd} guid=${guid} rpc=${res.rpcId} scene=${semantic.sceneId ?? '-'} schema=${res.schemaOk === null ? 'n/a' : (res.schemaOk ? 'ok' : 'warn')}`, {
+        cmdId: eatCmd, guid, sceneId: semantic.sceneId,
+      });
       pushEvent('eat', `sent eat request (cmd ${eatCmd}, guid ${guid})`);
       ddecision('autoEat', 'sent eat request', `guid=${guid}`);
       return;
@@ -2820,10 +3548,22 @@ export function createDecoder(options = {}) {
     const sourceGroups = autoCook.mode === 'batch'
       ? (autoCook.groups.length ? autoCook.groups : [autoCook.ingredients])
       : [autoCook.ingredients];
+    const recipeFood = autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
+      ? foodInfo(autoCook.outputConfigId)
+      : (autoCook.recipeId !== null
+        ? (foodInfoByRecipeId(autoCook.recipeId) || foodInfo(autoCook.recipeId))
+        : null);
+    const recipeSlots = recipeFood ? parseIngredientSlots(recipeFood.ingredients) : [];
+    const recipeMeta = autoCook.recipeId !== null ? cookRecipes.get(Number(autoCook.recipeId)) : null;
+    const altConfigIds = recipeMeta && Array.isArray(recipeMeta.lastSelectedIngredientConfigIdList)
+      ? recipeMeta.lastSelectedIngredientConfigIdList.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+      : [];
     const outGroups = [];
+    let fallbackUsed = false;
     for (const group of sourceGroups) {
       const outGroup = [];
-      for (const ing of group) {
+      for (let slotIdx = 0; slotIdx < group.length; slotIdx += 1) {
+        const ing = group[slotIdx];
         const need = Math.max(1, Math.floor(Number(ing.count) || 1));
         if (ing.configId === null || ing.configId === undefined) {
           const it = itemBag.get(ing.guid);
@@ -2869,6 +3609,59 @@ export function createDecoder(options = {}) {
             remaining = 0;
           }
         }
+        // Learned/config-specific stack missing: fall back to recipe slot tags
+        // (from food catalog) and 3901/3902 recipe ingredient config hints.
+        if (remaining > 0) {
+          const slot = recipeSlots[slotIdx];
+          const usedCfg = new Set();
+          const trySub = (it, wantCfg) => {
+            if (!it || it.count <= 0 || usedCfg.has(it.guid)) return 0;
+            if (bagItemIsShiny(it)) return 0;
+            if (wantCfg !== null && Number(it.configId) !== Number(wantCfg)) return 0;
+            const avail = it.count - (allocated.get(it.guid) || 0);
+            if (avail <= 0) return 0;
+            return avail;
+          };
+          const subs = [];
+          if (slot) {
+            for (const it of itemBag.values()) {
+              if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+              const avail = trySub(it, null);
+              if (avail <= 0) continue;
+              const ii = ingredientInfo(it.configId);
+              if (!ii || !ingredientMatchesSlot(ii, slot)) continue;
+              const ig = Number(ii.grade) || 1;
+              if (slot.grade && ig < slot.grade) continue;
+              let score = slot.grade ? Math.abs(ig - slot.grade) * 1000 : ig * 100;
+              if (typeof it.sellPrice !== 'number' || it.sellPrice <= 0) score += 50;
+              if (it.uid !== undefined && it.uid !== null && playerUid !== null && Number(it.uid) !== Number(playerUid)) score += 100000;
+              score -= Math.min(avail, 50) * 0.01;
+              subs.push({ it, avail, score });
+            }
+          } else if (altConfigIds.length) {
+            for (const it of itemBag.values()) {
+              if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+              if (!altConfigIds.includes(Number(it.configId))) continue;
+              const avail = trySub(it, null);
+              if (avail <= 0) continue;
+              let score = 0;
+              if (typeof it.sellPrice !== 'number' || it.sellPrice <= 0) score += 50;
+              if (it.uid !== undefined && it.uid !== null && playerUid !== null && Number(it.uid) !== Number(playerUid)) score += 100000;
+              subs.push({ it, avail, score });
+            }
+          }
+          subs.sort((a, b) => a.score - b.score || b.avail - a.avail);
+          for (const c of subs) {
+            if (remaining <= 0) break;
+            const take = Math.min(remaining, c.avail);
+            allocated.set(c.it.guid, (allocated.get(c.it.guid) || 0) + take);
+            const existing = outGroup.find((p) => p.guid === c.it.guid);
+            if (existing) existing.count += take;
+            else outGroup.push({ guid: c.it.guid, count: take });
+            remaining -= take;
+            fallbackUsed = true;
+          }
+        }
         if (remaining > 0) {
           return {
             ok: false,
@@ -2879,6 +3672,11 @@ export function createDecoder(options = {}) {
         }
       }
       outGroups.push(outGroup);
+    }
+    if (fallbackUsed) {
+      dlog('cook', `auto cook used recipe slot fallback for missing learned ingredient config(s)`, {
+        recipeId: autoCook.recipeId, recipeSlots: recipeSlots.length,
+      });
     }
     return { ok: true, groups: outGroups, pairs: outGroups.flat() };
   };
@@ -2899,6 +3697,8 @@ export function createDecoder(options = {}) {
     }
     if (autoRefresh.phase !== 'idle') { ddecision('autoCook', 'blocked by refresh phase', autoRefresh.phase); return; }
     if (sceneLoadBusy(now)) { ddecision('autoCook', 'scene loading'); return; }
+    const cookBackoff = Math.max(cmdBackoffLeft(autoCook.cmd, now), cmdBackoffLeft(3935, now), cmdBackoffLeft(3926, now));
+    if (cookBackoff > 0) { ddecision('autoCook', 'rate-limit backoff', `${cookBackoff}ms left`); return; }
     if (autoCook.pending) {
       if (now < autoCook.pendingUntil) {
         ddecision('autoCook', 'waiting for cook result', `${now - autoCook.pendingAt}ms`);
@@ -3027,6 +3827,29 @@ export function createDecoder(options = {}) {
 
   const injectCommand = (cmdId, body) => {
     if (typeof onInject !== 'function') return null;
+    const id = Number(cmdId);
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body || '');
+    const schemaMsg = messageForCmd(id);
+    let schemaOk = null;
+    if (schemaMsg) {
+      const check = validateMessageBody(schemaMsg, buf);
+      schemaOk = check.ok;
+      if (!check.ok) {
+        counters.injectionSchemaWarnings = (counters.injectionSchemaWarnings || 0) + 1;
+        dlog('inject', `schema warning cmd=${id} ${shortMessageName(schemaMsg)}: ${check.reason}`, {
+          cmdId: id, message: schemaMsg, reason: check.reason, bodyHex: buf.toString('hex'),
+        }, 'warn');
+      } else {
+        // Cheap roundtrip: raw wire fields vs schema-decoded field list.
+        const raw = decodeMessage(buf) || [];
+        const decodedFields = check.decoded && Array.isArray(check.decoded.fields) ? check.decoded.fields : [];
+        if (raw.length && decodedFields.length < raw.length) {
+          dlog('inject', `schema roundtrip field count differs cmd=${id} ${shortMessageName(schemaMsg)}: raw=${raw.length} schema=${decodedFields.length}`, {
+            cmdId: id, rawFields: raw.length, schemaFields: decodedFields.length,
+          });
+        }
+      }
+    }
     headState.rpcId += 1;
     headState.clientSequenceId += 1;
     const rpcId = headState.rpcId;
@@ -3035,12 +3858,12 @@ export function createDecoder(options = {}) {
       clientSequenceId: headState.clientSequenceId,
       sentMs: Date.now(),
     });
-    const frame = buildFrame(Number(cmdId), head, body);
-    dlog('inject', `cmd=${cmdId} rpc=${rpcId} len=${frame.length}${body && body.length ? ' body=' + Buffer.from(body).subarray(0, 24).toString('hex') : ''}`, {
-      cmdId: Number(cmdId), rpcId, bytes: frame.length,
+    const frame = buildFrame(id, head, buf);
+    dlog('inject', `cmd=${id} rpc=${rpcId} len=${frame.length} schema=${schemaOk === null ? 'n/a' : (schemaOk ? 'ok' : 'warn')}${buf.length ? ' body=' + buf.subarray(0, 24).toString('hex') : ''}`, {
+      cmdId: id, rpcId, bytes: frame.length, schemaOk,
     });
     onInject(frame);
-    return { cmdId: Number(cmdId), rpcId, bytes: frame.length };
+    return { cmdId: id, rpcId, bytes: frame.length, schemaOk };
   };
 
   const findCookStoveGuid = () => {
@@ -3074,7 +3897,26 @@ export function createDecoder(options = {}) {
           count: Math.max(1, Math.floor(Number(p.count) || 1)),
         }));
       } else {
-        return { ok: false, error: 'ingredient list unknown for this recipe (cook it once manually to learn it)' };
+        const recipeMeta = cookRecipes.get(Number(recipeId));
+        if (recipeMeta) {
+          const cfgs = Array.isArray(recipeMeta.lastSelectedIngredientConfigIdList)
+            ? recipeMeta.lastSelectedIngredientConfigIdList.map(Number).filter((n) => Number.isFinite(n) && n > 0)
+            : [];
+          if (cfgs.length) {
+            template = cfgs.map((configId) => ({ configId, count: 1 }));
+          } else if (Array.isArray(recipeMeta.lastSelectedIngredientList)) {
+            const picked = [];
+            for (const s of recipeMeta.lastSelectedIngredientList) {
+              if (s && Array.isArray(s.itemIdList) && s.itemIdList.length) {
+                picked.push({ configId: Number(s.itemIdList[0]), count: 1 });
+              }
+            }
+            if (picked.length) template = picked;
+          }
+        }
+        if (!template) {
+          return { ok: false, error: 'ingredient list unknown for this recipe (cook it once manually to learn it)' };
+        }
       }
     }
     const avail = new Map();
@@ -3258,17 +4100,27 @@ export function createDecoder(options = {}) {
     const ent = resolveEntityCfg(npcId);
     return ent && ent.name ? ent.name : ('NPC #' + npcId);
   };
-  const findSellNpcForItem = (configId) => {
+  const findBestSellOffer = (configId) => {
     const learned = autoSell.learnedNpcConfigId;
-    if (learned !== null && learned !== undefined) {
-      const prices = sellNpcs.get(learned);
-      if (prices && prices.has(configId)) return learned;
-    }
+    let best = null;
     for (const [npcId, prices] of sellNpcs.entries()) {
-      if (prices && prices.has(configId)) return npcId;
+      if (!prices || !prices.has(Number(configId))) continue;
+      const price = Number(prices.get(Number(configId))) || 0;
+      // A shop price map is the server's sell allowlist; 0 means not valued.
+      if (price <= 0) continue;
+      const learnedBonus = learned !== null && learned !== undefined && Number(npcId) === Number(learned) ? 0.5 : 0;
+      const score = price + learnedBonus;
+      if (!best || score > best.score) best = { npcConfigId: npcId, price, score };
     }
-    if (sellNpcs.size === 0 && learned !== null && learned !== undefined) return learned;
+    if (best) return { npcConfigId: best.npcConfigId, price: best.price, priceSource: 'shop' };
+    if (sellNpcs.size === 0 && learned !== null && learned !== undefined) {
+      return { npcConfigId: learned, price: null, priceSource: 'learned' };
+    }
     return null;
+  };
+  const findSellNpcForItem = (configId) => {
+    const offer = findBestSellOffer(configId);
+    return offer ? offer.npcConfigId : null;
   };
   const finishAutoSell = (ok, detail) => {
     autoSell.running = false;
@@ -3282,6 +4134,9 @@ export function createDecoder(options = {}) {
       detail,
       batches: autoSell.batches,
       soldUnits: autoSell.soldUnits,
+      totalUnits: autoSell.totalUnits,
+      estimatedGold: autoSell.estimatedGold,
+      earnedGold: autoSell.earnedGold,
       completedItems: autoSell.completedItems,
       failedItems: autoSell.failedItems,
       skippedUnsellable: autoSell.skippedUnsellable,
@@ -3318,6 +4173,7 @@ export function createDecoder(options = {}) {
       return;
     }
     if (now < autoSell.nextAt) return;
+    if (cmdBackoffLeft(178, now) > 0) return;
     if (!autoSell.current) {
       while (autoSell.queue.length) {
         const next = autoSell.queue.shift();
@@ -3325,6 +4181,11 @@ export function createDecoder(options = {}) {
         if (!it || it.count <= 0) continue;
         if (!creatureInfo(it.configId)) { autoSell.skippedUnsellable += 1; continue; }
         if (it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { autoSell.skippedUnsellable += 1; continue; }
+        const offer = findBestSellOffer(it.configId);
+        if (!offer) { autoSell.skippedUnsellable += 1; continue; }
+        if (offer.price !== null && offer.price <= 0) { autoSell.skippedUnsellable += 1; continue; }
+        if (offer.price !== null) { next.price = offer.price; next.priceSource = offer.priceSource; }
+        next.npcConfigId = offer.npcConfigId;
         next.remaining = Math.min(next.remaining, it.count);
         if (next.remaining <= 0) continue;
         autoSell.current = next;
@@ -3333,6 +4194,7 @@ export function createDecoder(options = {}) {
       if (!autoSell.current) {
         const parts = [`sold ${autoSell.soldUnits} unit(s) in ${autoSell.batches} batch(es)`];
         if (autoSell.completedItems) parts.push(`from ${autoSell.completedItems} item stack(s)`);
+        if (autoSell.earnedGold > 0) parts.push(`earned ~${autoSell.earnedGold}g`);
         if (autoSell.failedItems) parts.push(`${autoSell.failedItems} failed`);
         if (autoSell.skippedUnsellable) parts.push(`${autoSell.skippedUnsellable} unsellable skipped`);
         finishAutoSell(autoSell.failedItems === 0, parts.join('; '));
@@ -3367,12 +4229,17 @@ export function createDecoder(options = {}) {
       autoSell.nextAt = now;
       return;
     }
-    const npcConfigId = findSellNpcForItem(cur.configId) || cur.npcConfigId;
-    if (!npcConfigId) {
+    const offer = findBestSellOffer(it.configId);
+    const npcConfigId = offer ? offer.npcConfigId : cur.npcConfigId;
+    if (!npcConfigId || (offer && offer.price !== null && offer.price <= 0)) {
       autoSell.skippedUnsellable += 1;
       autoSell.current = null;
       autoSell.nextAt = now;
       return;
+    }
+    if (offer && offer.price !== null) {
+      cur.price = offer.price;
+      cur.priceSource = offer.priceSource;
     }
     if (typeof onInject !== 'function') {
       finishAutoSell(false, 'no injector');
@@ -3387,10 +4254,31 @@ export function createDecoder(options = {}) {
       autoSell.nextAt = now + autoSell.delayMs;
       return;
     }
-    const body = Buffer.concat([
+    let body = Buffer.concat([
       pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)]),
       pbVarint(2, npcConfigId),
     ]);
+    if (sellReqTemplate) {
+      const check = validateMessageBody('Proto.PlaySellReq', body);
+      if (!check.ok) {
+        const parts = [];
+        let wroteItem = false;
+        let wroteNpc = false;
+        for (const f of sellReqTemplate) {
+          if (f.f === 1) {
+            if (!wroteItem) { parts.push(pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)])); wroteItem = true; }
+          } else if (f.f === 2) {
+            if (!wroteNpc) { parts.push(pbVarint(2, npcConfigId)); wroteNpc = true; }
+          } else {
+            parts.push(f.raw);
+          }
+        }
+        if (!wroteItem) parts.unshift(pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)]));
+        if (!wroteNpc) parts.push(pbVarint(2, npcConfigId));
+        body = Buffer.concat(parts);
+        dlog('sell', `PlaySellReq schema validation failed; using captured manual template fallback`, { reason: check.reason }, 'warn');
+      }
+    }
     const res = injectCommand(178, body);
     if (!res) { finishAutoSell(false, 'no injector'); return; }
     autoSell.attempts += 1;
@@ -3399,6 +4287,8 @@ export function createDecoder(options = {}) {
       configId: cur.configId,
       count,
       npcConfigId,
+      price: cur.price !== undefined && cur.price !== null ? cur.price : null,
+      priceSource: cur.priceSource || null,
       beforeCount: it.count,
       rpcId: res.rpcId,
       at: now,
@@ -3434,9 +4324,13 @@ export function createDecoder(options = {}) {
       if (!it || it.count <= 0) continue;
       if (!creatureInfo(it.configId)) { skippedUnsellable += 1; continue; }
       if (it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { skippedUnsellable += 1; continue; }
-      const npcId = findSellNpcForItem(it.configId);
-      if (npcId === null) { skippedUnsellable += 1; continue; }
-      if (!hasSceneNpcs && typeof it.sellPrice === 'number' && it.sellPrice <= 0) {
+      const offer = findBestSellOffer(it.configId);
+      if (!offer) { skippedUnsellable += 1; continue; }
+      const shopPrice = offer.price !== null && offer.price !== undefined ? Number(offer.price) : null;
+      if (shopPrice !== null && shopPrice <= 0) { skippedUnsellable += 1; continue; }
+      const itemPrice = Number.isFinite(Number(it.sellPrice)) && Number(it.sellPrice) > 0 ? Number(it.sellPrice) : null;
+      const unitPrice = shopPrice !== null ? shopPrice : itemPrice;
+      if (!hasSceneNpcs && (unitPrice === null || unitPrice <= 0)) {
         skippedUnsellable += 1;
         continue;
       }
@@ -3449,13 +4343,23 @@ export function createDecoder(options = {}) {
         total: count,
         remaining: count,
         sold: 0,
-        npcConfigId: npcId,
+        npcConfigId: offer.npcConfigId,
         sellPrice: it.sellPrice === undefined ? null : it.sellPrice,
+        price: unitPrice,
+        priceSource: shopPrice !== null ? offer.priceSource : (unitPrice !== null ? 'item' : null),
+        estimatedGold: unitPrice !== null ? unitPrice * count : 0,
       });
     }
-    // Try stacks with a known positive sell price first so a bad NPC/shop is
-    // obvious immediately instead of burning rejections on edge-case items.
-    items.sort((a, b) => ((b.sellPrice > 0 ? 1 : 0) - (a.sellPrice > 0 ? 1 : 0))
+    // Try stacks with a known positive shop price first, then config/guid,
+    // so a bad NPC/shop is obvious immediately; fall back to item sellPrice
+    // when no shop price map is known.
+    const hasKnownPrice = (x) => {
+      const p = Number(x.price);
+      if (Number.isFinite(p) && p > 0) return 0;
+      const sp = Number(x.sellPrice);
+      return Number.isFinite(sp) && sp > 0 ? 0 : 1;
+    };
+    items.sort((a, b) => (hasKnownPrice(a) - hasKnownPrice(b))
       || (a.configId - b.configId) || String(a.guid).localeCompare(String(b.guid)));
     autoSell.queue = items;
     autoSell.current = null;
@@ -3463,6 +4367,9 @@ export function createDecoder(options = {}) {
     autoSell.batches = 0;
     autoSell.attempts = 0;
     autoSell.soldUnits = 0;
+    autoSell.totalUnits = items.reduce((sum, i) => sum + i.total, 0);
+    autoSell.estimatedGold = items.reduce((sum, i) => sum + (i.estimatedGold || 0), 0);
+    autoSell.earnedGold = 0;
     autoSell.completedItems = 0;
     autoSell.failedItems = 0;
     autoSell.consecutiveFailures = 0;
@@ -3484,10 +4391,10 @@ export function createDecoder(options = {}) {
     autoSell.running = true;
     autoSell.nextAt = now;
     stateDirty = true;
-    const totalUnits = items.reduce((sum, i) => sum + i.total, 0);
-    dlog('sell', `auto sell started: ${items.length} stack(s), ${totalUnits} unit(s), batches of ${autoSell.batchSize}`, {
-      items: items.map((i) => ({ configId: i.configId, count: i.total, npcConfigId: i.npcConfigId })),
-      skippedUnsellable,
+    const totalUnits = autoSell.totalUnits;
+    dlog('sell', `auto sell started: ${items.length} stack(s), ${totalUnits} unit(s), est ${autoSell.estimatedGold}g, batches of ${autoSell.batchSize}`, {
+      items: items.map((i) => ({ configId: i.configId, count: i.total, npcConfigId: i.npcConfigId, price: i.price, priceSource: i.priceSource })),
+      skippedUnsellable, estimatedGold: autoSell.estimatedGold,
     });
     pushEvent('sell', `auto sell started (${items.length} stack(s), batches of ${autoSell.batchSize})`);
     autoSellTick();
@@ -3558,6 +4465,16 @@ export function createDecoder(options = {}) {
     const now = Date.now();
     autoSell.pending = null;
     const cur = autoSell.current;
+    if (ret !== 0 && isEscapeRetcode(317, ret)) {
+      dlog('sell', `sell response retcode=${ret} is a global/escape retcode; ignoring without counting a failure`, {
+        rpcId: pend.rpcId, configId: pend.configId, retcode: ret,
+      });
+      autoSell.lastError = null;
+      autoSell.nextAt = Math.max(now + Math.max(500, autoSell.delayMs * 2), now + cmdBackoffLeft(178, now));
+      stateDirty = true;
+      autoSellTick();
+      return;
+    }
     if (ret === 0) {
       const it = itemBag.get(pend.guid);
       const before = Number(pend.beforeCount) || 0;
@@ -3568,6 +4485,8 @@ export function createDecoder(options = {}) {
       }
       autoSell.batches += 1;
       autoSell.soldUnits += pend.count;
+      const unitPrice = Number(pend.price) || Number(cur && cur.price) || 0;
+      if (unitPrice > 0) autoSell.earnedGold += unitPrice * pend.count;
       autoSell.consecutiveFailures = 0;
       autoSell.consecutiveRejects = 0;
       autoSell.lastError = null;
@@ -3586,11 +4505,14 @@ export function createDecoder(options = {}) {
       const nm = cur ? cur.name : sellItemName(pend.configId);
       autoSell.last = {
         ok: true, guid: pend.guid, configId: pend.configId, name: nm,
-        count: pend.count, soldUnits: autoSell.soldUnits, batches: autoSell.batches, at: now,
+        count: pend.count, soldUnits: autoSell.soldUnits, totalUnits: autoSell.totalUnits,
+        estimatedGold: autoSell.estimatedGold, earnedGold: autoSell.earnedGold,
+        unitPrice, batches: autoSell.batches, at: now,
       };
       stateDirty = true;
-      dlog('sell', `sell accepted rpc=${pend.rpcId} ${nm} x${pend.count} (total ${autoSell.soldUnits})`, {
+      dlog('sell', `sell accepted rpc=${pend.rpcId} ${nm} x${pend.count} @${unitPrice || '?'}g (total ${autoSell.soldUnits}/${autoSell.totalUnits}, earned ${autoSell.earnedGold}g)`, {
         rpcId: pend.rpcId, guid: pend.guid, configId: pend.configId, count: pend.count, total: autoSell.soldUnits,
+        unitPrice, earnedGold: autoSell.earnedGold,
       });
       autoSell.nextAt = now + autoSell.delayMs;
       autoSellTick();
@@ -3676,6 +4598,10 @@ export function createDecoder(options = {}) {
   };
   const startSwitchRefresh = (now, target, reason = '') => {
     if (target === null || target === undefined) return false;
+    if (now < sceneRequestBackoffUntil) {
+      dlog('refresh', `switch refresh deferred: scene request backoff ${sceneRequestBackoffUntil - now}ms left`);
+      return false;
+    }
     const req = pickEnterRequest(target);
     if (!req) return false;
     autoRefresh.targetScene = target;
@@ -3704,6 +4630,10 @@ export function createDecoder(options = {}) {
   const startResyncRefresh = (now, target, reason = '') => {
     if (target === null || target === undefined) return false;
     if (!key || !liveInWorld) return false;
+    if (now < sceneRequestBackoffUntil) {
+      dlog('refresh', `resync refresh deferred: scene request backoff ${sceneRequestBackoffUntil - now}ms left`);
+      return false;
+    }
     sceneSyncPendingAt = now;
     // Start hiding scene-related s2c packets immediately: 5040/5041/5027 can
     // arrive BEFORE the fresh 5001 and would make the client show loading.
@@ -3845,6 +4775,11 @@ export function createDecoder(options = {}) {
   };
 
   const autoRefreshTick = () => {
+    const now = Date.now();
+    if (now < sceneRequestBackoffUntil) {
+      ddecision('autoRefresh', 'scene request backoff', `${sceneRequestBackoffUntil - now}ms left`);
+      return;
+    }
     if (rapidSync.enabled) {
       if (autoRefresh.phase !== 'idle') {
         dlog('refresh', `auto refresh phase=${autoRefresh.phase} reset because rapid sync is on`);
@@ -3856,7 +4791,6 @@ export function createDecoder(options = {}) {
       return;
     }
     if (typeof onInject !== 'function') { ddecision('autoRefresh', 'no injector'); return; }
-    const now = Date.now();
     const scene = semantic.sceneId;
     const target = lastCreatureSceneId;
 
@@ -4023,14 +4957,28 @@ export function createDecoder(options = {}) {
         if (debugInfo.enabled) dlog('cook', `observe failed: ${error.message}`, undefined, 'warn');
       }
       const isSceneCmd = (frame.cmdId >= 5000 && frame.cmdId < 5100) || frame.cmdId === 902 || frame.cmdId === 903;
+      const traceMsg = messageForCmd(frame.cmdId);
+      let schemaText = null;
+      const isZstdBody = frame.body.length >= 4 && frame.body.subarray(0, 4).toString('ascii') === 'ZSTD';
+      if (traceMsg && !isZstdBody && frame.body.length <= 2048) {
+        try {
+          const dec = decodeSchema(traceMsg, frame.body, { maxArray: 16, maxDepth: 4 });
+          if (dec) {
+            if (dec.unknown.length) recordProtocolDrift('body', frame.cmdId, traceMsg, dec.unknown);
+            if (debugInfo.enabled) schemaText = summarizeSchema(traceMsg, frame.body, { limit: 8, maxArray: 16, maxDepth: 4 });
+          }
+        } catch { /* schema summary is best-effort diagnostics */ }
+      }
       if (debugInfo.enabled && (debugInfo.tracePackets
-          || (isSceneCmd && frame.cmdId !== 5001 && frame.cmdId !== 5015 && frame.cmdId !== 5017 && frame.cmdId !== 5018))) {
+          || (isSceneCmd && frame.cmdId !== 5001 && frame.cmdId !== 5015 && frame.cmdId !== 5017 && frame.cmdId !== 5018)
+          || traceMsg)) {
         const traceFields = decodeMessage(frame.body) || [];
         const cookTraceCmd = frame.cmdId === 3935 || frame.cmdId === 3936
           || (frame.cmdId >= 3931 && frame.cmdId <= 3936)
           || frame.cmdId === 3902 || frame.cmdId === 1631 || frame.cmdId === 1619 || frame.cmdId === 1620;
-        dlog('frame', `${direction} cmd=${cmd} body=${frame.bodyLen}B head=${frame.headLen}B ${summarize(traceFields, 10)}`, {
-          dir: direction, cmdId: frame.cmdId, bodyLen: frame.bodyLen,
+        dlog('frame', `${direction} cmd=${cmd}${traceMsg ? ' [' + shortMessageName(traceMsg) + ']' : ''} body=${frame.bodyLen}B head=${frame.headLen}B ${schemaText || summarize(traceFields, 10)}`, {
+          dir: direction, cmdId: frame.cmdId, bodyLen: frame.bodyLen, message: traceMsg,
+          schema: schemaText || undefined,
           body: frame.bodyLen <= (cookTraceCmd ? 512 : 64) ? frame.body.toString('hex') : undefined,
         });
       }
@@ -4071,6 +5019,7 @@ export function createDecoder(options = {}) {
         bodyLen: frame.bodyLen,
         head,
         fields,
+        schemaSummary: schemaText || null,
         body: frame.body,
       };
       try { applySemantic(direction, frame); } catch (error) {
@@ -4604,6 +5553,7 @@ export function createDecoder(options = {}) {
           templateHex: autoCook.templateHex,
           learnedAt: autoCook.learnedAt,
           learnedFrom: autoCook.learnedFrom,
+          lastResult: autoCook.lastResult,
         },
         autoRefreshEnabled: autoRefresh.enabled,
         autoRefreshMode: autoRefresh.mode,
@@ -4660,6 +5610,14 @@ export function createDecoder(options = {}) {
         autoCaptureGovernor: {
           governorMs: autoCapture.governorMs,
           depth: autoCapture.depth,
+          priority: autoCapture.priority,
+        },
+        captureCollection: {
+          totalCaught: collection.totalCaught,
+          shinyCount: collection.shinyCount,
+          fishKingCount: collection.fishKingCount,
+          bestRarity: collection.bestRarity,
+          species: [...collection.species],
         },
         headState: { ...headState },
       };
@@ -4832,6 +5790,7 @@ export function createDecoder(options = {}) {
         if (typeof c.templateHex === 'string' && /^[0-9a-f]+$/i.test(c.templateHex)) autoCook.templateHex = c.templateHex;
         if (Number.isFinite(Number(c.learnedAt))) autoCook.learnedAt = Number(c.learnedAt) || 0;
         if (typeof c.learnedFrom === 'string') autoCook.learnedFrom = c.learnedFrom;
+        if (c.lastResult && typeof c.lastResult === 'object') autoCook.lastResult = c.lastResult;
         const cleanIng = (ing) => {
           if (!ing || typeof ing.guid !== 'string' || !/^\d+$/.test(ing.guid)) return null;
           const count = Math.floor(Number(ing.count));
@@ -5011,6 +5970,19 @@ export function createDecoder(options = {}) {
           autoCapture.governorMs = Math.max(autoCapture.minGapMs, Math.min(autoCapture.maxGapMs, Number(gv.governorMs)));
         }
         if (Number.isFinite(Number(gv.depth))) autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Number(gv.depth)));
+        if (['nearest', 'fishking', 'rarest', 'unseen'].includes(gv.priority)) autoCapture.priority = gv.priority;
+      }
+      if (data.captureCollection && typeof data.captureCollection === 'object') {
+        const cc = data.captureCollection;
+        if (Number.isFinite(Number(cc.totalCaught))) collection.totalCaught = Math.max(0, Math.floor(Number(cc.totalCaught)));
+        if (Number.isFinite(Number(cc.shinyCount))) collection.shinyCount = Math.max(0, Math.floor(Number(cc.shinyCount)));
+        if (Number.isFinite(Number(cc.fishKingCount))) collection.fishKingCount = Math.max(0, Math.floor(Number(cc.fishKingCount)));
+        if (Number.isFinite(Number(cc.bestRarity))) collection.bestRarity = Math.max(0, Number(cc.bestRarity));
+        if (Array.isArray(cc.species)) {
+          for (const key of cc.species) {
+            if (key !== null && key !== undefined && String(key).length <= 32) collection.species.add(String(key));
+          }
+        }
       }
       if (Number.isFinite(data.auxSceneId)) auxSceneId = data.auxSceneId;
       if (Number.isFinite(data.lastCreatureSceneId)) lastCreatureSceneId = data.lastCreatureSceneId;
@@ -5136,6 +6108,14 @@ export function createDecoder(options = {}) {
         maxGapMs: autoCapture.maxGapMs,
         depth: autoCapture.depth,
         maxDepth: autoCapture.maxDepth,
+        priority: autoCapture.priority || 'nearest',
+        configLimit: autoCapture.configLimit,
+        effectiveDepth: autoCapture.configLimit !== null && autoCapture.configLimit !== undefined
+          && Number.isFinite(Number(autoCapture.configLimit)) && Number(autoCapture.configLimit) > 0
+          ? Math.max(1, Math.min(autoCapture.depth, autoCapture.maxDepth, Math.floor(Number(autoCapture.configLimit))))
+          : autoCapture.depth,
+        backoffMs: Math.max(0, autoCapture.nextAt - Date.now()),
+        governBackoffMs: cmdBackoffLeft(125, Date.now()),
         inFlight: autoCapture.pendings.size,
         rateLimited: autoCapture.rateLimited,
         captured: autoCapture.captured,
@@ -5144,6 +6124,7 @@ export function createDecoder(options = {}) {
         currentTarget: autoCapture.pending ? autoCapture.currentTarget : null,
         lastError: autoCapture.lastError,
         hasTemplate: !!attackTemplate,
+        rateGovernor: rateGovernorView(),
       };
     },
     get autoEatState() {
@@ -5168,6 +6149,14 @@ export function createDecoder(options = {}) {
         knownFoods,
         bagItems: itemBag.size,
         quickFoodSlots: quickFoodSlots.size,
+        backoffMs: Math.max(cmdBackoffLeft(1619, Date.now()), cmdBackoffLeft(3932, Date.now())),
+        sceneId: semantic.sceneId,
+        hasQuickBarTemplate: !!quickBarTemplate,
+        eatTemplateF3: parseDeep(eatTemplate || Buffer.alloc(0))
+          .filter((e) => e.f === 3 && e.w === 0)
+          .map((e) => numOf(e))
+          .filter((v) => v !== null && v !== undefined),
+        rateGovernor: rateGovernorView(),
       };
     },
     get autoCookState() {
@@ -5176,6 +6165,29 @@ export function createDecoder(options = {}) {
       const targetFoodConfigId = autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
         ? Number(autoCook.outputConfigId)
         : null;
+      const availByCfg = new Map();
+      for (const it of itemBag.values()) {
+        if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+        const c = Number(it.configId);
+        availByCfg.set(c, (availByCfg.get(c) || 0) + it.count);
+      }
+      const needByCfg = new Map();
+      const groupsForNeed = autoCook.groups.length ? autoCook.groups : (autoCook.ingredients.length ? [autoCook.ingredients] : []);
+      for (const group of groupsForNeed) {
+        for (const ing of group) {
+          const c = ing.configId !== null && ing.configId !== undefined ? Number(ing.configId) : null;
+          if (c === null) continue;
+          needByCfg.set(c, (needByCfg.get(c) || 0) + Math.max(1, Math.floor(Number(ing.count) || 1)));
+        }
+      }
+      const missingIngredients = [];
+      for (const [c, need] of needByCfg) {
+        const have = availByCfg.get(c) || 0;
+        if (have < need) {
+          const info = ingredientInfo(c);
+          missingIngredients.push({ configId: c, name: info ? info.name : String(c), need, have });
+        }
+      }
       return {
         enabled: autoCook.enabled,
         intervalMs: autoCook.intervalMs,
@@ -5217,7 +6229,13 @@ export function createDecoder(options = {}) {
         lastResultAt: autoCook.lastResultAt,
         lastResponseAt: autoCook.lastResponseAt,
         lastRetcode: autoCook.lastRetcode,
+        lastResult: autoCook.lastResult,
+        recipeData: autoCook.recipeId !== null ? (cookRecipes.get(Number(autoCook.recipeId)) || null) : null,
+        recipeCount: cookRecipes.size,
+        missingIngredients,
+        backoffMs: Math.max(cmdBackoffLeft(autoCook.cmd, Date.now()), cmdBackoffLeft(3935, Date.now()), cmdBackoffLeft(3926, Date.now())),
         bagItems: itemBag.size,
+        rateGovernor: rateGovernorView(),
       };
     },
     get cookAnywhereState() {
@@ -5303,6 +6321,9 @@ export function createDecoder(options = {}) {
           sold: cur.sold,
           remaining: Math.max(0, cur.remaining),
           npcConfigId: cur.npcConfigId,
+          price: cur.price !== undefined && cur.price !== null ? cur.price : null,
+          priceSource: cur.priceSource || null,
+          estimatedGold: cur.estimatedGold || 0,
         } : null,
         queueLength: autoSell.queue.length,
         batchSize: autoSell.batchSize,
@@ -5310,6 +6331,13 @@ export function createDecoder(options = {}) {
         attempts: autoSell.attempts,
         batches: autoSell.batches,
         soldUnits: autoSell.soldUnits,
+        totalUnits: autoSell.totalUnits,
+        estimatedGold: autoSell.estimatedGold,
+        earnedGold: autoSell.earnedGold,
+        totalEstimatedGold: autoSell.queue.reduce((sum, i) => sum + (i.estimatedGold || 0), 0)
+          + (cur ? ((cur.remaining || 0) * (Number(cur.price) || 0)) : 0),
+        backoffMs: Math.max(cmdBackoffLeft(178, Date.now()), Math.max(0, autoSell.nextAt - now)),
+        priceSource: sellNpcs.size > 0 ? 'shop-allowlist' : 'item-fallback',
         completedItems: autoSell.completedItems,
         failedItems: autoSell.failedItems,
         skippedUnsellable: autoSell.skippedUnsellable,
@@ -5384,6 +6412,10 @@ export function createDecoder(options = {}) {
         maxLogs: debugInfo.maxLogs,
         decisions: debugInfo.decisions,
         diagnostics: sceneDiagnostics(),
+        protocolDrift: [...protocolDrift.values()].sort((a, b) => b.at - a.at).slice(0, 20),
+        shadow: { ...shadowStats },
+        rateGovernor: rateGovernorView(),
+        injectionSchemaWarnings: counters.injectionSchemaWarnings || 0,
       };
     },
     setDebug({ enabled, tracePackets, clear } = {}) {
@@ -5396,9 +6428,15 @@ export function createDecoder(options = {}) {
             autoCapture: { at: 0, reason: 'idle', detail: '' },
             autoEat: { at: 0, reason: 'idle', detail: '' },
             autoCook: { at: 0, reason: 'idle', detail: '' },
+            autoSell: { at: 0, reason: 'idle', detail: '' },
             rapidSync: { at: 0, reason: 'idle', detail: '' },
             autoRefresh: { at: 0, reason: 'idle', detail: '' },
-          }; }
+          };
+          protocolDrift.clear();
+          shadowStats.checks = 0;
+          shadowStats.mismatches = 0;
+          shadowStats.lastMismatch = null;
+          }
         }
       }
       if (typeof tracePackets === 'boolean') debugInfo.tracePackets = tracePackets;
@@ -5453,7 +6491,7 @@ export function createDecoder(options = {}) {
       const ok = triggerRapidSync(Date.now());
       return { ...api.rapidSyncState, error: ok ? null : rapidSync.lastError };
     },
-    setAutoCapture({ enabled, intervalMs, governorMs, depth } = {}) {
+    setAutoCapture({ enabled, intervalMs, governorMs, depth, priority } = {}) {
       if (typeof enabled === 'boolean') autoCapture.enabled = enabled;
       if (Number.isFinite(Number(intervalMs))) {
         autoCapture.intervalMs = Math.max(10, Math.min(15000, Math.round(Number(intervalMs))));
@@ -5464,14 +6502,83 @@ export function createDecoder(options = {}) {
       if (Number.isFinite(Number(depth))) {
         autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Math.round(Number(depth))));
       }
+      if (typeof priority === 'string' && ['nearest', 'fishking', 'rarest', 'unseen'].includes(priority)) {
+        autoCapture.priority = priority;
+        stateDirty = true;
+      }
       if (autoCapture.enabled) { autoCapture.nextAt = 0; autoCapture.lastError = null; }
       return api.autoCaptureState;
+    },
+    setAutoCapturePriority(priority) {
+      return api.setAutoCapture({ priority });
+    },
+    getCollectionSummary() {
+      return {
+        totalCaught: collection.totalCaught,
+        shinyCount: collection.shinyCount,
+        fishKingCount: collection.fishKingCount,
+        bestRarity: collection.bestRarity,
+        speciesCount: collection.species.size,
+        species: [...collection.species],
+      };
+    },
+    getProtocolDrift() {
+      return [...protocolDrift.values()].sort((a, b) => b.at - a.at);
+    },
+    getRateGovernor() {
+      return rateGovernorView();
+    },
+    decodeBody(cmdId, input) {
+      const id = Number(cmdId);
+      const msg = messageForCmd(id);
+      let buf = null;
+      if (Buffer.isBuffer(input)) buf = input;
+      else if (input && typeof input === 'object' && input.type === 'Buffer' && Array.isArray(input.data)) buf = Buffer.from(input.data);
+      else if (typeof input === 'string') {
+        const s = input.trim();
+        if (/^[0-9a-f]+$/i.test(s) && s.length % 2 === 0) buf = Buffer.from(s, 'hex');
+        else buf = Buffer.from(s, 'base64');
+      }
+      if (!buf) buf = Buffer.alloc(0);
+      const compressed = buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'ZSTD';
+      let shadow = null;
+      let summary = null;
+      let error = null;
+      if (msg && !compressed) {
+        try {
+          shadow = decodeSchema(msg, buf, { maxArray: 64, maxDepth: 6 });
+          if (shadow) {
+            summary = summarizeSchema(msg, buf, { maxArray: 64, maxDepth: 6 });
+            if (shadow.unknown.length) recordProtocolDrift('decode', id, msg, shadow.unknown, 'dev decode');
+          }
+        } catch (e) { error = e.message; }
+      }
+      return {
+        cmdId: id,
+        cmdName: cmdName(id),
+        message: msg,
+        compressed,
+        summary,
+        decoded: shadow ? shadow.value : null,
+        fields: shadow ? shadow.fields : decodeMessage(buf),
+        unknown: shadow ? shadow.unknown : [],
+        error,
+      };
+    },
+    injectBodyCmd(cmdId, input) {
+      const msg = messageForCmd(Number(cmdId));
+      let buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ''), 'base64');
+      const check = msg ? validateInjectedBody(Number(cmdId), buf) : { ok: true };
+      return { ok: check.ok, cmdId: Number(cmdId), message: msg, reason: check.reason || null };
     },
     fastTravelTo(pointId) {
       const key = Number(pointId);
       const rec = fastTravel.points.get(key);
       if (!rec) return { ok: false, error: 'unknown fast-travel point ' + key };
       const now = Date.now();
+      const cdLeft = (fastTravelCooldowns.get(key) || 0) - now;
+      if (cdLeft > 0) return { ok: false, error: `fast-travel point ${key} is cooling down (${Math.ceil(cdLeft / 1000)}s after retcode 582)` };
+      if (now < sceneRequestBackoffUntil) return { ok: false, error: `scene requests cooling down (${Math.ceil((sceneRequestBackoffUntil - now) / 1000)}s)` };
       if (sceneLoadBusy(now)) return { ok: false, error: 'scene is loading, try again in a moment' };
       if (typeof onInject !== 'function') return { ok: false, error: 'no injector' };
       // A teleport supersedes any in-flight scene refresh cycle.
@@ -5511,6 +6618,7 @@ export function createDecoder(options = {}) {
           .map((p) => ({
             pointId: p.pointId, pointGuid: p.pointGuid, label: p.label,
             sceneId: p.sceneId, count: p.count, lastAt: p.lastAt,
+            cooldownMs: Math.max(0, (fastTravelCooldowns.get(Number(p.pointId)) || 0) - Date.now()),
           })),
       };
     },
@@ -5732,6 +6840,7 @@ export function createDecoder(options = {}) {
       const target = lastCreatureSceneId;
       if (scene === null || target === null) return { ...api.autoRefreshState, error: 'scene not known yet' };
       const now = Date.now();
+      if (now < sceneRequestBackoffUntil) return { ...api.autoRefreshState, error: `scene requests cooling down (${Math.ceil((sceneRequestBackoffUntil - now) / 1000)}s)` };
       if (scene !== target) {
         const body = pickReturnRequest(target);
         if (!body) return { ...api.autoRefreshState, error: 'no return request for scene' };
@@ -5762,6 +6871,13 @@ export function createDecoder(options = {}) {
       return [...creatures.values()].map((c) => ({
         guid: c.guid, configId: c.configId, type: c.type, kind: c.kind, name: c.name,
         x: c.x, y: c.y, z: c.z, yaw: c.yaw, plane: c.plane,
+        rarity: creatureInfo(c.configId)?.rarity ?? null,
+        isFishKing: c.isFishKing === true,
+        colorId: c.colorId || 0,
+        outConfigId: c.outConfigId ?? null,
+        outDataMap: c.outDataMap || {},
+        dropItem: c.dropItem || null,
+        isAllowedPickup: c.isAllowedPickup === true,
         distance: Number.isFinite(distanceToCreature(c)) ? distanceToCreature(c) : null,
       }));
     },
@@ -5832,6 +6948,8 @@ export function createDecoder(options = {}) {
     allowInjectWhileSceneLoading() { return allowInjectDuringSceneLoad; },
     injectRaw(cmdId, body, opts = {}) {
       if (typeof onInject !== 'function') return null;
+      const rawBuf = Buffer.isBuffer(body) ? body : Buffer.from(String(body || ''), 'base64');
+      validateInjectedBody(Number(cmdId), rawBuf);
       headState.rpcId += 1;
       headState.clientSequenceId += 1;
       const rpcId = headState.rpcId;
@@ -5840,8 +6958,7 @@ export function createDecoder(options = {}) {
         clientSequenceId: headState.clientSequenceId,
         sentMs: Date.now(),
       });
-      const buf = Buffer.isBuffer(body) ? body : Buffer.from(String(body || ''), 'base64');
-      const frame = buildFrame(Number(cmdId), head, buf);
+      const frame = buildFrame(Number(cmdId), head, rawBuf);
       onInject(frame);
       return { cmdId: Number(cmdId), rpcId, bytes: frame.length };
     },

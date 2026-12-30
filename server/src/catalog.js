@@ -19,6 +19,12 @@ function loadMap(name) {
 const CREATURES = loadMap('creature-catalog.json');
 const FOODS = loadMap('food-catalog.json');
 const INGREDIENTS = loadMap('ingredient-catalog.json');
+const FOODS_BY_RECIPE_ID = new Map();
+for (const [configId, info] of Object.entries(FOODS)) {
+  if (info && info.cookRecipeId !== undefined && info.cookRecipeId !== null) {
+    FOODS_BY_RECIPE_ID.set(Number(info.cookRecipeId), { configId: Number(configId), ...info });
+  }
+}
 
 export function creatureInfo(configId) {
   if (configId === null || configId === undefined) return null;
@@ -28,6 +34,11 @@ export function creatureInfo(configId) {
 export function foodInfo(configId) {
   if (configId === null || configId === undefined) return null;
   return FOODS[String(configId)] || null;
+}
+
+export function foodInfoByRecipeId(recipeId) {
+  if (recipeId === null || recipeId === undefined) return null;
+  return FOODS_BY_RECIPE_ID.get(Number(recipeId)) || null;
 }
 
 export function foodCatalogList() {

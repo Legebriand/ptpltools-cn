@@ -214,9 +214,11 @@ and windivert-pipe.exe.
   limit (2 MB), exact length and end magic. findFrame scans small prefix/padding
   up to 16 bytes. PacketHead known fields: 1 packetId, 2 rpcId, 3
   clientSequenceId, 5 enetIsReliable, 6 sentMs, 11 userId, 12 userIp, 13
-  userSessionId, 21 recvTimeMs, 22 rpcBeginTimeMs, 24 senderAppId, 25
-  senderLoad, 26 spanContextStr, 31 sourceService, 32 targetService, 34
-  isSetGameThread, 35 gameThreadIndex, 36 dispatchId, 37 worldId.
+  userSessionId, 21 recvTimeMs, 22 rpcBeginTimeMs, 23 extMap (map<u32,u32>),
+  24 senderAppId, 25 senderLoad, 26 spanContextStr, 31 sourceService, 32
+  targetService, 33 serviceAppIdMap (map<u32,u32>), 34 isSetGameThread, 35
+  gameThreadIndex, 36 dispatchId, 37 worldId. Map fields decode as plain
+  {key: value} objects.
   Injections: buildFrame(cmdId, head, body) with buildHead({packetId,rpcId,
   clientSequenceId,...}) and proto-build helpers pbVarint/pbMessage/pbBytes/
   writeVarint; then XOR with live key and append as extra frame to next c2s
@@ -232,6 +234,12 @@ and windivert-pipe.exe.
     readVarintBig, varintBigOf. Used for cmd 5001 SceneAllData (~105 KB after
     zstd) and nested entities/transforms.
   - server/src/proto-build.js: protobuf encode helpers for injections.
+  - server/src/schema.js: compact decomp-derived schema subset (90 messages,
+    CMD_MESSAGE command mapping). Exposes messageForCmd, shortMessageName,
+    resolveMessageKey, summarizeSchema, decodeSchema (nested messages become
+    plain values; unknown field numbers propagate to the parent), validateMessageBody
+    and global-escape retcode helpers isGloballyEscapedRetcode/isEscapeRetcode.
+    Unknown fields are diagnostic only; never reject/alter pass-through frames.
   - server/data/cmd-names.json: 1,949 cmd id -> proto message names extracted
     from game assembly; /api/cmd-names; UI labels frames as e.g.
     "MapPlayAttackReq · 125".
@@ -313,6 +321,7 @@ Root:
   server\src\proto.js       schema-less protobuf summary reader
   server\src\deep.js        deep protobuf parser + field helpers
   server\src\proto-build.js protobuf writer + frame/head builder
+  server\src\schema.js      compact protobuf schema subset, validator, drift
   server\src\page.js        dashboard HTML/CSS/JS + HTTP API + /ui assets
   server\src\catalog.js     creature/food/ingredient catalog lookup, rarity
                             stars, recipe ingredient slot matching
@@ -369,16 +378,20 @@ State persistence:
   bag-seed.json optional initial bag. NEVER restore creature guids from cache
   (old session ghosts); live 5001/5018 repopulates. Account change detection
   clears cached bag/auto-cook learned state. stateDirty flag throttles writes.
-  UI state toggle prefs are saved too.
+  UI state toggle prefs are saved too. Also persisted: autoCapture priority
+  (nearest/fishking/rarest/unseen), captureCollection (totalCaught, shinyCount,
+  fishKingCount, bestRarity, species list), and autoCook.lastResult.
 
 Dashboard HTTP API (page.js; JSON POST bodies):
   GET  /                     single-page dashboard (inline HTML/CSS/JS)
   GET  /ui/<asset>           local UI assets (safe path traversal check; 404)
   GET  /api/state            counters + creatures + sceneEntities + radar +
-                             autoCapture/autoEat/autoCook/autoSell/
-                             autoSellPeriodic/fastTravel/session/debug state
+                             captureCollection + autoCapture/autoEat/autoCook/
+                             autoSell/autoSellPeriodic/fastTravel/session/debug
   GET  /api/cmd-names        cmd id -> proto name map
-  POST /api/auto-capture     {enabled?, intervalMs?|governorMs?, depth?}
+  POST /api/auto-capture     {enabled?, intervalMs?|governorMs?, depth?,
+                              priority?} (priority validated nearest|fishking|
+                              rarest|unseen)
   POST /api/auto-eat         {enabled}
   POST /api/auto-cook        {enabled?, intervalMs?, forget?}
   POST /api/auto-sell        {} (start auto-sell-all now)
@@ -395,7 +408,12 @@ Dashboard HTTP API (page.js; JSON POST bodies):
   POST /api/fast-travel-delete {pointId}
   POST /api/debug            {enabled?, tracePackets?, clear?}
   POST /api/debug/clear      {}
-  GET  /api/debug-log        plain-text diagnostics + ring log
+  GET  /api/debug-log        plain-text diagnostics + ring log (includes
+                             protocolDrift/shadow/rateGovernor/collection)
+  GET/POST /api/dev/decode   POST {cmdId, body} where body is hex/base64/
+                             Buffer or "ZSTD..." marker; returns schema summary,
+                             decoded fields, unknown fields and drift recorded
+  GET  /api/dev/protocol-drift  recent schema drift observations
   POST /api/dev/inject       {cmd, body(base64)} (dev)
   POST /api/dev/load-5001    {file?} (dev)
   Any POST body is JSON; return updated slices from decoder API; errors JSON.
@@ -587,11 +605,50 @@ UI layout (page.js, beige cozy game style, responsive cards):
   - debugState enabled, tracePackets, ring log entries with at/level/tag/
     message/meta, counters, diagnostics issues computed each tick (stealth
     stuck, resync timeout, rapid wait timeout, capture stalled, pending_no_ack,
-    autoRefresh off while autoCapture, missing bodies, etc.), recent events,
-    unhandled commands. "Copy debug log"/GET /api/debug-log returns full
-    state + decisions + issues + log text. trace all packets logs every
-    decoded frame. Clear logs API. Strip noisy/oversized data so page stays
-    responsive.
+    autoRefresh off while autoCapture, missing bodies, active rate backoffs,
+    recent protocol drift, shadow mismatch, etc.), recent events, unhandled
+    commands. "Copy debug log"/GET /api/debug-log returns full state +
+    decisions + issues + log text. trace all packets logs every decoded frame.
+    Clear logs API. Strip noisy/oversized data so page stays responsive.
+
+6.11 Decomp-derived protocol hardening (additive, safe fallbacks):
+  - Exact schema decoding/summaries for key commands via compact schema.js
+    (90 messages): 1631 bag ItemOperation.targetCount fallback Item.count;
+    364 DailyObtainItemNotify {itemConfigId,countBefore,countPost,starLevel,
+    itemGuid,colorVariantId}; 3936 CookExtraInfo (first/learned/overcooked/
+    fullyProficient/star/perfect/great/upgrade/itemGuid) + 3901/3902
+    CookRecipe data (learned/proficiency/count/slots/selected ingredients);
+    5001 SceneAllData + EntityData extras (outConfigId 14, isAllowedPickup 21,
+    dropItem 44, isDroppedByPlayer 45, colorId 46, isFishKing 61, outDataMap 11);
+    366 shop price map; 902/903 transport; 582 cooldown; 601/620 rejects.
+  - Global/escape retcode helpers treat non-fatal retcodes (e.g. 0x19a,0x19b,
+    0x271,0x322,0x4b2,0x1b64,0x244c,0x6979,0x88ba,0xc0ac,0xc0ad,0xa413,0xb093
+    plus ranges/masks) as ignored/no-failure on 124, 1620, 3936, 178, 903.
+  - Rate governor: cmd 22 callLimitMap updated into rateGovernor.limits and
+    autoCapture depth cap; cmd 34 rate-limit sets per-command and shared
+    backoff. Capture 125, eat 1619/3932, cook 3935/3926, sell 178 and scene
+    902/5001 refresh respect their nextAt/backoff windows. 504 cook retry
+    backs off; 582 sets fast-travel point cooldown and sceneRequestBackoffUntil
+    (guards refresh/fastTravel/autoRefresh). Gather/water also honour shared
+    backoff.
+  - Schema-validated injection: injectCommand/injectRaw check
+    validateMessageBody and log injectionSchemaWarnings; builders for 125,
+    1619 (refreshes sceneId f3 from current semantic scene), 3932, 178 and
+    3935 validate and fall back to the last captured raw template body when
+    invalid. Auto-cook ingredient selection falls back to catalog slots and
+    3901 recipe selected/alternate ingredient ids when bag configs are missing.
+  - Shadow parsing (diagnostics only) on 1631, 364, 3936 and 5001 compares
+    schema-derived values with the existing deep parser; mismatch logs once
+    per event/scene and bumps shadowStats/protocolDrift.
+  - Auto capture priority modes nearest|fishking|rarest|unseen; creature rows
+    show Fish King marker + extra debug tooltip fields. Spawn-time shiny probe
+    logs observed spawn color/outConfig/outData alongside authoritative 364
+    colorVariantId/star (never fabricates shiny). Collection summary persists
+    and capture log shows NEW/FISH KING badges. Auto cook lastResult and recipe
+    proficiency show in UI; auto sell uses observed shop price allowlist and
+    tracks totalUnits/estimatedGold/earnedGold. PacketHead extMap (23) and
+    serviceAppIdMap (33) decode as maps. Dev endpoints /api/dev/decode and
+    /api/dev/protocol-drift expose schema decode + drift.
 
 ================================================================================
 7. BUILD-FROM-SCRATCH PLAN FOR AN AI AGENT

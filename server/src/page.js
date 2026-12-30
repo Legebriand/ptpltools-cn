@@ -231,6 +231,8 @@ const PAGE = `<!doctype html>
   }
   .cap-ok { color: #1f5f52; background: #d9f0e6; border: 1px solid #a5d8c5; }
   .cap-fail { color: #8d3320; background: #f8ddd4; border: 1px solid #e6b3a2; }
+  .cap-new { color: #1f4f8d; background: #e7f1ff; border: 1px solid #a9c9ee; }
+  .cap-king { color: #7a4b00; background: #fff0c2; border: 1px solid #e5c46b; }
   .cap-line { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .cap-icon {
     width: 26px;
@@ -485,7 +487,7 @@ const PAGE = `<!doctype html>
           <img src="/ui/app-creature.webp" alt="">
           <div class="tool-title">
             <strong>Auto capture</strong>
-            <span>pipelines the nearest creatures and probes for the server's max safe rate</span>
+            <span>pipelines nearby creatures and probes for the server's max safe rate</span>
           </div>
           <label class="switch"><input type="checkbox" id="autoCapture"><span class="slider"></span></label>
         </div>
@@ -495,6 +497,14 @@ const PAGE = `<!doctype html>
           </label>
           <label class="field">Pipeline
             <input type="number" id="autoDepth" min="1" max="3" step="1" value="2">
+          </label>
+          <label class="field">Priority
+            <select id="autoPriority">
+              <option value="nearest">Nearest</option>
+              <option value="fishking">Fish King</option>
+              <option value="rarest">Rarest</option>
+              <option value="unseen">New species</option>
+            </select>
           </label>
         </div>
         <div class="sub" id="autoCaptureState">off</div>
@@ -754,7 +764,7 @@ function render(st) {
   }
   renderCreatures(st.creatures || []);
   renderAuto(st);
-  renderCaptureLog(st.captureLog || []);
+  renderCaptureLog(st.captureLog || [], st.captureCollection || null);
   renderFastTravel(st.fastTravel || { points: [] });
 }
 function renderFastTravel(ft) {
@@ -829,7 +839,13 @@ function renderCreatures(list) {
   for (const c of list.slice(0, 120)) {
     const tr = document.createElement('tr');
     tr.innerHTML = '<td></td><td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td>';
-    tr.children[0].textContent = c.name || ('#' + c.guid);
+    tr.children[0].textContent = (c.name || ('#' + c.guid)) + (c.isFishKing ? ' \u265b' : '');
+    tr.children[0].title = 'cfg ' + c.configId
+      + (c.colorId ? ' · color ' + c.colorId : '')
+      + (c.outConfigId !== null && c.outConfigId !== undefined ? ' · out ' + c.outConfigId : '')
+      + (c.dropItem ? ' · drop ' + c.dropItem.configId + 'x' + c.dropItem.count : '')
+      + (c.isAllowedPickup ? ' · pickup' : '')
+      + (c.outDataMap && Object.keys(c.outDataMap).length ? ' · outData ' + JSON.stringify(c.outDataMap) : '');
     tr.children[1].textContent = c.kind || '';
     tr.children[1].className = 'kind-' + (c.kind || 'unknown');
     tr.children[2].textContent = String(c.configId);
@@ -847,6 +863,7 @@ function renderAuto(st) {
     $('autoCapture').checked = ac.enabled === true;
     if (ac.governorMs) $('autoInterval').value = String(ac.governorMs);
     if (ac.depth) $('autoDepth').value = String(ac.depth);
+    if (ac.priority && $('autoPriority')) $('autoPriority').value = ac.priority;
   }
   const positioned = Array.isArray(st.creatures) ? st.creatures.filter((c) => c.x !== null && c.z !== null).length : 0;
   let s = ac.enabled
@@ -854,7 +871,10 @@ function renderAuto(st) {
       : (positioned ? 'waiting for target' : 'waiting for target (no creature positions yet)'))
     : 'off';
   s += ' · captured ' + (ac.captured || 0);
-  if (ac.governorMs) s += ' · gap ' + ac.governorMs + 'ms · depth ' + (ac.depth || 1) + (ac.inFlight ? ' (' + ac.inFlight + ' in flight)' : '');
+  if (ac.governorMs) s += ' · gap ' + ac.governorMs + 'ms · depth ' + (ac.effectiveDepth || ac.depth || 1) + (ac.inFlight ? ' (' + ac.inFlight + ' in flight)' : '');
+  if (ac.priority && ac.priority !== 'nearest') s += ' · ' + ac.priority;
+  if (ac.configLimit) s += ' · limit cap ' + ac.configLimit;
+  if (ac.governBackoffMs > 0) s += ' · rate backoff ' + ac.governBackoffMs + 'ms';
   if (ac.failed) s += ' · failed ' + ac.failed;
   if (ac.rateLimited) s += ' · limited ' + ac.rateLimited;
   if (ac.lastError) s += ' · ' + ac.lastError;
@@ -883,8 +903,10 @@ function renderAuto(st) {
   if (ae.food) {
     const foodLabel = foodChipHtml(ae.foodInfo, ae.food.configId);
     e += ' · food ' + (foodLabel || escHtml(ae.food.guid || ae.food.configId));
+    if (ae.foodInfo && ae.foodInfo.baseStrength) e += ' (+' + escHtml(ae.foodInfo.baseStrength) + ' stamina)';
   }
   if (ae.knownFoods !== undefined) e += ' · foods ' + ae.knownFoods;
+  if (ae.backoffMs > 0) e += ' · backoff ' + ae.backoffMs + 'ms';
   if (ae.lastError) e += ' · ' + escHtml(ae.lastError);
   $('autoEatState').innerHTML = e;
   if (!busyCook) {
@@ -906,9 +928,25 @@ function renderAuto(st) {
     } else if (ak.stoveDistance !== null && ak.stoveDistance !== undefined && ak.stoveDistance > 15) {
       k += ' · move closer to stove (' + ak.stoveDistance + 'm)';
     }
+    if (ak.recipeData && ak.recipeData.isFullyProficient) k += ' · proficient';
+    else if (ak.recipeData && ak.recipeData.proficiency) k += ' · prof ' + escHtml(ak.recipeData.proficiency);
+    if (Array.isArray(ak.missingIngredients) && ak.missingIngredients.length) {
+      k += ' · missing ' + ak.missingIngredients.slice(0, 3).map((m) => escHtml(m.name) + ' ' + m.have + '/' + m.need).join(', ');
+    }
+    if (ak.lastResult) {
+      const lr = ak.lastResult;
+      let rt = 'last';
+      if (lr.starLevel) rt += ' ' + rarityStars(lr.starLevel);
+      if (lr.isGreatSuccess) rt += ' great';
+      if (lr.isPerfect) rt += ' perfect';
+      if (lr.isFirstTime) rt += ' first';
+      if (lr.count) rt += ' x' + lr.count;
+      k += ' · ' + escHtml(rt);
+    }
     k += ' · cooked ' + (ak.completed || 0);
     if (ak.attempts) k += ' / tried ' + ak.attempts;
     if (ak.pending) k += ' · cooking ' + (ak.pendingMs || 0) + 'ms';
+    if (ak.backoffMs > 0) k += ' · backoff ' + ak.backoffMs + 'ms';
     if (ak.failures) k += ' · failed ' + ak.failures;
   } else {
     k += ' · waiting for one manual cook to learn the recipe';
@@ -924,7 +962,10 @@ function renderAuto(st) {
     } else {
       asTxt = 'starting...';
     }
-    if (asl.soldUnits) asTxt += ' · ' + asl.soldUnits + ' sold in ' + (asl.batches || 0) + ' batch(es)';
+    if (asl.soldUnits) asTxt += ' · ' + asl.soldUnits + (asl.totalUnits ? '/' + asl.totalUnits : '') + ' sold in ' + (asl.batches || 0) + ' batch(es)';
+    if (asl.estimatedGold) asTxt += ' · est ' + asl.estimatedGold + 'g';
+    if (asl.earnedGold) asTxt += ' · earned ' + asl.earnedGold + 'g';
+    if (asl.backoffMs > 0) asTxt += ' · backoff ' + asl.backoffMs + 'ms';
     if (asl.pending) asTxt += ' · waiting reply';
   } else if (asl.last) {
     asTxt = escHtml(asl.last.detail || (asl.last.ok ? 'done' : 'failed'));
@@ -954,6 +995,13 @@ function renderAuto(st) {
     if (npcs.length) asDetail += 'shop: ' + escHtml(npcs[0].name || ('#' + npcs[0].npcConfigId)) + ' (' + (npcs[0].itemCount || 0) + ' item configs)';
     else if (asl.learnedNpcConfigId) asDetail += 'shop: ' + escHtml(asl.learnedNpcName || ('#' + asl.learnedNpcConfigId)) + ' (learned)';
     if (asl.skippedUnsellable) asDetail += (asDetail ? ' · ' : '') + asl.skippedUnsellable + ' non-sellable/equipped skipped';
+    if (asl.totalUnits || asl.estimatedGold || asl.earnedGold) {
+      let gold = 'units ' + (asl.soldUnits || 0) + '/' + (asl.totalUnits || 0);
+      if (asl.estimatedGold) gold += ' · est ' + asl.estimatedGold + 'g';
+      if (asl.earnedGold) gold += ' · earned ' + asl.earnedGold + 'g';
+      if (asl.priceSource === 'shop-allowlist') gold += ' · shop prices';
+      asDetail += (asDetail ? ' · ' : '') + gold;
+    }
   }
   if (asl.lastError && !(asl.last && !asl.last.ok)) asDetail += (asDetail ? ' · ' : '') + escHtml(asl.lastError);
   $('autoSellDetail').innerHTML = asDetail;
@@ -987,6 +1035,16 @@ function renderAuto(st) {
     if (dg.rapidWaiting) parts.push('rapid wait ' + dg.rapidWaitAgeMs + 'ms');
     if (dg.capturePending) parts.push('capture pending ' + dg.capturePending.name + ' ' + dg.capturePending.ageMs + 'ms');
     for (const i of dg.issues) parts.push('[' + i.level + '] ' + i.msg);
+    if (Array.isArray(dbg.protocolDrift) && dbg.protocolDrift.length) {
+      const d0 = dbg.protocolDrift[0];
+      parts.push('protocol drift cmd=' + d0.cmdId + ' ' + (d0.message || '') + ' unknown=[' + (d0.unknown || []).join(',') + '] x' + (d0.count || 1));
+    }
+    if (dbg.shadow && dbg.shadow.mismatches) parts.push('shadow checks ' + (dbg.shadow.checks || 0) + ' mismatch ' + dbg.shadow.mismatches);
+    if (dbg.rateGovernor && Array.isArray(dbg.rateGovernor.stats) && dbg.rateGovernor.stats.length) {
+      const active = dbg.rateGovernor.stats.filter((r) => r.until > Date.now());
+      if (active.length) parts.push('rate backoff ' + active.map((r) => r.cmdId + ':' + Math.max(0, r.until - Date.now()) + 'ms').join(','));
+    }
+    if (dbg.injectionSchemaWarnings) parts.push('inject schema warnings ' + dbg.injectionSchemaWarnings);
     diag.textContent = parts.length ? parts.join(' · ') : 'no diagnostics issues';
   } else {
     diag.textContent = '';
@@ -1007,7 +1065,7 @@ function renderAuto(st) {
     }
   }
 }
-function renderCaptureLog(log) {
+function renderCaptureLog(log, collection) {
   const tb = $('captureLog');
   const chrono = (log || []).slice();
   if (!captureLogSeen) {
@@ -1029,7 +1087,15 @@ function renderCaptureLog(log) {
   const rows = chrono.reverse();
   const ok = rows.reduce((n, r) => n + (r.ok ? 1 : 0), 0);
   const fail = rows.length - ok;
-  $('captureLogCount').textContent = rows.length ? (ok + ' captured / ' + fail + ' failed') : '';
+  let summary = rows.length ? (ok + ' captured / ' + fail + ' failed') : '';
+  if (collection && collection.totalCaught) {
+    let cs = 'total ' + collection.totalCaught + ' · ' + collection.speciesCount + ' species';
+    if (collection.shinyCount) cs += ' · ' + collection.shinyCount + ' shiny';
+    if (collection.fishKingCount) cs += ' · ' + collection.fishKingCount + ' fish king';
+    if (collection.bestRarity) cs += ' · best ' + rarityStars(collection.bestRarity);
+    summary = summary ? (summary + ' · ' + cs) : cs;
+  }
+  $('captureLogCount').textContent = summary;
   tb.innerHTML = '';
   if (!rows.length) {
     tb.innerHTML = '<tr><td colspan="5" class="empty">no capture attempts yet</td></tr>';
@@ -1063,6 +1129,18 @@ function renderCaptureLog(log) {
       text.textContent = r.name || ('#' + (r.guid || '?'));
     }
     line.appendChild(text);
+    if (r.ok && r.newSpecies) {
+      const nb = document.createElement('span');
+      nb.className = 'cap-badge cap-new';
+      nb.textContent = 'new';
+      line.appendChild(nb);
+    }
+    if (r.ok && r.isFishKing) {
+      const kb = document.createElement('span');
+      kb.className = 'cap-badge cap-king';
+      kb.textContent = 'fish king';
+      line.appendChild(kb);
+    }
     cell.appendChild(line);
     tr.children[3].textContent = r.configId === null || r.configId === undefined ? '-' : String(r.configId);
     tr.children[4].textContent = r.detail || '';
@@ -1097,6 +1175,7 @@ $('autoCapture').addEventListener('change', async (ev) => {
       enabled: ev.target.checked,
       governorMs: Number($('autoInterval').value) || 45,
       depth: Number($('autoDepth').value) || 2,
+      priority: $('autoPriority') ? $('autoPriority').value : 'nearest',
     });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
   } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
@@ -1116,6 +1195,16 @@ $('autoDepth').addEventListener('change', async () => {
   busyCapture = true;
   try {
     const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, depth: Number($('autoDepth').value) || 2 });
+    if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
+  } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
+  busyCapture = false;
+});
+const autoPriorityEl = $('autoPriority');
+if (autoPriorityEl) autoPriorityEl.addEventListener('change', async () => {
+  if (busyCapture) return;
+  busyCapture = true;
+  try {
+    const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, priority: autoPriorityEl.value });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
   } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
   busyCapture = false;
@@ -1331,7 +1420,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const counts = relay.counters;
       const frames = (decoder?.recentFrames || []).slice(-60).map((f) => ({
         at: f.at, dir: f.dir, cmdId: f.cmdId, cmdName: f.cmdName, bodyLen: f.bodyLen,
-        summary: summarize(f.fields, 10),
+        summary: f.schemaSummary || summarize(f.fields, 10),
+        schemaSummary: f.schemaSummary || null,
       }));
       let liveCounts = counts;
       try { if (decoder?.snapshot) liveCounts = { ...counts, ...decoder.snapshot() }; } catch { /* ignore */ }
@@ -1341,6 +1431,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const body = {
         uid: uid || (liveCounts.playerUid ? String(liveCounts.playerUid) : ''),
         captureLog: decoder?.getCaptureLog ? decoder.getCaptureLog() : [],
+        captureCollection: decoder?.getCollectionSummary ? decoder.getCollectionSummary() : null,
         fastTravel: relay.fastTravelState || { points: [] },
         counters: liveCounts,
         radar: decoder?.getRadar ? decoder.getRadar({ radius: 120 }) : null,
@@ -1363,11 +1454,16 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-capture' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
+      if (body && body.priority !== undefined && !['nearest', 'fishking', 'rarest', 'unseen'].includes(body.priority)) {
+        json(400, { error: 'priority must be nearest, fishking, rarest or unseen' });
+        return;
+      }
       const state = relay.setAutoCapture ? relay.setAutoCapture({
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         intervalMs: body ? body.intervalMs : undefined,
         governorMs: body ? body.governorMs : undefined,
         depth: body ? body.depth : undefined,
+        priority: body ? body.priority : undefined,
       }) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoCapture: state });
@@ -1553,6 +1649,10 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         `PetitPlanet debug log ${new Date().toISOString()} enabled=${dbg.enabled === true} trace=${dbg.tracePackets === true}`,
         `scene=${dg.scene} target=${dg.targetScene} aux=${dg.auxSceneId} phase=${dg.phase} seq=${dg.sceneLoadSeq} loading=${dg.sceneLoading} stealth=${dg.stealthHide}(${dg.stealthAgeMs}ms) rapidWaiting=${dg.rapidWaiting}(${dg.rapidWaitAgeMs}ms) creatures=${dg.creatures}/${dg.creaturesWithPos} knownScenes=${JSON.stringify(dg.knownScenes || [])}`,
         `decisions=${JSON.stringify(dbg.decisions || {})}`,
+        `protocolDrift=${JSON.stringify(dbg.protocolDrift || [])}`,
+        `shadow=${JSON.stringify(dbg.shadow || {})}`,
+        `rateGovernor=${JSON.stringify(dbg.rateGovernor || {})}`,
+        `collection=${JSON.stringify(decoder?.getCollectionSummary ? decoder.getCollectionSummary() : null)}`,
         `autoCook=${JSON.stringify(decoder?.autoCookState || {})}`,
         `issues=${JSON.stringify(dg.issues || [])}`,
       ];
@@ -1561,6 +1661,30 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       }
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
       res.end(lines.join('\n'));
+      return;
+    }
+    if (url.pathname === '/api/dev/decode' && (req.method === 'POST' || req.method === 'GET')) {
+      let cmd = null;
+      let input = '';
+      if (req.method === 'GET') {
+        cmd = url.searchParams.get('cmdId') || url.searchParams.get('cmd');
+        input = url.searchParams.get('body') || url.searchParams.get('input') || url.searchParams.get('hex') || '';
+      } else {
+        const body = await readJsonBody(req);
+        cmd = body ? (body.cmdId !== undefined ? body.cmdId : body.cmd) : null;
+        input = body ? (body.body !== undefined ? body.body : (body.input !== undefined ? body.input : (body.hex !== undefined ? body.hex : (body.data !== undefined ? body.data : '')))) : '';
+      }
+      if (cmd === null || cmd === undefined || cmd === '') { json(400, { error: 'cmdId required' }); return; }
+      const out = decoder?.decodeBody ? decoder.decodeBody(cmd, input) : null;
+      if (!out) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, out);
+      return;
+    }
+    if (url.pathname === '/api/dev/protocol-drift' && req.method === 'GET') {
+      const drift = decoder?.getProtocolDrift ? decoder.getProtocolDrift() : [];
+      const rateGovernor = decoder?.getRateGovernor ? decoder.getRateGovernor() : null;
+      const dbg = decoder?.debugState || {};
+      json(200, { protocolDrift: drift, rateGovernor, shadow: dbg.shadow || null, injectionSchemaWarnings: dbg.injectionSchemaWarnings || 0 });
       return;
     }
     if (url.pathname === '/api/dev/inject' && req.method === 'POST') {
