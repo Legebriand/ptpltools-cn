@@ -1,0 +1,10 @@
+{
+    "gameUid":  "",
+    "token":  "",
+    "serverHost":  "127.0.0.1",
+    "plain":  true,
+    "gameProcess":  "PetitPlanet",
+    "relayPort":  9443,
+    "locale":  "en",
+    "discordUserId":  ""
+}
