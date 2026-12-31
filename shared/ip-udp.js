@@ -216,7 +216,8 @@ function buildIpPacket({ src, dst, sport, dport, payload }) {
     throw new Error('invalid UDP port');
   }
   const udpLength = 8 + payload.length;
-  if (udpLength > 65535) throw new Error('UDP packet too large');
+  const maxUdpLength = srcVersion === 4 ? 65535 - 20 : 65535;
+  if (udpLength > maxUdpLength) throw new Error('UDP/IP packet exceeds IPv4/IPv6 65535-byte total length limit');
   const udp = Buffer.alloc(udpLength);
   udp.writeUInt16BE(sport, 0);
   udp.writeUInt16BE(dport, 2);

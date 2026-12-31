@@ -375,15 +375,22 @@ export function decodeSchema(messageName, buf, opts = {}) {
         } else if (spec === 'rv' || spec === 'rd' || spec === 'rf') {
           const arr = [];
           let p = 0;
-          while (p < slice.length) {
-            const pr = readVarint(slice, p);
-            if (!pr) break;
-            p = pr.pos;
-            arr.push(numOrStr(pr.value));
-            if (arr.length >= 256) break;
+          if (spec === 'rd') {
+            // packed repeated double: 8-byte little-endian floats, never varints
+            while (p + 8 <= slice.length && arr.length < 256) { arr.push(slice.readDoubleLE(p)); p += 8; }
+          } else if (spec === 'rf') {
+            // packed repeated float: 4-byte little-endian floats
+            while (p + 4 <= slice.length && arr.length < 256) { arr.push(slice.readFloatLE(p)); p += 4; }
+          } else {
+            while (p < slice.length) {
+              const pr = readVarint(slice, p);
+              if (!pr) break;
+              p = pr.pos;
+              arr.push(numOrStr(pr.value));
+              if (arr.length >= 256) break;
+            }
           }
           value = arr;
-          // packed repeated scalar: append each element
           for (const item of arr) appendValue(out, name, item, 'rv', maxArray, out.counts);
           continue;
         } else {
@@ -461,6 +468,20 @@ export function validateMessageBody(messageName, buf) {
 
 // Retcode handling recovered from NetHandler.IsGloballyEscapedRetcode /
 // IsEscapeRetCode (see decomp 07-docs/DESIGN.md section 4).
+// Official names from CNRELWin1.0.0 retcode.proto (verified numbers).
+export const RET_CODE_NAMES = {
+  0: 'RET_SUCC', 3: 'RET_FREQUENT', 6: 'RET_SYSTEM_BUSY', 43: 'RET_PROTO_FREQ_LIMIT',
+  143: 'RET_PLAYER_NOT_IN_SCENE', 145: 'RET_PLAYER_STAMINA_NOT_ENOUGH', 146: 'RET_NO_PERMISSION',
+  147: 'RET_SCENE_IN_EDITING_STATUS', 151: 'RET_PLAYER_BAG_FULL', 179: 'RET_INTERACT_DISTANCE_EXCEED',
+  180: 'RET_PLAYER_OP_NOT_ALLOWED_IN_SCENE', 504: 'RET_ENTITY_NOT_EXIST', 506: 'RET_PLAYER_IS_SWITCHING_SCENE',
+  514: 'RET_ENTITY_TAKE_SLOT_NO_CHANGE', 548: 'RET_SCENE_ENTITY_LOCATION_IS_NOT_FREE',
+  582: 'RET_SCENE_TRANSPORT_POINT_ENTITY_NOT_FOUND', 601: 'RET_ITEM_NOT_EXIST', 609: 'RET_ITEM_COUNT_NOT_ENOUGH',
+  15001: 'RET_COOK_COOKWARE_ENTITY_NOT_FOUND', 15029: 'RET_COOK_REQ_STOVE_ENTITY_NOT_EXIST',
+};
+export function retcodeName(code) {
+  const n = Number(code);
+  return Object.prototype.hasOwnProperty.call(RET_CODE_NAMES, n) ? RET_CODE_NAMES[n] : null;
+}
 const ESCAPED_SINGLE = new Set([
   0x19a, 0x19b, 0x271, 0x322, 0x4b2, 0x1b64, 0x244c,
   0x6979, 0x88ba, 0xc0ac, 0xc0ad, 0xa413, 0xb093,

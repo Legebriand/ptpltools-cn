@@ -63,6 +63,7 @@ export class KcpStream {
     this.una = null;
     this.fragments = [];
     this.fragmentsSn = null;
+    this.expectedFrg = null; // expected frg of next continuation fragment (kcp_transport.py invariant)
     this.stats = {
       packets: 0,      // UDP datagrams that decoded as KCP
       segments: 0,     // total segments seen
@@ -71,6 +72,7 @@ export class KcpStream {
       messages: 0,     // completed messages
       pending: 0,      // out-of-order segments currently buffered
       resyncs: 0,      // gaps we gave up on
+      fragmentDrops: 0, // partial fragment chains dropped on inconsistent frg sequence
       ackSkips: 0,     // segments skipped because they are ack/window control
       duplicates: 0,
     };
@@ -117,6 +119,8 @@ export class KcpStream {
   }
 
   onPush(seg, messages) {
+    // kcp_transport.py MAX_FRAGMENTS = 128: frg >= 128 is invalid on this variant.
+    if (seg.frg >= 128) { this.stats.fragmentDrops += 1; return; }
     if (this.nextSn === null) this.nextSn = seg.sn;
     if (seg.sn < this.nextSn) { this.stats.duplicates += 1; return; }
     if (seg.sn > this.nextSn) {
@@ -145,24 +149,37 @@ export class KcpStream {
       this.stats.resyncs += 1;
       this.nextSn = lowest;
       this.fragments = [];
+      this.expectedFrg = null;
       this.drain(messages);
     }
   }
 
   accept(sn, data, frg, messages) {
     this.nextSn = sn + 1;
+    // Enforce contiguous fragment countdown (frg -> frg-1 -> ... -> 0), matching
+    // kcp_transport.py expected_fragment check. Never append leftover partial
+    // fragments from an interrupted message onto a new complete message.
+    if (this.expectedFrg !== null && frg !== this.expectedFrg) {
+      this.stats.fragmentDrops += 1;
+      this.fragments = [];
+      this.expectedFrg = null;
+    }
     if (frg > 0) {
       this.fragments.push(Buffer.from(data));
+      this.expectedFrg = frg - 1;
       return;
     }
-    if (this.fragments.length) {
+    if (this.fragments.length && this.expectedFrg === 0) {
       this.fragments.push(Buffer.from(data));
       const message = Buffer.concat(this.fragments);
       this.fragments = [];
+      this.expectedFrg = null;
       this.stats.messages += 1;
       messages.push(message);
       return;
     }
+    this.fragments = [];
+    this.expectedFrg = null;
     this.stats.messages += 1;
     messages.push(Buffer.from(data));
   }
@@ -178,6 +195,7 @@ export class KcpStream {
       this.stats.resyncs += 1;
       this.nextSn = this.una;
       this.fragments = [];
+      this.expectedFrg = null;
     }
   }
 
@@ -185,6 +203,7 @@ export class KcpStream {
     this.nextSn = null;
     this.pending.clear();
     this.fragments = [];
+    this.expectedFrg = null;
     this.una = null;
   }
 }

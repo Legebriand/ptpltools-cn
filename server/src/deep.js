@@ -1,24 +1,38 @@
 // Deep protobuf wire reader for big / heavily nested game messages
 // (e.g. cmd 5001 SelfEnterSceneNotify -> SceneAllData, ~105 KB after zstd).
 //
-// Unlike proto.js (cheap summaries) this walks arbitrarily long length-delimited
-// fields (up to MAX_LEN) and deep nesting, keeping varints as numbers, fixed32
-// as floats, fixed64 as doubles, and both raw bytes + parsed children.
+// Unlike proto.js (cheap summaries) this walks length-delimited fields and
+// nested messages up to bounded limits. All varints are accumulated in exact
+// BigInt (never JS Number float math, which silently rounds values > 2^53 such
+// as playerGuid / makeGUID). Wire-0 entries store exact `big` and raw bytes;
+// `v` is an exact Number when within safe integer range (two's-complement
+// normalized for negative int32/int64) or an exact decimal string otherwise.
 
 const MAX_DEPTH = 16;
 const MAX_ENTRIES = 200000;
 const MAX_LEN = 4 * 1024 * 1024; // only recurse into messages smaller than 4 MB
+const MAX_FIELD_NUMBER = 536870911; // protobuf max field number = 2^29 - 1
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIG = BigInt(Number.MIN_SAFE_INTEGER);
+const SIGN_BIT_64 = 1n << 63n;
+
+function varintPublicNumber(big) {
+  const signed = big >= SIGN_BIT_64 ? BigInt.asIntN(64, big) : big;
+  if (signed >= MIN_SAFE_BIG && signed <= MAX_SAFE_BIG) return Number(signed);
+  return signed.toString();
+}
 
 function readVarint(buf, pos) {
-  let value = 0;
-  let scale = 1;
+  let value = 0n;
+  let shift = 0n;
   let count = 0;
   while (pos < buf.length) {
     const byte = buf[pos++];
-    value += (byte & 0x7f) * scale;
-    if (!(byte & 0x80)) return { value, pos };
-    scale *= 128;
-    if (count++ > 9) return null;
+    value |= BigInt(byte & 0x7f) << shift;
+    if (!(byte & 0x80)) return { value, big: value, pos };
+    shift += 7n;
+    count += 1;
+    if (count > 9) return null;
   }
   return null;
 }
@@ -44,16 +58,17 @@ function tryMessage(buf, depth, out) {
     const tag = readVarint(buf, pos);
     if (!tag) return null;
     pos = tag.pos;
-    const field = Math.floor(tag.value / 8);
-    const wire = tag.value % 8;
-    if (field === 0) return null;
+    const fieldBig = tag.big >> 3n;
+    const field = Number(fieldBig);
+    const wire = Number(tag.big & 7n);
+    if (fieldBig === 0n || fieldBig > BigInt(MAX_FIELD_NUMBER)) return null;
     if (out.length > MAX_ENTRIES) return null;
     if (wire === 0) {
       const start = pos;
       const v = readVarint(buf, pos);
       if (!v) return null;
       pos = v.pos;
-      out.push({ f: field, w: 0, v: v.value, raw: buf.subarray(start, pos) });
+      out.push({ f: field, w: 0, v: varintPublicNumber(v.big), big: v.big, raw: buf.subarray(start, pos) });
     } else if (wire === 5) {
       if (pos + 4 > buf.length) return null;
       out.push({ f: field, w: 5, f32: buf.readFloatLE(pos) });
@@ -66,8 +81,8 @@ function tryMessage(buf, depth, out) {
       const l = readVarint(buf, pos);
       if (!l) return null;
       pos = l.pos;
-      const len = l.value;
-      if (len < 0 || pos + len > buf.length) return null;
+      if (l.big > BigInt(buf.length - pos)) return null;
+      const len = Number(l.big);
       const slice = buf.subarray(pos, pos + len);
       pos += len;
       const entry = { f: field, w: 2, len, raw: slice };
@@ -88,7 +103,7 @@ function tryMessage(buf, depth, out) {
   return out;
 }
 
-// Parse a protobuf message body -> [{ f, w, v?, f32?, d?, u64?, m?, raw?, txt? }].
+// Parse a protobuf message body -> [{ f, w, v?, f32?, d?, u64?, big?, m?, raw?, txt? }].
 export function parseDeep(buf) {
   if (!buf || !buf.length) return [];
   const out = [];
@@ -113,47 +128,54 @@ export function numOf(entry, fallback = null) {
   return fallback;
 }
 
-// Unsigned 64-bit varint field as BigInt (for u64 guids that exceed 2^53).
+// Exact BigInt value of a wire-0 entry (raw unsigned varint value).
 export function bigOf(entry, fallback = null) {
   if (!entry) return fallback;
-  if (entry.w === 0) {
-    // re-encode the number if it was small enough to stay exact, else caller
-    // should use varintBig on the original bytes.
-    if (entry.big !== undefined) return entry.big;
-    if (Number.isSafeInteger(entry.v)) return BigInt(entry.v);
-    return BigInt(Math.round(entry.v));
+  if (typeof entry.big === 'bigint') return entry.big;
+  if (entry.w === 0 && entry.raw) {
+    const v = readVarintBig(entry.raw, 0);
+    return v ? v.value : fallback;
   }
   return fallback;
 }
 
 // Exact BigInt value of a wire-0 entry produced by parseDeep.
 export function varintBigOf(entry) {
-  if (!entry || entry.w !== 0 || !entry.raw) return null;
+  if (!entry || entry.w !== 0) return null;
+  if (typeof entry.big === 'bigint') return entry.big;
+  if (!entry.raw) return null;
   const v = readVarintBig(entry.raw, 0);
   return v ? v.value : null;
 }
 
-// Parse one varint field of `buf` as BigInt (exact), or null.
+// Parse one varint field of `buf` as BigInt (exact unsigned), or null.
 export function varintFieldBig(buf, fieldNo) {
+  if (!buf || !buf.length) return null;
   let pos = 0;
+  const want = BigInt(fieldNo);
   while (pos < buf.length) {
     const tag = readVarint(buf, pos);
     if (!tag) return null;
     pos = tag.pos;
-    const field = Math.floor(tag.value / 8);
-    const wire = tag.value % 8;
+    const fBig = tag.big >> 3n;
+    const wire = Number(tag.big & 7n);
+    if (fBig === 0n || fBig > BigInt(MAX_FIELD_NUMBER)) return null;
     if (wire === 0) {
       const start = pos;
       const v = readVarint(buf, pos);
       if (!v) return null;
       pos = v.pos;
-      if (field === fieldNo) return readVarintBig(buf, start)?.value ?? null;
-    } else if (wire === 5) { pos += 4; }
-    else if (wire === 1) { pos += 8; }
-    else if (wire === 2) {
+      if (fBig === want) return readVarintBig(buf, start)?.value ?? null;
+    } else if (wire === 5) {
+      if (pos + 4 > buf.length) return null;
+      pos += 4;
+    } else if (wire === 1) {
+      if (pos + 8 > buf.length) return null;
+      pos += 8;
+    } else if (wire === 2) {
       const l = readVarint(buf, pos);
-      if (!l) return null;
-      pos = l.pos + l.value;
+      if (!l || l.big > BigInt(buf.length - l.pos)) return null;
+      pos = l.pos + Number(l.big);
     } else return null;
   }
   return null;

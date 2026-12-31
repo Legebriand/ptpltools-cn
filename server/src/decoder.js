@@ -203,36 +203,31 @@ export function decodeHead(head) {
 function rawFields(buf) {
   const out = [];
   let pos = 0;
+  const maxField = 536870911n;
   while (pos < buf.length) {
     const start = pos;
-    let v = 0, s = 1, c, n = 0;
-    do {
-      if (pos >= buf.length || n++ > 9) return out;
-      c = buf[pos++];
-      v += (c & 0x7f) * s;
-      s *= 128;
-    } while (c & 0x80);
-    const f = Math.floor(v / 8);
-    const w = v % 8;
+    const tag = readVarintBig(buf, pos);
+    if (!tag) break;
+    const fBig = tag.value >> 3n;
+    const w = Number(tag.value & 7n);
+    if (fBig === 0n || fBig > maxField) break;
+    pos = tag.pos;
     if (w === 0) {
-      do {
-        if (pos >= buf.length || n++ > 9) return out;
-        c = buf[pos++];
-      } while (c & 0x80);
-    } else if (w === 5) pos += 4;
-    else if (w === 1) pos += 8;
-    else if (w === 2) {
-      let len = 0, s2 = 1;
-      do {
-        if (pos >= buf.length || n++ > 9) return out;
-        c = buf[pos++];
-        len += (c & 0x7f) * s2;
-        s2 *= 128;
-      } while (c & 0x80);
-      pos += len;
+      const v = readVarintBig(buf, pos);
+      if (!v) break;
+      pos = v.pos;
+    } else if (w === 5) {
+      if (pos + 4 > buf.length) break;
+      pos += 4;
+    } else if (w === 1) {
+      if (pos + 8 > buf.length) break;
+      pos += 8;
+    } else if (w === 2) {
+      const lenR = readVarintBig(buf, pos);
+      if (!lenR || lenR.value > BigInt(buf.length - lenR.pos)) break;
+      pos = lenR.pos + Number(lenR.value);
     } else break;
-    if (pos > buf.length) break;
-    out.push({ f, raw: buf.subarray(start, pos) });
+    out.push({ f: Number(fBig), raw: buf.subarray(start, pos) });
   }
   return out;
 }
@@ -310,6 +305,7 @@ const SEMANTIC_CMDS = new Set([
 function emptySemantic() {
   return {
     sceneId: null,
+    sceneConfigId: null, // official SceneBaseData.scene_id (f1); legacy sceneId above is resource_id (f3)
     phase2Ready: false,
     creatures: 0,
     sceneResets: 0,
@@ -487,7 +483,7 @@ function emptyAutoWater() {
     learnedAt: 0,
     itemGuid: null,
     itemNum: 1,
-    itemF3: 2, // UseItemReq field 3 (observed value 2 for watering can; not sceneId)
+    itemF3: 2, // UseItemReq field 3 = official scene_id (learned from real manual watering packet; 2 on main island)
     templateHex: null,
     wateredGuids: new Map(), // guid -> at (optimistic, corrected by 5018)
   };
@@ -1584,6 +1580,8 @@ export function createDecoder(options = {}) {
     const prevSceneBefore = semantic.sceneId;
     const base = pfield(f, 1);
     if (base && base.m) {
+      const realSceneId = numOf(pfield(base.m, 1), null);
+      if (typeof realSceneId === 'number') semantic.sceneConfigId = realSceneId;
       const sceneId = numOf(pfield(base.m, 3));
       if (sceneId !== null) {
         semantic.sceneId = sceneId; counters.sceneId = sceneId; parsedSceneId = sceneId;
@@ -3923,9 +3921,9 @@ export function createDecoder(options = {}) {
           } else if (ret124 === 146) {
             attempted.delete(String(pend124.guid));
             autoCapture.nextAt = Date.now() + 1200;
-            autoCapture.lastError = 'retcode 146 scene/tutorial busy - retry shortly';
+            autoCapture.lastError = 'retcode 146 RET_NO_PERMISSION - retry shortly';
             dlog('capture', '124 ret 146 busy: retry shortly for ' + (pend124.name || pend124.guid));
-            pushCaptureLog({ ok: false, status: 'retry-later', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 146 (scene busy, auto retry)' });
+            pushCaptureLog({ ok: false, status: 'retry-later', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 146 (RET_NO_PERMISSION, auto retry)' });
           } else {
             autoCapture.failed += 1;
             attempted.set(String(pend124.guid), Date.now());

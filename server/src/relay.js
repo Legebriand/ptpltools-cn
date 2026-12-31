@@ -39,6 +39,19 @@ const FLOW_IDLE_MS = 120000;
 // 本地代理的 WinDivert 过滤器会排除这个源端口区间，防止 relay 自己的
 // 出口 UDP 包被代理当成游戏流量再次拦截（曾造成自循环风暴）。
 const UDP_BIND_PORT_DEFAULT = 40000;
+const UDP_BIND_RESERVED_FROM = 40000;
+const UDP_BIND_RESERVED_TO = 40099;
+
+/** Ordered candidate bind ports strictly inside the WinDivert-excluded range 40000-40099. */
+export function udpBindCandidates(preferredPort = UDP_BIND_PORT_DEFAULT) {
+  const all = [];
+  for (let p = UDP_BIND_RESERVED_FROM; p <= UDP_BIND_RESERVED_TO; p += 1) all.push(p);
+  const pref = Number(preferredPort);
+  if (Number.isInteger(pref) && pref >= UDP_BIND_RESERVED_FROM && pref <= UDP_BIND_RESERVED_TO) {
+    return [pref, ...all.filter((p) => p !== pref)];
+  }
+  return all;
+}
 
 const HELP = `
 本机 relay 服务端（替代 s2.iris1337.org:9443）
@@ -510,29 +523,36 @@ export function createRelay(args) {
 
   const getUdp = () => {
     if (udpPromise) return udpPromise;
-    udpPromise = new Promise((resolve) => {
-      const bindAt = (port, allowFallback) => {
+    udpPromise = new Promise((resolve, reject) => {
+      const candidates = udpBindCandidates(args.udpBindPort ?? UDP_BIND_PORT_DEFAULT);
+      let index = 0;
+      const tryNext = () => {
+        if (index >= candidates.length) {
+          udpPromise = null;
+          reject(new Error('中继 UDP 出口在保留区间 40000-40099 内无可绑定端口（禁止回退到范围外随机端口以防 WinDivert c2s 自循环）'));
+          return;
+        }
+        const port = candidates[index++];
         const socket = dgram.createSocket('udp4');
         const onBindError = (error) => {
-          process.stderr.write(`[relay] udp 绑定 ${port} 失败: ${error.message}\n`);
+          process.stderr.write(`[relay] udp 绑定 ${port} 失败: ${error.message}（继续尝试保留区间内其它端口）` + String.fromCharCode(10));
           try { socket.close(); } catch { /* ignore */ }
-          if (allowFallback) bindAt(0, false);
+          tryNext();
         };
         socket.once('error', onBindError);
         socket.bind(port, () => {
           socket.removeListener('error', onBindError);
-          socket.on('error', (error) => process.stderr.write(`[relay] udp: ${error.message}\n`));
+          socket.on('error', (error) => process.stderr.write(`[relay] udp: ${error.message}` + String.fromCharCode(10)));
           socket.on('message', onUdpReply);
           udpSocket = socket;
           console.log(`[relay] 共享 UDP 出口已绑定端口 ${socket.address().port}`);
           resolve(socket);
         });
       };
-      bindAt(args.udpBindPort ?? UDP_BIND_PORT_DEFAULT, true);
+      tryNext();
     });
     return udpPromise;
   };
-
   const stopAllFlows = () => {
     flows.clear();
     counters.flows = 0;
