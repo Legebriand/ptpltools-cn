@@ -26,12 +26,12 @@ const UI_MIME = {
 };
 
 const PAGE = `<!doctype html>
-<html lang="en">
+<html lang='zh-CN'>
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PetitPlanet local relay</title>
-<link rel="icon" type="image/png" href="/ui/app-192.png">
+<meta charset='utf-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>星布谷地 · 本地中继</title>
+<link rel='icon' type='image/png' href='/ui/app-192.png'>
 <style>
   :root {
     color-scheme: light;
@@ -447,7 +447,12 @@ const PAGE = `<!doctype html>
   .kind-insect { color: #b27812; font-weight: 700; }
   .kind-shore { color: #c2623a; font-weight: 700; }
   .kind-shell { color: #6d61b8; font-weight: 700; }
-  .kind-archpor { color: #25695c; font-weight: 700; }
+.kind-archpor { color: #25695c; font-weight: 700; }
+.rarity-1 { color: #8a7a66; font-weight: 700; }
+.rarity-2 { color: #7a5bc7; font-weight: 700; }
+.rarity-3 { color: #c79316; font-weight: 700; }
+.size-star { color: #2f6f73; font-weight: 700; }
+.btn.row-btn { padding: 3px 8px; font-size: 12px; border-radius: 7px; width: auto; }
   @media (max-width: 980px) {
     main { grid-template-columns: 1fr; }
     .postcard { display: none; }
@@ -459,238 +464,598 @@ const PAGE = `<!doctype html>
     .grid { grid-template-columns: 1fr 1fr; }
   }
 </style>
-</head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <img src="/ui/menu-planet.webp" alt="">
+<header class='topbar'>
+  <div class='brand'>
+    <img src='/ui/menu-planet.webp' alt=''>
     <div>
-      <h1>Petit Planet</h1>
-      <div class="tagline">local relay · packet radar</div>
+      <h1>星布谷地</h1>
+      <div class='tagline'>本地中继 · 实时封包雷达</div>
     </div>
   </div>
-  <div class="top-right">
-    <span class="pill" id="conn"><span class="dot"></span><span id="connText">connecting...</span></span>
-    <span class="pill uid" id="uid">UID -</span>
-    <img class="postcard" src="/ui/x-starry.webp" alt="">
+  <div class='top-right'>
+    <span class='pill' id='conn'><span class='dot'></span><span id='connText'>连接中...</span></span>
+    <span class='pill uid' id='uid'>UID -</span>
+    <img class='postcard' src='/ui/x-starry.webp' alt=''>
   </div>
 </header>
+<div id='multiGuardBanner' style='display:none;margin:10px 16px 0;padding:14px 18px;border-radius:10px;border:2px solid #e5484d;background:rgba(229,72,77,0.12)'>
+  <div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px'>
+    <strong id='multiGuardBannerTitle' style='font-size:15px;color:#ff4d4f'>多人同岛保护</strong>
+    <label style='display:inline-flex;align-items:center;gap:6px;font-size:12px'>
+      <input type='checkbox' id='multiGuardEnabledToggle' checked> <span>启用多人同岛自动保护</span>
+    </label>
+  </div>
+  <div class='sub' id='multiGuardBannerDesc' style='margin-top:6px;line-height:1.6'></div>
+  <div class='row' style='margin-top:10px;gap:10px;flex-wrap:wrap'>
+    <button class='btn' id='multiGuardResumeBtn' type='button'>⚠️ 恢复自动化（需确认风险）</button>
+    <button class='btn' id='multiGuardStopBtn' type='button'>立即关闭所有自动化</button>
+  </div>
+</div>
+<div id='multiGuardModal' style='display:none;position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.6);align-items:center;justify-content:center'>
+  <div class='card' style='max-width:480px;margin:20px;padding:20px;border:2px solid #e5484d'>
+    <h3 style='margin:0 0 10px;color:#ff4d4f'>⚠️ 多人同岛开启自动化风险提示</h3>
+    <div class='sub' id='multiGuardModalDesc' style='line-height:1.7'></div>
+    <label style='display:flex;align-items:flex-start;gap:8px;margin:14px 0;font-size:13px;cursor:pointer'>
+      <input type='checkbox' id='multiGuardRiskCheck'>
+      <span>我已理解多人同岛使用自动化可能导致封号/被举报/被强制下线的风险，自愿承担开启后果</span>
+    </label>
+    <div class='row' style='gap:10px;justify-content:flex-end'>
+      <button class='btn' id='multiGuardCancelBtn' type='button'>取消（保持关闭）</button>
+      <button class='btn primary' id='multiGuardConfirmBtn' type='button' disabled>确认开启（自担风险）</button>
+    </div>
+  </div>
+</div>
 <main>
-  <div class="col">
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-automation.png" alt="">
-        <h2>Automation</h2>
+  <div class='col'>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-automation.png' alt=''>
+        <h2>自动化</h2>
       </div>
-      <div class="tool">
-        <div class="tool-head">
-          <img src="/ui/app-creature.webp" alt="">
-          <div class="tool-title">
-            <strong>Auto capture</strong>
-            <span>pipelines nearby creatures and probes for the server's max safe rate</span>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-creature.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动捕捉</strong>
+            <span>按所选优先级流水线捕捉附近生物，自动探测服务端允许的最高频率</span>
           </div>
-          <label class="switch"><input type="checkbox" id="autoCapture"><span class="slider"></span></label>
+          <label class='switch'><input type='checkbox' id='autoCapture'><span class='slider'></span></label>
         </div>
-        <div class="row">
-          <label class="field">Start gap (ms)
-            <input type="number" id="autoInterval" min="10" max="1500" step="5" value="45">
+        <div class='row'>
+          <label class='field'>起始间隔 (ms)
+            <input type='number' id='autoInterval' min='10' max='1500' step='5' value='45'>
           </label>
-          <label class="field">Pipeline
-            <input type="number" id="autoDepth" min="1" max="3" step="1" value="2">
+          <label class='field'>流水线并发
+            <input type='number' id='autoDepth' min='1' max='3' step='1' value='2'>
           </label>
-          <label class="field">Priority
-            <select id="autoPriority">
-              <option value="nearest">Nearest</option>
-              <option value="fishking">Fish King</option>
-              <option value="rarest">Rarest</option>
-              <option value="unseen">New species</option>
+          <label class='field'>捕捉优先级
+            <select id='autoPriority'>
+              <option value='nearest'>距离最近</option>
+              <option value='fishking'>优先金边鱼影</option>
+              <option value='rarest'>稀有度优先</option>
+              <option value='unseen'>新物种优先</option>
             </select>
           </label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:8px'>
+            <input type='checkbox' id='autoSkipCommon'> <span>跳过普通品质</span>
+          </label>
         </div>
-        <div class="sub" id="autoCaptureState">off</div>
+        <div class='sub' id='autoCaptureState'>已关闭</div>
       </div>
-      <div class="tool" style="display:none">
-        <div class="tool-head">
-          <img src="/ui/app-season.webp" alt="">
-          <div class="tool-title">
-            <strong>Auto scene refresh</strong>
-            <span>reload current scene data in place with cmd 5026 without a loading screen, or round-trip through the 10030 aux scene</span>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动砍树</strong>
+            <span>自动瞬移到目标旁采集（站距 2m、就位 350ms），6.5m 内就近原地砍；自动拾取木材，结束还原位置</span>
           </div>
-          <label class="switch"><input type="checkbox" id="autoRefresh"><span class="slider"></span></label>
         </div>
-        <div class="row">
-          <label class="field">Mode
-            <select id="refreshMode">
-              <option value="resync">Resync same scene</option>
-              <option value="switch">10030 round-trip</option>
+        <div class='row'>
+          <label class='field'>最多棵数 (0=全部)
+            <input type='number' id='chopMaxTrees' min='0' max='10000' step='1' value='0'>
+          </label>
+          <label class='field'>每棵最大刀数
+            <input type='number' id='chopMaxHits' min='1' max='30' step='1' value='4'>
+          </label>
+          <label class='field'>搜索半径 (米)
+            <input type='number' id='chopRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
+          </label>
+          <label class='field'>就近直采 (米)
+            <input type='number' id='chopGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
+          </label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
+            <input type='checkbox' id='chopTeleport' checked> <span>自动瞬移采集</span>
+          </label>
+          <button class='btn' id='chopStartBtn'>开始砍树</button>
+          <button class='btn cream' id='chopStopBtn'>停止</button>
+        </div>
+        <div class='sub' id='chopState'>空闲</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-travel.png' alt=''>
+          <div class='tool-title'>
+            <strong>自动挖矿</strong>
+            <span>普通矿用镐斧、陨星矿 (39009) 自动切铲子采集；支持自动瞬移到矿点旁与就近直采，结束还原位置</span>
+          </div>
+        </div>
+        <div class='row'>
+          <label class='field'>最多矿点 (0=全部)
+            <input type='number' id='mineMaxOres' min='0' max='10000' step='1' value='0'>
+          </label>
+          <label class='field'>每处最大刀数
+            <input type='number' id='mineMaxHits' min='1' max='30' step='1' value='6'>
+          </label>
+          <label class='field'>搜索半径 (米)
+            <input type='number' id='mineRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
+          </label>
+          <label class='field'>就近直采 (米)
+            <input type='number' id='mineGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
+          </label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
+            <input type='checkbox' id='mineTeleport' checked> <span>自动瞬移采集</span>
+          </label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
+            <input type='checkbox' id='mineOnlyMeteorite'> <span>仅挖陨星矿</span>
+          </label>
+          <button class='btn' id='mineStartBtn'>开始挖矿</button>
+          <button class='btn cream' id='mineStopBtn'>停止</button>
+        </div>
+        <div class='sub' id='mineState'>空闲</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <strong>流星事件</strong>
+            <span>飞流星 = 捕虫网捕捉（网 236） · 漂流星 = 地面拾取（0x03af）</span>
+          </div>
+        </div>
+        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starPickDrifting'> <span>拾取漂流星</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starPickTeleport' checked> <span>漂流星自动瞬移（远目标自动靠近拾取）</span>
+          </label>
+          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500)
+            <input type='number' id='starRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
+          </label>
+        </div>
+        <div class='sub' id='starEventsStateText'>已关闭</div>
+      </div>
+
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <strong>贝壳与珊瑚采集</strong>
+            <span>贝壳 42014–42016 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物</span>
+          </div>
+        </div>
+        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='shellGatherEnabled'> <span>开启贝壳/珊瑚自动采集</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='shellGatherShells' checked> <span>采贝壳</span>
+            <input type='checkbox' id='shellGatherCorals' checked style='margin-left:12px'> <span>采珊瑚枝</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='shellGatherTeleport' checked> <span>自动瞬移靠近（远目标瞬移到旁边站位）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='shellGatherBatch990' checked> <span>合并批量拾取（附近多个贝壳/珊瑚打包成一个 cmd 990，单包最多 16 个）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='shellGatherCatchSea'> <span>赶海钳模式（贝壳/珊瑚仍用 943 拾取；另用钳子抓附近刷出的海岸生物，耗体力）</span>
+          </label>
+          <label class='field'>作用范围 (米，最大 500)
+            <input type='number' id='shellGatherRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
+          </label>
+          <label class='field'>站位距离 (米)
+            <input type='number' id='shellGatherStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
+          </label>
+        </div>
+        <div class='sub' id='shellGatherStateText'>已关闭</div>
+      </div>
+
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <strong>蘑菇与杂草</strong>
+            <span>5 种蘑菇 + 杂草（不耗体力） · 按客户端真包 992→943 采集，可瞬移靠近</span>
+          </div>
+        </div>
+        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='mushroomEnabled'> <span>开启蘑菇/杂草自动采集</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='mushroomIncMush' checked> <span>采蘑菇</span>
+            <input type='checkbox' id='mushroomIncWeed' checked style='margin-left:12px'> <span>采杂草（不耗体力）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='mushroomTeleport' checked> <span>自动瞬移靠近（远蘑菇瞬移到旁边站位）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='mushroomUse992' checked> <span>复刻完整交互（先 992 后 943，取消勾选则只发 943）</span>
+          </label>
+          <label class='field'>作用范围 (米，最大 500)
+            <input type='number' id='mushroomRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
+          </label>
+          <label class='field'>站位距离 (米)
+            <input type='number' id='mushroomStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
+          </label>
+        </div>
+        <div class='sub' id='mushroomStateText'>已关闭</div>
+      </div>
+
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <strong>杂项掉落拾取</strong>
+            <span>参考 Photon loot_on：独立掉落循环，清理砍树残余木材/矿物等地面掉落</span>
+          </div>
+        </div>
+        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='lootEnabled'> <span>开启杂项掉落自动拾取（不耗体力）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='lootTeleport' checked> <span>自动瞬移清扫远处掉落（站位 1.4m）</span>
+          </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='lootIgnoreDropped' checked> <span>跳过玩家丢弃的物品（天然木材/矿物掉落不受影响）</span>
+          </label>
+          <label class='field'>掉落关键字（逗号分隔，留空全捡）
+            <input type='text' id='lootFilterText' placeholder='如：碎木,原木,竹子' style='width:200px;font-size:12px'>
+          </label>
+          <label class='field'>作用范围 (米)
+            <input type='number' id='lootRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
+          </label>
+          <label class='field'>原地拾取半径 (米)
+            <input type='number' id='lootGatherRangeM' min='2' max='15' step='0.5' value='6.5' style='width:70px'>
+          </label>
+        </div>
+        <div class='sub' id='lootStateText'>已关闭</div>
+      </div>
+      <div class='tool' style='display:none'>
+        <div class='tool-head'>
+          <img src='/ui/app-season.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动刷新场景</strong>
+            <span>通过 cmd 5026 原地重载当前场景数据（无加载界面），或往返 10030 辅助场景</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>模式
+            <select id='refreshMode'>
+              <option value='resync'>原地重同步同一场景</option>
+              <option value='switch'>10030 场景往返</option>
             </select>
           </label>
-          <label class="field">Empty delay (ms)
-            <input type="number" id="refreshDelay" min="500" max="15000" step="100" value="2000">
+          <label class='field'>空场延迟 (ms)
+            <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
           </label>
         </div>
-        <div class="row">
-          <button class="btn" id="refreshNow">Refresh scene now</button>
-          <button class="btn coral" id="resyncNow">Resync now</button>
+        <div class='row'>
+          <button class='btn' id='refreshNow'>立即刷新场景</button>
+          <button class='btn coral' id='resyncNow'>立即重同步</button>
         </div>
-        <div class="sub" id="autoRefreshState">off</div>
+        <div class='sub' id='autoRefreshState'>已关闭</div>
       </div>
-      <div class="tool" style="display:none">
-        <div class="tool-head">
-          <img src="/ui/app-island.webp" alt="">
-          <div class="tool-title">
-            <strong>Rapid 5001 sync</strong>
-            <span>retrigger cmd 5001 in the current scene via cmd 5026 with the loading packet hidden from the game (no loading screen); creatures are grabbed the instant they spawn or the list arrives</span>
+      <div class='tool' style='display:none'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <strong>快速 5001 同步</strong>
+            <span>在当前场景通过 cmd 5026 重触发 5001 并对游戏隐藏加载包；生物生成或列表到达时立即抓取</span>
           </div>
-          <label class="switch"><input type="checkbox" id="rapidSync"><span class="slider"></span></label>
+          <label class='switch'><input type='checkbox' id='rapidSync'><span class='slider'></span></label>
         </div>
-        <div class="row">
-          <label class="field">Gap (ms)
-            <input type="number" id="rapidInterval" min="0" max="5000" step="10" value="0">
+        <div class='row'>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='rapidInterval' min='0' max='5000' step='10' value='0'>
           </label>
-          <button class="btn coral" id="rapidNow">Trigger 5001 now</button>
+          <button class='btn coral' id='rapidNow'>立即触发 5001</button>
         </div>
-        <div class="sub" id="rapidSyncState">off</div>
+        <div class='sub' id='rapidSyncState'>已关闭</div>
       </div>
-      <div class="tool">
-        <div class="tool-head">
-          <img src="/ui/app-cook.webp" alt="">
-          <div class="tool-title">
-            <strong>Auto food</strong>
-            <span>auto cook keeps your meals stocked; auto eat eats food automatically when stamina reaches 0</span>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-cook.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动料理</strong>
+            <span>自动烹饪保持料理库存；自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
           </div>
         </div>
-        <div class="row" style="justify-content:space-between;align-items:center">
-          <strong>Auto cook</strong>
-          <label class="switch"><input type="checkbox" id="autoCook"><span class="slider"></span></label>
+        <div class='row' style='justify-content:space-between;align-items:center'>
+          <strong>自动烹饪</strong>
+          <label class='switch'><input type='checkbox' id='autoCook'><span class='slider'></span></label>
         </div>
-        <div class="row">
-          <label class="field">Gap (ms)
-            <input type="number" id="autoCookInterval" min="200" max="15000" step="100" value="1200">
+        <div class='row'>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='autoCookInterval' min='200' max='15000' step='100' value='1200'>
           </label>
-          <button class="btn" id="autoCookForget">Forget recipe</button>
+          <button class='btn' id='autoCookForget'>清除已学菜谱</button>
         </div>
-        <div class="sub" id="autoCookState">off</div>
-        <div class="row" style="justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed #cdb992">
-          <strong>Auto eat</strong>
-          <label class="switch"><input type="checkbox" id="autoEat"><span class="slider"></span></label>
+        <div class='sub' id='autoCookState'>已关闭</div>
+        <div class='row' style='justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed #cdb992'>
+          <strong>自动进食</strong>
+          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
         </div>
-        <div class="sub" id="autoEatState">off</div>
+        <div class='row'>
+          <label class='field'>力气 ≤
+            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
+          </label>
+          <span class='sub' style='margin:0'>时进食</span>
+        </div>
+        <div class='sub' id='autoEatState'>已关闭</div>
       </div>
     </section>
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-island.webp" alt="">
-        <h2>Auto sell</h2>
-        <span class="sub" id="autoSellState">ready</span>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-season.webp' alt=''>
+        <h2>每日领奖</h2>
+        <span class='sub' id='dailyStateText'>就绪</span>
       </div>
-      <div class="sub">sells every sellable creature in your bag (fish/shellfish/insects) in batches of 99; crops, meals and tools are left alone; shiny/radiant included</div>
-      <div class="row">
-        <button class="btn coral" id="autoSellAllBtn">Auto-Sell Creatures (batches of 99)</button>
+      <div class='sub'>参考 Photon 的 12 个来源每日领奖：只发真实可构包，逐条核对回包，间隔 0.35s、模块间 1.2s。已勾选的是已实机验证模块；未勾选的模块在游戏里手动领过一次奖励后会自动学会模板。</div>
+      <div class='grid' style='margin-top:8px'>
+          <div><label class='chk'><input type='checkbox' id='dly_act'> <span>活动中心</span></label><div class='sub' id='dly_hint_act'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_lomi' checked> <span>络米足迹</span></label><div class='sub' id='dly_hint_lomi'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_market' checked> <span>星空街市</span></label><div class='sub' id='dly_hint_market'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_chef' checked> <span>烹饪能力等级</span></label><div class='sub' id='dly_hint_chef'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_hab'> <span>星球建设</span></label><div class='sub' id='dly_hint_hab'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_wheel'> <span>好运转盘</span></label><div class='sub' id='dly_hint_wheel'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_codex' checked> <span>万象收藏</span></label><div class='sub' id='dly_hint_codex'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_mail' checked> <span>飞件箱</span></label><div class='sub' id='dly_hint_mail'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_season'> <span>赛季每日任务</span></label><div class='sub' id='dly_hint_season'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_tree'> <span>星球树</span></label><div class='sub' id='dly_hint_tree'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_express' checked> <span>星订单</span></label><div class='sub' id='dly_hint_express'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_stall'> <span>摊位收款</span></label><div class='sub' id='dly_hint_stall'></div></div>
       </div>
-      <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
-        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px"><input type="checkbox" id="autoSellPeriodic"> Auto sell every</label>
-        <select id="autoSellPeriodicHours" style="padding:4px 6px;border:2px solid #d4c19c;border-radius:8px;background:#fffdf6;color:var(--ink);font:inherit;font-size:13px">
-          <option value="1">1</option>
-          <option value="2">2</option>
-          <option value="3">3</option>
-          <option value="4">4</option>
-          <option value="5">5</option>
-          <option value="6">6</option>
-          <option value="7">7</option>
-          <option value="8">8</option>
-          <option value="9">9</option>
-          <option value="10">10</option>
+      <div class='row'>
+        <button class='btn' id='dailyStartBtn'>一键领取所选</button>
+        <button class='btn cream' id='dailyStopBtn'>停止</button>
+        <button class='btn cream' id='dailyForgetBtn'>清除学习样本</button>
+      </div>
+      <div class='sub' id='dailyResults' style='margin-top:8px'></div>
+    </section>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-island.webp' alt=''>
+        <h2>自动出售</h2>
+        <span class='sub' id='autoSellState'>就绪</span>
+      </div>
+      <div class='sub'>出售背包中所有可出售的生物（鱼类/赶海与贝类/昆虫），每批最多 99 只；保留作物、料理与工具；包含焕彩个体</div>
+      <div class='row'>
+        <button class='btn coral' id='autoSellAllBtn'>一键出售生物（每批 99）</button>
+      </div>
+      <div class='row' style='align-items:center;gap:8px;flex-wrap:wrap'>
+        <label style='display:inline-flex;align-items:center;gap:6px;font-size:13px'><input type='checkbox' id='autoSellPeriodic'> 定时自动出售，每</label>
+        <select id='autoSellPeriodicHours' style='padding:4px 6px;border:2px solid #d4c19c;border-radius:8px;background:#fffdf6;color:var(--ink);font:inherit;font-size:13px'>
+          <option value='1'>1</option><option value='2'>2</option><option value='3'>3</option><option value='4'>4</option><option value='5'>5</option>
+          <option value='6'>6</option><option value='7'>7</option><option value='8'>8</option><option value='9'>9</option><option value='10'>10</option>
         </select>
-        <span class="sub" style="margin:0">hr</span>
+        <span class='sub' style='margin:0'>小时一次</span>
       </div>
-      <div class="sub" id="autoSellPeriodicState"></div>
-      <div class="sub" id="autoSellDetail"></div>
+      <div class='sub' id='autoSellPeriodicState'></div>
+      <div class='sub' id='autoSellDetail'></div>
     </section>
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-travel.png" alt="">
-        <h2>Fast travel</h2>
-        <span class="sub" id="fastTravelCount"></span>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-travel.png' alt=''>
+        <h2>快速传送</h2>
+        <span class='sub' id='fastTravelCount'></span>
       </div>
-      <div class="sub">Teleport somewhere in game once (map / scene point) and it shows up here; label it for one-click travel.</div>
-      <div class="ft-list">
-        <table><thead><tr><th>label</th><th class="num">point</th><th class="num">scene</th><th class="num">used</th><th></th></tr></thead><tbody id="fastTravel"></tbody></table>
+      <div class='sub'>在游戏内传送一次（地图/场景点位），这里会自动记录下来；重命名后即可一键传送。</div>
+      <div class='ft-list'>
+        <table><thead><tr><th>名称</th><th class='num'>点位</th><th class='num'>场景</th><th class='num'>次数</th><th></th></tr></thead><tbody id='fastTravel'></tbody></table>
       </div>
-      <div class="sub" id="fastTravelNote"></div>
+      <div class='sub' id='fastTravelNote'></div>
     </section>
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-session.png" alt="">
-        <h2>Session</h2>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-session.png' alt=''>
+        <h2>会话状态</h2>
+        <span class='sub' id='keySourceText'>密钥：-</span>
       </div>
-      <div class="grid" id="stats"></div>
+      <div class='grid' id='stats'></div>
+      <div class='row' style='margin-top:10px;align-items:center;gap:8px;flex-wrap:wrap'>
+        <button class='btn' id='keyReloadBtn'>重读 key 文件</button>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
+          <input type='checkbox' id='keyManualLock'> <span>锁定手动密钥</span>
+        </label>
+      </div>
+      <div class='row' style='margin-top:6px;align-items:center;gap:8px;flex-wrap:wrap'>
+        <input type='file' id='keyImportFile' accept='.bin,.json,.txt,.hex,.b64,*/*' style='font-size:11.5px;max-width:230px'>
+        <button class='btn' id='keyImportBtn'>导入密钥</button>
+      </div>
+      <div class='sub' id='keyReloadState'>支持 .bin 原始字节 / hex / base64 / read-key JSON；导入即生效并自动开启手动锁定（锁定期间自动推导 K0 与代理推送不会覆盖它）。</div>
     </section>
   </div>
-  <div class="col">
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-creature.webp" alt="">
-        <h2>Creatures</h2>
-        <span class="sub" id="creatureCount"></span>
+  <div class='col'>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-creature.webp' alt=''>
+        <h2>实时生物</h2>
+        <span class='sub' id='creatureCount'></span>
       </div>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>name</th><th>kind</th><th class="num">cfg</th><th class="num">dist</th><th class="num">x</th><th class="num">z</th></tr></thead>
-          <tbody id="creatures"></tbody>
-        </table>
-      </div>
-    </section>
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-island.webp" alt="">
-        <h2>Capture log</h2>
-        <span class="sub" id="captureLogCount"></span>
-      </div>
-      <div class="scroll capture-scroll">
-        <table>
-          <thead><tr><th>time</th><th>result</th><th>creature</th><th class="num">cfg</th><th>detail</th></tr></thead>
-          <tbody id="captureLog"></tbody>
-        </table>
-      </div>
-    </section>
-    <section class="card">
-      <div class="card-head">
-        <img src="/ui/app-debug.png" alt="">
-        <h2>Debug mode</h2>
-        <label class="switch" style="margin-left:auto"><input type="checkbox" id="debugMode"><span class="slider"></span></label>
-      </div>
-      <div class="sub" style="margin-bottom:10px">verbose trace of sync/refresh decisions, scene handshake, injects, relay packet hiding and diagnostics</div>
-      <div class="row">
-        <label class="field" style="flex-direction:row;align-items:center;gap:8px">
-          <input type="checkbox" id="debugTrace"> <span>trace all packets</span>
+      <div class='row' style='align-items:center;gap:8px;flex-wrap:wrap'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>稀有度
+          <select id='creatureRarityFilter'>
+            <option value='all'>全部稀有度</option>
+            <option value='1'>普通</option>
+            <option value='2'>紫</option>
+            <option value='3'>金</option>
+            <option value='unknown'>未知</option>
+          </select>
         </label>
-        <button class="btn" id="debugCopy">Copy debug log</button>
-        <button class="btn" id="debugClear">Clear logs</button>
+        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>星级
+          <select id='creatureStarFilter'>
+            <option value='all'>全部星级</option>
+            <option value='3'>3★</option>
+            <option value='2'>2★</option>
+            <option value='1'>1★</option>
+          </select>
+        </label>
+        <span class='sub' id='creatureActionState'></span>
       </div>
-      <div class="sub" id="debugState">off</div>
-      <div class="sub" id="debugDiagnostics"></div>
-      <div class="scroll short"><table><thead><tr><th>time</th><th>cat</th><th>message</th></tr></thead><tbody id="debugLogs"></tbody></table></div>
+      <div class='scroll'>
+        <table>
+          <thead><tr><th>名称</th><th>类别</th><th>稀有度</th><th class='num'>星级</th><th class='num'>配置</th><th class='num'>距离</th><th class='num'>X</th><th class='num'>Z</th><th></th></tr></thead>
+          <tbody id='creatures'></tbody>
+        </table>
+      </div>
+    </section>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-island.webp' alt=''>
+        <h2>捕捉记录</h2>
+        <span class='sub' id='captureLogCount'></span>
+      </div>
+      <div class='scroll capture-scroll'>
+        <table>
+          <thead><tr><th>时间</th><th>结果</th><th>生物</th><th class='num'>配置</th><th>详情</th></tr></thead>
+          <tbody id='captureLog'></tbody>
+        </table>
+      </div>
+    </section>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-debug.png' alt=''>
+        <h2>调试模式</h2>
+        <label class='switch' style='margin-left:auto'><input type='checkbox' id='debugMode'><span class='slider'></span></label>
+      </div>
+      <div class='sub' style='margin-bottom:10px'>详细记录同步/刷新决策、场景握手、封包注入与隐藏以及诊断日志</div>
+      <div class='row'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>
+          <input type='checkbox' id='debugTrace'> <span>记录所有数据包</span>
+        </label>
+        <button class='btn' id='debugCopy'>复制调试日志</button>
+        <button class='btn' id='debugClear'>清空日志</button>
+      </div>
+      <div class='sub' id='debugState'>已关闭</div>
+      <div class='sub' id='debugDiagnostics'></div>
+      <div class='scroll short'><table><thead><tr><th>时间</th><th>分类</th><th>内容</th></tr></thead><tbody id='debugLogs'></tbody></table></div>
     </section>
   </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-// Cmd id -> proto name, fetched once from /api/cmd-names (game assembly dump).
 const CMD_NAMES = {};
 fetch('/api/cmd-names').then((r) => r.json()).then((m) => Object.assign(CMD_NAMES, m)).catch(() => {});
-const cmdLabel = (id, known) => {
-  const nm = known || CMD_NAMES[String(id)];
-  return nm ? nm + ' \u00b7 ' + id : String(id);
-};
 const STAT_KEYS = [
-  ['flows', 'flows'], ['gameFrames', 'frames'], ['kcpPackets', 'kcp packets'],
-  ['kcpMessages', 'kcp msgs'], ['kcpPending', 'pending'], ['kcpResyncs', 'resyncs'],
-  ['creatures', 'creatures'], ['sceneEntities', 'scene entities'],
-  ['playerName', 'player'], ['playerUid', 'uid'], ['sceneId', 'scene'],
-  ['decodeErrors', 'decode errors'], ['opaqueSync', 'opaque'],
-  ['staminaPoints', 'stamina'], ['staminaLimit', 'stamina max'],
+  ['flows', '数据流'], ['gameFrames', '游戏封包'], ['kcpPackets', 'KCP 包'],
+  ['kcpMessages', 'KCP 消息'], ['kcpPending', '待处理'], ['kcpResyncs', '重同步次数'],
+  ['creatures', '生物数量'], ['sceneEntities', '场景实体'],
+  ['playerName', '玩家'], ['playerUid', 'UID'], ['region', '区服'], ['server', '服务器'], ['sceneId', '当前场景'],
+  ['decodeErrors', '解码错误'], ['opaqueSync', '未解析同步'],
+  ['staminaPoints', '力气'], ['staminaLimit', '力气上限'], ['keySource', '密钥来源'],
 ];
+const KEY_SOURCE_ZH = { option: '参数指定', file: '文件载入', traffic: '流量推导 K0', manual: '手动导入', live: '实读推送', none: '无密钥' };
+let busyKeyMode = false;
+const KIND_ZH = { fish: '鱼类', insect: '昆虫', shore: '赶海', shell: '贝壳', archpor: '阿奇宝' };
+const LEVEL_ZH = { error: '错误', warn: '警告' };
+const CAT_ZH = {
+  tick: '循环', sync: '同步', session: '会话', travel: '传送', capture: '捕捉', refresh: '刷新',
+  scene: '场景', cook: '烹饪', sell: '出售', water: '浇水', eat: '进食', gather: '采集',
+  inject: '注入', frame: '封包', debug: '调试', relay: '中继', attack: '攻击', key: '密钥', star: '流星', chop: '砍树', mine: '挖矿', job: '作业',
+};
+const PHASE_ZH = { next: '寻找目标', swing: '挥击', wait: '等待', collect: '拾取掉落', done: '完成', idle: '空闲' };
+const REASON_ZH = { done: '完成', cancelled: '已手动停止', 'no-injector': '无注入通道', 'no-stamina': '力气耗尽' };
+const CAP_STATUS_ZH = { success: '已捕获', rejected: '被拒绝', 'stamina-empty': '力气耗尽', timeout: '超时', evicted: '已消失', failed: '失败' };
+const MSG_ZH = {
+  'disabled': '已关闭', 'enabled': '已开启', 'idle': '空闲', 'done': '完成', 'off': '已关闭', 'on': '已开启',
+  'cancelled': '已手动停止', 'no-stamina': '力气耗尽', 'no-injector': '无注入通道', 'no such job running': '没有正在运行的对应任务',
+  'stamina is 0 (retcode 145) - Auto capture disabled': '力气为 0（retcode 145），已关闭自动捕捉',
+  'attack rejected retcode 145 (stamina is 0) - Auto capture disabled': '攻击被拒：力气为 0（retcode 145），已关闭自动捕捉',
+  'attack rejected retcode 145': '攻击被拒（retcode 145，力气不足）',
+  'no PlayEateReq seen yet (eat a food item once)': '尚未学习到进食请求包（请先手动吃一次食物）',
+  'no eat template learned yet': '尚未学习到进食包模板',
+  'ingredient list unknown for this recipe (cook it once manually to learn it)': '该菜谱配料未知（请手动烹饪一次以学习）',
+  'cook result timeout': '烹饪结果超时', 'eat result timeout': '进食结果超时',
+  'waiting for current scene': '等待当前场景信息', 'scene is loading, try again in a moment': '场景加载中，请稍后再试',
+  'scene is still loading': '场景仍在加载中', 'scene refresh busy': '场景刷新忙碌中', 'no injector': '无注入通道',
+  'cooldown': '冷却中', 'scene loading': '场景加载中', 'waiting for stamina packet': '等待力气封包',
+  'unknown point': '未知点位', 'unknown fast-travel point': '未知的快速传送点位',
+  'enabled must be boolean': 'enabled 参数必须是布尔值', 'decoder not ready': '解码器尚未就绪',
+  'guid must be numeric': 'guid 必须是数字', 'hours must be between 1 and 10': '小时数必须在 1 到 10 之间',
+  'mode must be resync or switch': 'mode 必须是 resync 或 switch', 'skipOneStar must be boolean': 'skipOneStar 必须是布尔值',
+  'pointId required': '必须提供 pointId', 'capture failed': '捕捉失败', 'could not start chop job': '无法启动砍树任务',
+  'could not start mining job': '无法启动挖矿任务', 'no decoder': '无解码器',
+  'unknown creature guid': '未知的生物 guid', 'capture already in flight for this creature': '该生物已有捕捉请求在进行中',
+  'no valid capture template (catch one creature manually first)': '无有效的捕捉模板（请先手动捕捉一只生物）',
+  'capture cooldown (500ms)': '捕捉冷却中（500ms）', 'could not send capture request': '无法发送捕捉请求',
+  'quantity must be an integer between 1 and 50': '数量必须是 1 到 50 之间的整数', 'pick a food first': '请先选择食物',
+  'unknown food recipe': '未知的菜谱', 'already cooking': '正在烹饪中', 'recipe id unknown': '菜谱 ID 未知',
+  'no stove found; cook one dish manually once so the tool learns your stove': '未找到灶台（请手动做一道菜让工具学习灶台位置）',
+  'invalid stove guid': '无效的灶台 guid', 'auto sell already running': '自动出售已在运行中',
+  'another tree/mining job is already running': '已有砍树/挖矿任务在运行中', 'no player GUID/position yet; enter the world first': '尚无玩家坐标，请先进入游戏世界',
+  'no trees in the current scene': '当前场景内没有树木', 'no ore deposits in the current scene': '当前场景内没有矿点',
+  'unknown fast-travel point': '未知的快速传送点位', 'unknown learn category': '未知的采集学习分类', 'scene not known yet': '尚未获知当前场景',
+  'no return request for scene': '尚未学习到场景返回包', 'no scene refresh request learned yet': '尚未学习到场景刷新包',
+  'eat rejected (601): re-setting the food slot': '进食被拒（601）：正在重新设置食物槽位',
+  'auto eat paused for 60s after 2 unconfirmed eats': '连续 2 次进食未恢复力气，自动进食已暂停 60 秒',
+  'eat did not raise stamina (+3 within 3s); trying another food': '进食未恢复力气（3 秒内未 +3），正在尝试其它食物',
+  'account changed - cleared cached bag': '账号已切换，已清空缓存背包',
+  'bag is empty (waiting for bag sync)': '背包为空（等待背包同步）',
+  'no shop NPC known yet; visit a shop/market or sell one item manually once so the tool learns the NPC': '尚未记录出售商店 NPC（去格连商店找格连，或手动出售一件物品）',
+  'stamina is 0 (retcode 145) - flying-star catch disabled': '力气为 0（retcode 145），已关闭飞流星捕捉',
+};
+function zhMsg(raw) {
+  if (raw === null || raw === undefined || raw === '') return '';
+  const s = String(raw);
+  if (MSG_ZH[s]) return MSG_ZH[s];
+  if (REASON_ZH[s]) return REASON_ZH[s];
+  let t = s;
+  let m;
+  if ((m = t.match(/^missing ingredient (.+) for portion ([0-9]+)$/))) return '第 ' + m[2] + ' 份缺少食材 ' + zhIngredient(m[1]);
+  if ((m = t.match(/^missing ingredient config ([0-9]+) x([0-9]+) for portion ([0-9]+)$/))) return '第 ' + m[3] + ' 份缺少食材配置 ' + m[1] + ' x' + m[2];
+  if ((m = t.match(/^eat retcode ([0-9]+)$/))) return '进食被拒（错误码 ' + m[1] + '）';
+  if ((m = t.match(/^quickbar set rejected retcode ([0-9]+)$/))) return '设置快捷栏被拒（错误码 ' + m[1] + '）';
+  if ((m = t.match(/^attack rejected retcode ([0-9]+) (.+)$/))) return '捕捉攻击被拒（错误码 ' + m[1] + '）· ' + zhMsg(m[2]);
+  if ((m = t.match(/^attack rejected retcode ([0-9]+)$/))) return '捕捉攻击被拒（错误码 ' + m[1] + '）';
+  if ((m = t.match(/^rate-limited retcode ([0-9]+) [(]cmd ([0-9]+)[)]; backoff ([0-9]+)ms$/))) return '触发限速（错误码 ' + m[1] + '，cmd ' + m[2] + '），退避 ' + m[3] + 'ms';
+  if ((m = t.match(/^no reward packet after ([0-9]+)ms [(]attack accepted[)]$/))) return '发出后 ' + m[1] + 'ms 未收到奖励包（攻击已被接受）';
+  if ((m = t.match(/^no reward packet after ([0-9]+)ms$/))) return '发出后 ' + m[1] + 'ms 未收到奖励包';
+  if ((m = t.match(/^removed after ([0-9]+) unanswered attempts .*$/))) return '连续 ' + m[1] + ' 次无响应已移除（服务器已无此实体）';
+  if ((m = t.match(/^config ([0-9]+) · rpc (.*)$/))) return '配置 ' + m[1] + ' · rpc ' + m[2];
+  if ((m = t.match(/^rate-limited [(]retcode ([0-9]+)[)]; governor now ([0-9]+)ms, depth ([0-9]+)$/))) return '触发限速（retcode ' + m[1] + '），当前间隔 ' + m[2] + 'ms、并发 ' + m[3];
+  if ((m = t.match(/^sell rate-limited [(]retcode ([0-9]+), cmd ([0-9]+)[)]$/))) return '出售触发限速（retcode ' + m[1] + '，cmd ' + m[2] + '）';
+  if ((m = t.match(/^(?:flying-star catch|drifting-star pickup) rejected retcode ([0-9]+)$/))) return '流星事件请求被拒（retcode ' + m[1] + '）';
+  if ((m = t.match(/^item rejected retcode ([0-9]+) [(](.+)[)]$/))) return '物品被拒（retcode ' + m[1] + '）：' + m[2];
+  if ((m = t.match(/^sell rejected retcode ([0-9]+) [(](.+)[)]$/))) return '出售被拒（retcode ' + m[1] + '）：' + m[2];
+  if ((m = t.match(/^sell response timeout [(](.+)[)]$/))) return '出售回复超时：' + m[1];
+  if (t.indexOf('unknown fast-travel point ') === 0) return '未知的快速传送点位 ' + t.slice(25);
+  if (t.indexOf('unknown creature guid ') === 0) return '未知的生物 guid ' + t.slice(21);
+  t = t.replace('stamina is 0 (retcode 145)', '力气为 0（retcode 145）');
+  t = t.replace(' - Auto capture disabled', '，已关闭自动捕捉');
+  t = t.replace('sell response timeout', '出售回复超时');
+  t = t.replace('stopped after ', '连续失败停止，已失败 ');
+  t = t.replace(' failures: ', ' 次：');
+  t = t.replace('retcode', '错误码');
+  return t;
+}
+const ING_SLOT_ZH = { 'fish': '鱼类', 'freshwater fish': '淡水鱼', 'saltwater fish': '海鱼', 'shellfish': '贝类', 'shell': '贝类', 'seafood': '海鲜', 'shrimp': '虾类', 'crab': '蟹类', 'lobster': '龙虾', 'sea urchin': '海胆', 'insect': '昆虫', 'mushroom': '蘑菇', 'mushrooms': '蘑菇', 'vegetable': '蔬菜类', 'vegetables': '蔬菜类', 'fruit': '水果类', 'fruits': '水果类', 'flower': '鲜花', 'flowers': '鲜花', 'meat': '肉', 'egg': '蛋', 'eggs': '蛋', 'milk': '奶', 'grains': '谷物类', 'grain': '谷物类', 'wheat': '小麦', 'rice': '水稻', 'meat dish': '荤菜', 'vegetable meat dish': '蔬菜类/荤菜', 'apple': '苹果', 'avocado': '牛油果', 'bamboo shoot': '竹笋', 'blue fruit': '蓝色水果', 'blueberry': '蓝莓', 'cabbage': '卷心菜', 'cactus fruit': '仙人掌果', 'carrot': '胡萝卜', 'corn': '玉米', 'cucumber': '黄瓜', 'dragon fruit': '火龙果', 'eggplant': '茄子', 'garlic': '大蒜', 'green fruit': '绿色水果', 'green vegetable': '绿色蔬菜', 'mango': '芒果', 'melon': '甜瓜', 'passion fruit': '百香果', 'pepper': '辣椒', 'pineapple': '菠萝', 'plum': '李子', 'potato': '土豆', 'red fruit': '红色水果', 'red vegetable': '红色蔬菜', 'strawberry': '草莓', 'tomato': '番茄', 'yellow fruit': '黄色水果', 'yellow vegetable': '黄色蔬菜', 'herb': '香草', 'herbs': '香草', 'starch': '淀粉类', 'seaweed': '海藻' };
+function zhIngredient(label) {
+  let s = String(label || '');
+  s = s.replace('(Rare)', '（特优紫）').replace('(Stellar)', '（顶级金）').replace('(Uncommon)', '（优质）');
+  const parts = s.split(' + ').map((part) => {
+    const alts = part.split(' / ').map((a) => { const k = a.trim().toLowerCase(); return ING_SLOT_ZH[k] || a.trim(); });
+    return alts.join(' / ');
+  });
+  return parts.join(' + ');
+}
+function onOff(v) { return v ? '开启' : '关闭'; }
 let busyCapture = false, busyEat = false, busyCook = false, busyRefresh = false, busyRapid = false, busyDebug = false, busyGather = false, busyWater = false, busyLearn = false, busyAutoSell = false, busyAutoSellPeriodic = false, lastState = null;
 let audioCtx = null;
 let captureLogSeen = false;
@@ -710,7 +1075,7 @@ function playShineSound() {
   try {
     const t0 = ctx.currentTime;
     const master = ctx.createGain();
-    master.gain.value = 0.035; // quiet shimmer
+    master.gain.value = 0.035;
     master.connect(ctx.destination);
     const notes = [[1568, 0, 0.45], [2093, 0.07, 0.5], [2637, 0.14, 0.55], [3136, 0.22, 0.42]];
     for (const [freq, delay, dur] of notes) {
@@ -736,123 +1101,459 @@ function escHtml(v) {
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
-function rarityStars(n) {
+function starsText(n) {
   const k = Number(n);
   if (!Number.isFinite(k) || k <= 0) return '';
-  return '\u2605'.repeat(Math.max(1, Math.min(5, Math.round(k))));
+  return '★'.repeat(Math.max(1, Math.min(5, Math.round(k))));
 }
 function foodChipHtml(info, configId) {
-  if (info && info.name) {
+  if (info && (info.nameZh || info.name)) {
     const icon = info.icon ? '<img class="inline-icon" src="/ui/food/' + encodeURIComponent(info.icon) + '" alt="">' : '';
-    return icon + '<strong>' + escHtml(info.name) + '</strong>';
+    return icon + '<strong>' + escHtml(info.nameZh || info.name) + '</strong>';
   }
   return configId !== null && configId !== undefined ? escHtml(configId) : '';
 }
+const PRIORITY_ZH = { nearest: '距离最近', fishking: '优先金边鱼影', rarest: '稀有度优先', unseen: '新物种优先' };
+const RARITY_ZH = { 1: '普通', 2: '紫', 3: '金' };
 function render(st) {
   const stats = $('stats');
   stats.innerHTML = '';
+  if ($('keySourceText')) {
+    const ksrc = st.counters.keySource || 'none';
+    const klen = Number(st.counters.keyLength) || 0;
+    $('keySourceText').textContent = '密钥：' + (KEY_SOURCE_ZH[ksrc] || ksrc) + (klen ? '（' + klen + 'B）' : '') + (st.counters.manualKeyLock ? ' · 已锁定' : '');
+  }
+  if (!busyKeyMode && $('keyManualLock')) $('keyManualLock').checked = st.counters.manualKeyLock === true;
   for (const [key, label] of STAT_KEYS) {
-    const value = st.counters[key];
+    const value = key === 'keySource' ? (KEY_SOURCE_ZH[st.counters[key]] || st.counters[key] || '无密钥') : st.counters[key];
     const div = document.createElement('div');
     div.className = 'stat';
     div.innerHTML = '<div class="k"></div><div class="v"></div>';
     div.firstChild.textContent = label;
-    const v = div.lastChild;
-    v.textContent = fmt(value);
-    if (value === true || (typeof value === 'number' && value > 0)) v.classList.add('on');
+    div.lastChild.textContent = fmt(value);
+    if (value === true || (typeof value === 'number' && value > 0)) div.lastChild.classList.add('on');
     stats.appendChild(div);
   }
   renderCreatures(st.creatures || []);
   renderAuto(st);
+  renderChopState(st.autoChop || {});
+  renderMiningState(st.autoMining || {});
+  renderMultiGuard(st.multiGuard || {});
+  renderStarEvents(st.starEvents || {});
+  renderShellGather(st.shellGather || {});
+  renderMushroom(st.mushroomGather || {});
+  renderLootPickup(st.lootPickup || {});
   renderCaptureLog(st.captureLog || [], st.captureCollection || null);
   renderFastTravel(st.fastTravel || { points: [] });
+  renderDailyClaim(st.dailyClaim);
 }
+const DAILY_KEYS = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
+function renderDailyClaim(d) {
+  if (!d) return;
+  let st = '就绪';
+  if (d.finishedAt) st = '上次完成于 ' + new Date(d.finishedAt).toLocaleTimeString();
+  if (d.running) st = '运行中：' + (d.currentLabel || d.current || '');
+  $('dailyStateText').textContent = st;
+  if ($('dailyStartBtn')) $('dailyStartBtn').disabled = d.running === true;
+  if ($('dailyStopBtn')) $('dailyStopBtn').disabled = d.running !== true;
+  if (Array.isArray(d.sources)) {
+    for (const src of d.sources) {
+      const hint = $('dly_hint_' + src.key);
+      if (hint) {
+        if (src.builtin) hint.textContent = '已验证内置';
+        else hint.textContent = src.learnedSamples > 0 ? ('已学样本 ' + src.learnedSamples + ' 个') : '待手动领一次学习';
+      }
+    }
+  }
+  const box = $('dailyResults');
+  if (box) {
+    box.innerHTML = '';
+    if (Array.isArray(d.sources)) {
+      const withRes = d.sources.filter((src) => src.result);
+      for (const src of withRes) {
+        const div = document.createElement('div');
+        const r = src.result;
+        div.textContent = '· ' + src.label + '：' + (r.note || (r.ok ? '完成' : '-')) + (r.status === 'running' ? '（进行中）' : '');
+        box.appendChild(div);
+      }
+    }
+  }
+}
+async function runDailyClaimRequest(body) {
+  try {
+    const data = await post('/api/daily-claim', body);
+    if (data && data.dailyClaim) {
+      if (lastState) lastState.dailyClaim = data.dailyClaim;
+      renderDailyClaim(data.dailyClaim);
+    }
+  } catch (e) {
+    $('dailyStateText').textContent = '错误：' + e.message;
+  }
+}
+if ($('dailyStartBtn')) $('dailyStartBtn').addEventListener('click', () => {
+  const keys = DAILY_KEYS.filter((k) => { const el = $('dly_' + k); return el && el.checked; });
+  runDailyClaimRequest({ start: true, sources: keys });
+});
+if ($('dailyStopBtn')) $('dailyStopBtn').addEventListener('click', () => { runDailyClaimRequest({ stop: true }); });
+if ($('dailyForgetBtn')) $('dailyForgetBtn').addEventListener('click', () => { runDailyClaimRequest({ forgetSamples: true }); });
 function renderFastTravel(ft) {
   const tb = $('fastTravel');
   if (!tb) return;
   tb.innerHTML = '';
   const points = ft.points || [];
-  $('fastTravelCount').textContent = points.length ? (points.length + ' point' + (points.length > 1 ? 's' : '')) : '';
+  $('fastTravelCount').textContent = points.length ? ('共 ' + points.length + ' 个点位') : '';
   if (!points.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="empty">no fast-travel points learned yet - teleport somewhere in game once</td></tr>';
+    tb.innerHTML = '<tr><td colspan="5" class="empty">尚未记录快速传送点位——在游戏内传送一次即可记录</td></tr>';
     return;
   }
   for (const p of points) {
+    const labelText = p.label || ('点位 ' + p.pointId);
     const tr = document.createElement('tr');
     tr.innerHTML = '<td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="row"></td>';
-    tr.children[0].textContent = p.label || ('point ' + p.pointId);
+    tr.children[0].textContent = labelText;
     tr.children[1].textContent = String(p.pointId);
     tr.children[2].textContent = p.sceneId !== null && p.sceneId !== undefined ? String(p.sceneId) : '?';
     tr.children[3].textContent = String(p.count || 0);
     const actions = tr.children[4];
     const go = document.createElement('button');
     go.className = 'btn';
-    go.textContent = 'Go';
+    go.textContent = '前往';
     go.addEventListener('click', async () => {
       const note = $('fastTravelNote');
-      if (note) note.textContent = 'traveling to ' + (p.label || 'point ' + p.pointId) + '...';
+      if (note) note.textContent = '正在传送至 ' + labelText + '...';
       try {
-        const data = await post('/api/fast-travel', { pointId: p.pointId });
-        if (note) note.textContent = 'traveled to ' + (p.label || 'point ' + p.pointId);
+        await post('/api/fast-travel', { pointId: p.pointId });
+        if (note) note.textContent = '已传送至 ' + labelText;
       } catch (err) {
-        if (note) note.textContent = 'fast travel failed: ' + err.message;
+        if (note) note.textContent = '传送失败：' + zhMsg(err.message);
       }
     });
     actions.appendChild(go);
     const rename = document.createElement('button');
     rename.className = 'btn';
-    rename.textContent = 'Rename';
+    rename.textContent = '重命名';
     rename.addEventListener('click', async () => {
-      const label = prompt('Label for point ' + p.pointId + (p.sceneId !== null && p.sceneId !== undefined ? ' (scene ' + p.sceneId + ')' : ''), p.label || '');
+      const label = prompt('点位 ' + p.pointId + (p.sceneId !== null && p.sceneId !== undefined ? '（场景 ' + p.sceneId + '）' : '') + ' 的名称', p.label || '');
       if (label === null) return;
       try { await post('/api/fast-travel-label', { pointId: p.pointId, label }); } catch { /* ignore */ }
     });
     actions.appendChild(rename);
     const del = document.createElement('button');
     del.className = 'btn';
-    del.textContent = 'Delete';
+    del.textContent = '删除';
     del.addEventListener('click', async () => {
-      if (!confirm('Delete fast-travel point ' + (p.label || p.pointId) + '?')) return;
+      if (!confirm('确定删除快速传送点位「' + labelText + '」吗？')) return;
       try {
         const data = await post('/api/fast-travel-delete', { pointId: p.pointId });
         const note = $('fastTravelNote');
-        if (note) note.textContent = 'deleted ' + (p.label || 'point ' + p.pointId);
+        if (note) note.textContent = '已删除 ' + labelText;
         if (lastState && data && data.fastTravel) lastState.fastTravel = data.fastTravel;
         renderFastTravel(data.fastTravel || { points: [] });
       } catch (err) {
         const note = $('fastTravelNote');
-        if (note) note.textContent = 'delete failed: ' + err.message;
+        if (note) note.textContent = '删除失败：' + zhMsg(err.message);
       }
     });
     actions.appendChild(del);
     tb.appendChild(tr);
   }
 }
+let lastCreaturesDomKey = '';
 function renderCreatures(list) {
-  $('creatureCount').textContent = list.length ? '(' + list.length + ')' : '';
+  list = Array.isArray(list) ? list : [];
+  const filterEl = $('creatureRarityFilter');
+  const filter = filterEl && filterEl.value ? filterEl.value : 'all';
+  const starEl = $('creatureStarFilter');
+  const starFilter = starEl && starEl.value ? starEl.value : 'all';
+  const filtered = list.filter((c) => {
+    if (filter !== 'all') {
+      const r = c.rarity === null || c.rarity === undefined ? null : Number(c.rarity);
+      if (filter === 'unknown') { if (r !== null) return false; }
+      else if (r !== Number(filter)) return false;
+    }
+    if (starFilter !== 'all') {
+      const s = c.sizeStar === null || c.sizeStar === undefined ? null : Number(c.sizeStar);
+      if (s !== Number(starFilter)) return false;
+    }
+    return true;
+  });
+  let countText = '';
+  if (filtered.length === list.length) { if (list.length) countText = '(' + list.length + ')'; }
+  else countText = '(' + filtered.length + '/' + list.length + ')';
+  $('creatureCount').textContent = countText;
   const tb = $('creatures');
+  // G.4 cache exception / F.2: skip rebuilding up to 120 rows when inputs unchanged.
+  let domKey = filter + '|' + starFilter + '|' + list.length + '|' + filtered.length + ':';
+  for (const c of filtered.slice(0, 120)) {
+    domKey += c.guid + ':' + (c.nameZh || c.name) + ':' + c.rarity + ':' + (c.sizeStar || 0) + ':' + c.kind + ':' + c.configId + ':' + (c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1)) + ':' + (c.x === null ? '-' : c.x) + ':' + (c.z === null ? '-' : c.z) + ':' + (c.isFishKing ? 1 : 0) + ':' + (c.colorId || 0) + ',';
+  }
+  if (domKey === lastCreaturesDomKey) return;
+  lastCreaturesDomKey = domKey;
   tb.innerHTML = '';
   if (!list.length) {
-    tb.innerHTML = '<tr><td colspan="6" class="empty">no creatures yet (SelfEnterSceneNotify / cmd 5001 not received)</td></tr>';
+    tb.innerHTML = '<tr><td colspan="9" class="empty">暂无生物数据（尚未收到 SelfEnterSceneNotify / cmd 5001）</td></tr>';
     return;
   }
-  for (const c of list.slice(0, 120)) {
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="9" class="empty">没有符合筛选条件的生物</td></tr>';
+    return;
+  }
+  for (const c of filtered.slice(0, 120)) {
+    const dispName = c.nameZh || c.name || ('#' + c.guid);
     const tr = document.createElement('tr');
-    tr.innerHTML = '<td></td><td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td>';
-    tr.children[0].textContent = (c.name || ('#' + c.guid)) + (c.isFishKing ? ' \u265b' : '');
-    tr.children[0].title = 'cfg ' + c.configId
-      + (c.colorId ? ' · color ' + c.colorId : '')
-      + (c.outConfigId !== null && c.outConfigId !== undefined ? ' · out ' + c.outConfigId : '')
-      + (c.dropItem ? ' · drop ' + c.dropItem.configId + 'x' + c.dropItem.count : '')
-      + (c.isAllowedPickup ? ' · pickup' : '')
-      + (c.outDataMap && Object.keys(c.outDataMap).length ? ' · outData ' + JSON.stringify(c.outDataMap) : '');
-    tr.children[1].textContent = c.kind || '';
+    tr.innerHTML = '<td></td><td></td><td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td></td>';
+    tr.children[0].textContent = dispName + (c.isFishKing ? ' ♛' : '');
+    let tip = 'cfg ' + c.configId;
+    if (c.colorId) tip += ' · 颜色 ' + c.colorId;
+    if (c.outConfigId !== null && c.outConfigId !== undefined) tip += ' · out ' + c.outConfigId;
+    if (c.dropItem && c.dropItem.configId !== undefined) tip += ' · 掉落 ' + c.dropItem.configId + 'x' + (c.dropItem.count || 1);
+    if (c.isAllowedPickup) tip += ' · 可拾取';
+    if (c.isFishKing) tip += ' · 金边鱼影标记（f61）';
+    if (c.outDataMap && Object.keys(c.outDataMap).length) tip += ' · outData ' + JSON.stringify(c.outDataMap);
+    tr.children[0].title = tip;
+    tr.children[1].textContent = KIND_ZH[c.kind] || c.kind || '';
     tr.children[1].className = 'kind-' + (c.kind || 'unknown');
-    tr.children[2].textContent = String(c.configId);
-    tr.children[3].textContent = c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1);
-    tr.children[4].textContent = c.x === null ? '-' : Number(c.x).toFixed(1);
-    tr.children[5].textContent = c.z === null ? '-' : Number(c.z).toFixed(1);
+    tr.children[2].textContent = RARITY_ZH[c.rarity] || '-';
+    tr.children[2].className = 'rarity-' + (c.rarity || 'unknown');
+    tr.children[3].textContent = c.sizeStar ? String(c.sizeStar) + '★' : '-';
+    tr.children[3].className = 'num size-star';
+    tr.children[4].textContent = String(c.configId);
+    tr.children[5].textContent = c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1);
+    tr.children[6].textContent = c.x === null ? '-' : Number(c.x).toFixed(1);
+    tr.children[7].textContent = c.z === null ? '-' : Number(c.z).toFixed(1);
+    const btn = document.createElement('button');
+    btn.className = 'btn row-btn';
+    btn.textContent = '捕捉';
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      $('creatureActionState').textContent = '正在捕捉 ' + dispName + '...';
+      try {
+        const data = await post('/api/capture', { guid: c.guid });
+        const cap = data && data.capture ? data.capture : {};
+        const capName = c.nameZh || cap.name || dispName;
+        $('creatureActionState').textContent = '已发送捕捉请求：' + capName + (cap.rpcId !== null && cap.rpcId !== undefined ? '（rpc ' + cap.rpcId + '）' : '');
+      } catch (e) {
+        $('creatureActionState').textContent = '捕捉失败：' + zhMsg(e.message);
+        btn.disabled = false;
+      }
+    });
+    tr.children[8].appendChild(btn);
     tb.appendChild(tr);
+  }
+}
+function renderChopState(j) {
+  if (!$('chopState')) return;
+  const parts = [];
+  if (j.active) {
+    const tName = j.target ? (j.target.nameZh || j.target.name || ('#' + j.target.guid)) : '';
+    parts.push('运行中：' + (PHASE_ZH[j.phase] || j.phase || '') + (tName ? ' · ' + tName : ''));
+  } else if (j.lastRun) {
+    parts.push('上次：' + (REASON_ZH[j.lastRun.reason] || j.lastRun.reason || '') + ' · 完成 ' + (j.trees || 0) + '/' + (j.planned || 0) + ' 棵');
+  } else parts.push('空闲');
+  parts.push('命中 ' + (j.hits || 0));
+  if (j.picks) parts.push('拾取 ' + j.picks);
+  if (j.refused) parts.push('被拒 ' + j.refused);
+  if (j.skippedFar) parts.push('超距跳过 ' + j.skippedFar);
+  if (j.teleports) parts.push('上报传送 ' + j.teleports);
+  const rangeLabel = j.teleport ? '搜索内 ' : '就近 ';
+  let rangeVal = j.inRange || 0;
+  if (j.teleport && j.inSeek !== undefined) rangeVal = j.inSeek;
+  else if (!j.teleport && j.inGather !== undefined) rangeVal = j.inGather;
+  parts.push(rangeLabel + rangeVal + ' / 总 ' + (j.treesLive || 0) + ' 棵');
+  if (j.templateF2) parts.push('模板 f2=' + j.templateF2 + (j.templateLearned ? '（已学）' : '（默认）'));
+  if (j.lastError) parts.push(zhMsg(j.lastError));
+  $('chopState').textContent = parts.join(' · ');
+  $('chopStartBtn').disabled = j.active === true;
+  $('chopStopBtn').disabled = j.active !== true;
+}
+function renderMiningState(j) {
+  if (!$('mineState')) return;
+  const parts = [];
+  if (j.active) {
+    const t = j.target;
+    let toolLabel = '';
+    if (t) toolLabel = t.tool === 5628 ? '铲子' : '镐斧';
+    parts.push('运行中：' + (PHASE_ZH[j.phase] || j.phase || '') + (t ? ' · ' + (t.nameZh || t.name || ('#' + t.guid)) + '（' + toolLabel + '）' : ''));
+  } else if (j.lastRun) {
+    parts.push('上次：' + (REASON_ZH[j.lastRun.reason] || j.lastRun.reason || '') + ' · 已挖 ' + (j.ores || 0) + '/' + (j.planned || 0));
+  } else parts.push('空闲');
+  parts.push('命中 ' + (j.hits || 0));
+  if (j.picks) parts.push('拾取 ' + j.picks);
+  if (j.gains) parts.push('直接获得 ' + j.gains);
+  if (j.refused) parts.push('被拒 ' + j.refused);
+  if (j.skippedFar) parts.push('超距跳过 ' + j.skippedFar);
+  if (j.teleports) parts.push('上报传送 ' + j.teleports);
+  const rangeLabel = j.teleport ? '搜索内 ' : '就近 ';
+  let rangeVal = j.inRange || 0;
+  if (j.teleport && j.inSeek !== undefined) rangeVal = j.inSeek;
+  else if (!j.teleport && j.inGather !== undefined) rangeVal = j.inGather;
+  parts.push(rangeLabel + rangeVal + ' / 矿床总 ' + (j.oresLive || 0) + ' 处（陨星矿 ' + (j.meteoriteLive || 0) + '）' + (j.onlyMeteorite ? ' [仅陨星矿]' : ''));
+  if (j.templateF2) parts.push('模板 f2=' + j.templateF2 + (j.templateLearned ? '（已学）' : '（默认）'));
+  if (j.lastError) parts.push(zhMsg(j.lastError));
+  $('mineState').textContent = parts.join(' · ');
+  $('mineStartBtn').disabled = j.active === true;
+  $('mineStopBtn').disabled = j.active !== true;
+}
+let busyLoot = false;
+let busyMushroom = false;
+let busyShellGather = false;
+let busyStarEvents = false;
+function renderStarEvents(s) {
+  if (!$('starEventsStateText')) return;
+  if (!busyStarEvents) {
+    $('starCatchFlying').checked = s.catchShootingStar === true;
+    $('starPickDrifting').checked = s.pickDriftingStar === true;
+    if ($('starPickTeleport')) $('starPickTeleport').checked = s.pickTeleport !== false;
+    if ($('starRangeM') && s.rangeM !== undefined) $('starRangeM').value = String(s.rangeM);
+  }
+  const parts = [];
+  parts.push('飞流星捕捉：' + onOff(s.catchShootingStar));
+  parts.push('漂流星拾取：' + onOff(s.pickDriftingStar));
+  if (s.pickTeleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) parts.push('瞬移拾取中');
+  parts.push('已捕流星 ' + (s.caught || 0));
+  parts.push('已拾取 ' + (s.picked || 0));
+  if (s.refused) parts.push('被拒 ' + s.refused);
+  parts.push('场上：飞流星 ' + (s.flyingStarsLive || 0) + ' · 漂流星 ' + (s.driftingStarsLive || 0));
+  if (s.lastError) parts.push(zhMsg(s.lastError));
+  $('starEventsStateText').textContent = parts.join(' · ');
+}
+function renderShellGather(s) {
+  if (!$('shellGatherStateText')) return;
+  if (!busyShellGather) {
+    $('shellGatherEnabled').checked = s.enabled === true;
+    $('shellGatherShells').checked = s.includeShells !== false;
+    $('shellGatherCorals').checked = s.includeCorals !== false;
+    $('shellGatherTeleport').checked = s.teleport !== false;
+    $('shellGatherBatch990').checked = s.batch990 !== false;
+    $('shellGatherCatchSea').checked = s.catchSea === true;
+    if (s.rangeM !== undefined) $('shellGatherRangeM').value = String(s.rangeM);
+    if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
+  }
+  const parts = [];
+  parts.push(s.enabled ? '已开启' : '已关闭');
+  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
+  parts.push('拾取贝壳/珊瑚 ' + (s.picked || 0));
+  if (s.batch990Sent) parts.push('990批量包 ' + s.batch990Sent);
+  if (s.catchSea) parts.push('抓海岸生物 ' + (s.seaCaught || 0) + '（出钳 ' + (s.seaAttempts || 0) + ' 次）');
+  if (s.seaPaused) parts.push('体力 0：抓生物暂停，拾取继续');
+  parts.push('被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
+  parts.push('场上：贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚枝 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0));
+  if (s.lastError) parts.push(s.lastError);
+  $('shellGatherStateText').textContent = parts.join(' · ');
+}
+function renderMushroom(s) {
+  if (!$('mushroomStateText')) return;
+  if (!busyMushroom) {
+    $('mushroomEnabled').checked = s.enabled === true;
+    $('mushroomIncMush').checked = s.includeMushrooms !== false;
+    $('mushroomIncWeed').checked = s.includeWeeds !== false;
+    $('mushroomTeleport').checked = s.teleport !== false;
+    $('mushroomUse992').checked = s.use992Prefix !== false;
+    if (s.rangeM !== undefined) $('mushroomRangeM').value = String(s.rangeM);
+    if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
+  }
+  const parts = [];
+  parts.push(s.enabled ? '已开启' : '已关闭');
+  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
+  parts.push('已采：蘑菇 ' + (s.mushroomPicked || 0) + ' · 杂草 ' + (s.weedPicked || 0) + '（总 ' + (s.picked || 0) + '）· 被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
+  parts.push('场上：蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0));
+  if (s.lastError) parts.push(s.lastError);
+  $('mushroomStateText').textContent = parts.join(' · ');
+}
+function renderLootPickup(s) {
+  if (!$('lootStateText')) return;
+  if (!busyLoot) {
+    $('lootEnabled').checked = s.enabled === true;
+    $('lootTeleport').checked = s.teleport !== false;
+    $('lootIgnoreDropped').checked = s.ignoreDropped !== false;
+    if (document.activeElement !== $('lootFilterText')) $('lootFilterText').value = s.filterText || '';
+    if (s.rangeM !== undefined) $('lootRangeM').value = String(s.rangeM);
+    if (s.gatherRangeM !== undefined) $('lootGatherRangeM').value = String(s.gatherRangeM);
+  }
+  const parts = [];
+  parts.push(s.enabled ? '已开启' : '已关闭');
+  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) parts.push('瞬移锚定中');
+  parts.push('已发 ' + (s.attempts || 0) + ' · 已拾 ' + (s.picked || 0) + ' · 被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
+  parts.push('场上掉落 ' + (s.dropsLive || 0) + ' 个');
+  if (s.lastError) parts.push(s.lastError);
+  $('lootStateText').textContent = parts.join(' · ');
+}
+function isAutomationEnableCall(url, body) {
+  if (!body || typeof body !== 'object') return false;
+  if (url === '/api/auto-capture' || url === '/api/auto-gather' || url === '/api/auto-water' || url === '/api/auto-eat' || url === '/api/auto-cook' || url === '/api/auto-refresh') return body.enabled === true;
+  if (url === '/api/shell-gather' || url === '/api/mushroom-gather' || url === '/api/loot-pickup') return body.enabled === true;
+  if (url === '/api/star-events') return body.catchShootingStar === true || body.pickDriftingStar === true;
+  if (url === '/api/chop/all' || url === '/api/mining/all') return true;
+  return false;
+}
+let multiGuardModalResolve = null;
+function closeMultiGuardModal(result) {
+  const m = $('multiGuardModal');
+  if (m && m.style) m.style.display = 'none';
+  const r = multiGuardModalResolve;
+  multiGuardModalResolve = null;
+  if (r) r(result);
+}
+function confirmMultiGuardRisk(extraText) {
+  const m = $('multiGuardModal');
+  if (!m) return Promise.resolve(false);
+  const desc = $('multiGuardModalDesc');
+  if (desc) {
+    let t = '多人同岛时使用自动瞬移、批量发包容易被其他玩家或平台风控察觉，可能导致强制下线、账号封禁或被举报，建议等其他玩家离开并确认安全后再恢复自动化。';
+    if (extraText) t += extraText;
+    desc.textContent = t;
+  }
+  const chk = $('multiGuardRiskCheck');
+  if (chk) chk.checked = false;
+  const btn = $('multiGuardConfirmBtn');
+  if (btn) btn.disabled = true;
+  if (m.style) m.style.display = 'flex';
+  return new Promise((resolve) => { multiGuardModalResolve = resolve; });
+}
+async function post(url, body) {
+  if (lastState && lastState.multiGuard && lastState.multiGuard.tripped && lastState.multiGuard.enabled !== false && isAutomationEnableCall(url, body)) {
+    const okRisk = await confirmMultiGuardRisk('你正要开启一项自动化功能。确认后本次会先解除锁定，再执行你的开启操作（仅恢复你本次手动选择的项）。');
+    if (!okRisk) return { cancelled: true };
+    const r = await postRaw('/api/multiplayer-guard', { resume: true, confirmRisk: true, restorePrev: false });
+    if (lastState && r && r.multiGuard) lastState.multiGuard = r.multiGuard;
+  }
+  return postRaw(url, body);
+}
+function renderMultiGuard(s) {
+  const b = $('multiGuardBanner');
+  if (!b) return;
+  const tog = $('multiGuardEnabledToggle');
+  if (tog && (typeof document === 'undefined' || document.activeElement !== tog)) tog.checked = s.enabled !== false;
+  const resumeBtn = $('multiGuardResumeBtn');
+  const stopBtn = $('multiGuardStopBtn');
+  const title = $('multiGuardBannerTitle');
+  const desc = $('multiGuardBannerDesc');
+  if (s.tripped) {
+    if (b.style) { b.style.display = 'block'; b.style.borderColor = '#e5484d'; b.style.background = 'rgba(229,72,77,0.12)'; }
+    if (title) { title.style.color = '#ff4d4f'; title.textContent = '⚠️ 多人同岛保护已触发：全部自动化已紧急关闭'; }
+    if (desc) {
+      let t = '当前检测到同岛其他玩家 ' + (s.otherPlayersCount || 0) + ' 名';
+      if (s.otherPlayersCount === 0) t += '（目前玩家已离开场景）';
+      const labels = Array.isArray(s.stoppedLabels) ? s.stoppedLabels : [];
+      if (labels.length) t += '；本次已关闭：' + labels.join('、');
+      t += '。重新开启前需要逐项阅读并确认风险。';
+      desc.textContent = t;
+    }
+    if (resumeBtn) resumeBtn.style.display = 'inline-block';
+    if (stopBtn) stopBtn.style.display = 'none';
+  } else if (s.overrideActive) {
+    if (b.style) { b.style.display = 'block'; b.style.borderColor = '#d97706'; b.style.background = 'rgba(217,119,6,0.12)'; }
+    if (title) { title.style.color = '#d97706'; title.textContent = '⚠️ 多人同岛风险放行中（当前仍有 ' + (s.otherPlayersCount || 0) + ' 名其他玩家）'; }
+    if (desc) desc.textContent = '你已通过风险确认恢复自动化。若人员构成变化（有新玩家进入或离开后重进），保护会自动重新触发并再次关闭所有自动化。';
+    if (resumeBtn) resumeBtn.style.display = 'none';
+    if (stopBtn) stopBtn.style.display = 'inline-block';
+  } else {
+    if (b.style) b.style.display = 'none';
   }
 }
 function renderAuto(st) {
@@ -861,23 +1562,28 @@ function renderAuto(st) {
   const ak = st.autoCook || {};
   if (!busyCapture) {
     $('autoCapture').checked = ac.enabled === true;
+    if ($('autoSkipCommon')) $('autoSkipCommon').checked = ac.skipCommon === true;
+    if (ac.priority && $('autoPriority')) $('autoPriority').value = ac.priority;
     if (ac.governorMs) $('autoInterval').value = String(ac.governorMs);
     if (ac.depth) $('autoDepth').value = String(ac.depth);
-    if (ac.priority && $('autoPriority')) $('autoPriority').value = ac.priority;
   }
   const positioned = Array.isArray(st.creatures) ? st.creatures.filter((c) => c.x !== null && c.z !== null).length : 0;
-  let s = ac.enabled
-    ? (ac.currentTarget ? 'capturing ' + (ac.currentTarget.name || ac.currentTarget.guid)
-      : (positioned ? 'waiting for target' : 'waiting for target (no creature positions yet)'))
-    : 'off';
-  s += ' · captured ' + (ac.captured || 0);
-  if (ac.governorMs) s += ' · gap ' + ac.governorMs + 'ms · depth ' + (ac.effectiveDepth || ac.depth || 1) + (ac.inFlight ? ' (' + ac.inFlight + ' in flight)' : '');
-  if (ac.priority && ac.priority !== 'nearest') s += ' · ' + ac.priority;
-  if (ac.configLimit) s += ' · limit cap ' + ac.configLimit;
-  if (ac.governBackoffMs > 0) s += ' · rate backoff ' + ac.governBackoffMs + 'ms';
-  if (ac.failed) s += ' · failed ' + ac.failed;
-  if (ac.rateLimited) s += ' · limited ' + ac.rateLimited;
-  if (ac.lastError) s += ' · ' + ac.lastError;
+  let s = '已关闭';
+  if (ac.enabled) {
+    if (ac.currentTarget) s = '正在捕捉 ' + (ac.currentTarget.nameZh || ac.currentTarget.name || ac.currentTarget.guid);
+    else if (positioned) s = '等待目标出现';
+    else s = '等待目标（暂无生物坐标）';
+  }
+  s += ' · 已捕获 ' + (ac.captured || 0);
+  const capDepth = ac.effectiveDepth || ac.depth || 1;
+  if (ac.governorMs) s += ' · 间隔 ' + ac.governorMs + 'ms · 并发 ' + capDepth + (ac.inFlight ? '（进行中 ' + ac.inFlight + '）' : '');
+  if (ac.priority && ac.priority !== 'nearest') s += ' · ' + (PRIORITY_ZH[ac.priority] || ac.priority);
+  if (ac.configLimit) s += ' · 上限 ' + ac.configLimit;
+  if (ac.governBackoffMs > 0) s += ' · 限速退避 ' + ac.governBackoffMs + 'ms';
+  if (ac.skipCommon) s += ' · 跳过普通品质';
+  if (ac.failed) s += ' · 失败 ' + ac.failed;
+  if (ac.rateLimited) s += ' · 限速 ' + ac.rateLimited;
+  if (ac.lastError) s += ' · ' + zhMsg(ac.lastError);
   $('autoCaptureState').textContent = s;
   const ar = st.autoRefresh || {};
   if (!busyRefresh) {
@@ -885,139 +1591,141 @@ function renderAuto(st) {
     if (ar.mode === 'switch' || ar.mode === 'resync') $('refreshMode').value = ar.mode;
     if (ar.delayMs) $('refreshDelay').value = String(ar.delayMs);
   }
-  let r = ar.enabled === false ? 'off' : 'enabled';
-  r += ' · ' + (ar.mode === 'resync' ? 'resync same scene' : '10030 round-trip');
-  if (ar.phase && ar.phase !== 'idle') r += ' · ' + ar.phase.replace(/_/g, ' ');
-  r += ' · refreshed ' + (ar.completed || 0);
-  if (ar.failures) r += ' · failed ' + ar.failures;
-  if (ar.targetScene !== null && ar.targetScene !== undefined) r += ' · scene ' + ar.targetScene;
-  if (ar.auxScene !== null && ar.auxScene !== undefined) r += ' / aux ' + ar.auxScene;
-  if (ar.mode === 'resync') r += ' · same-scene sync cmd ' + (ar.syncCmd || 5026);
-    if (ar.mode === 'resync' && ar.hasResync === false) r += ' · waiting for current scene';
-  if (ar.lastError) r += ' · ' + ar.lastError;
+  let r = ar.enabled === false ? '已关闭' : '已开启';
+  r += ' · ' + (ar.mode === 'resync' ? '原地重同步同场景' : '10030 场景往返');
+  if (ar.phase && ar.phase !== 'idle') r += ' · ' + (PHASE_ZH[ar.phase] || ar.phase);
+  r += ' · 已刷新 ' + (ar.completed || 0);
+  if (ar.failures) r += ' · 失败 ' + ar.failures;
+  if (ar.targetScene !== null && ar.targetScene !== undefined) r += ' · 场景 ' + ar.targetScene;
+  if (ar.auxScene !== null && ar.auxScene !== undefined) r += ' / 辅助场景 ' + ar.auxScene;
+  if (ar.mode === 'resync') r += ' · 同场景同步 cmd ' + (ar.syncCmd || 5026);
+  if (ar.mode === 'resync' && ar.hasResync === false) r += ' · 等待当前场景';
+  if (ar.lastError) r += ' · ' + zhMsg(ar.lastError);
   $('autoRefreshState').textContent = r;
-  if (!busyEat) $('autoEat').checked = ae.enabled === true;
-  let e = ae.enabled ? 'enabled' : 'off';
-  e += ' · fed ' + (ae.fed || 0);
-  if (ae.staminaPoints !== null && ae.staminaPoints !== undefined) e += ' · stamina ' + ae.staminaPoints + (ae.staminaLimit ? '/' + ae.staminaLimit : '');
+  if (!busyEat) { $('autoEat').checked = ae.enabled === true; if ($('autoEatThreshold') && ae.threshold !== undefined) $('autoEatThreshold').value = String(ae.threshold); }
+  let e = ae.enabled ? '已开启' : '已关闭';
+  e += ' · 已进食 ' + (ae.fed || 0) + ' 次';
+  if (ae.staminaPoints !== null && ae.staminaPoints !== undefined) e += ' · 力气 ' + ae.staminaPoints + (ae.staminaLimit ? '/' + ae.staminaLimit : '');
   if (ae.food) {
     const foodLabel = foodChipHtml(ae.foodInfo, ae.food.configId);
-    e += ' · food ' + (foodLabel || escHtml(ae.food.guid || ae.food.configId));
-    if (ae.foodInfo && ae.foodInfo.baseStrength) e += ' (+' + escHtml(ae.foodInfo.baseStrength) + ' stamina)';
+    e += ' · 食物 ' + (foodLabel || escHtml(ae.food.guid || ae.food.configId));
+    if (ae.foodInfo && ae.foodInfo.baseStrength) e += '（+' + escHtml(ae.foodInfo.baseStrength) + ' 体力）';
   }
-  if (ae.knownFoods !== undefined) e += ' · foods ' + ae.knownFoods;
-  if (ae.backoffMs > 0) e += ' · backoff ' + ae.backoffMs + 'ms';
-  if (ae.lastError) e += ' · ' + escHtml(ae.lastError);
+  if (ae.backoffMs > 0) e += ' · 退避 ' + ae.backoffMs + 'ms';
+  if (ae.knownFoods !== undefined) e += ' · 可用食物 ' + ae.knownFoods;
+  if (ae.offUntil && ae.offUntil > Date.now()) e += ' · 熔断暂停 ' + Math.ceil((ae.offUntil - Date.now()) / 1000) + 's';
+  if (ae.lastError) e += ' · ' + escHtml(zhMsg(ae.lastError));
   $('autoEatState').innerHTML = e;
   if (!busyCook) {
     $('autoCook').checked = ak.enabled === true;
     if (ak.intervalMs) $('autoCookInterval').value = String(ak.intervalMs);
   }
-  let k = ak.enabled ? 'enabled' : 'off';
+  let k = ak.enabled ? '已开启' : '已关闭';
   if (ak.learned) {
     const recipeLabel = foodChipHtml(ak.recipeInfo, ak.recipeId) || escHtml(ak.recipeId);
-    k += ' · recipe ' + recipeLabel + ' · cmd ' + escHtml(ak.cmd);
-    k += ' · ' + (ak.portionCount || 1) + ' portion(s)';
-    k += ' · ingredients ' + (ak.ingredientCount || 0);
+    k += ' · 菜谱 ' + recipeLabel + ' · cmd ' + escHtml(ak.cmd);
+    k += ' · 每轮 ' + (ak.portionCount || 1) + ' 份';
+    k += ' · 食材 ' + (ak.ingredientCount || 0) + ' 种';
     if (ak.targetFoodConfigId) {
       const mealLabel = foodChipHtml(ak.mealInfo, ak.targetFoodConfigId) || escHtml(ak.targetFoodConfigId);
-      k += ' · meal ' + mealLabel + ' in bag ' + (ak.bagFoodCount || 0);
+      k += ' · 料理 ' + mealLabel + '（背包 ' + (ak.bagFoodCount || 0) + '）';
     }
     if (ak.sceneId && ak.currentSceneId && ak.sceneId !== ak.currentSceneId) {
-      k += ' · waiting for stove scene ' + escHtml(ak.sceneId);
+      k += ' · 等待前往灶台所在场景 ' + escHtml(ak.sceneId);
     } else if (ak.stoveDistance !== null && ak.stoveDistance !== undefined && ak.stoveDistance > 15) {
-      k += ' · move closer to stove (' + ak.stoveDistance + 'm)';
+      k += ' · 请靠近灶台（当前 ' + ak.stoveDistance + 'm）';
     }
-    if (ak.recipeData && ak.recipeData.isFullyProficient) k += ' · proficient';
-    else if (ak.recipeData && ak.recipeData.proficiency) k += ' · prof ' + escHtml(ak.recipeData.proficiency);
+    if (ak.recipeData && ak.recipeData.isFullyProficient) k += ' · 已精通';
+    else if (ak.recipeData && ak.recipeData.proficiency) k += ' · 熟练 ' + escHtml(ak.recipeData.proficiency);
     if (Array.isArray(ak.missingIngredients) && ak.missingIngredients.length) {
-      k += ' · missing ' + ak.missingIngredients.slice(0, 3).map((m) => escHtml(m.name) + ' ' + m.have + '/' + m.need).join(', ');
+      const miss = ak.missingIngredients.slice(0, 3).map((m) => escHtml(m.nameZh || m.name) + ' ' + m.have + '/' + m.need);
+      k += ' · 缺料 ' + miss.join('、');
     }
     if (ak.lastResult) {
       const lr = ak.lastResult;
-      let rt = 'last';
-      if (lr.starLevel) rt += ' ' + rarityStars(lr.starLevel);
-      if (lr.isGreatSuccess) rt += ' great';
-      if (lr.isPerfect) rt += ' perfect';
-      if (lr.isFirstTime) rt += ' first';
-      if (lr.count) rt += ' x' + lr.count;
+      let rt = '上次';
+      if (lr.starLevel) rt += ' ' + starsText(lr.starLevel);
+      if (lr.isPerfect) rt += ' 完美';
+      else if (lr.isGreatSuccess) rt += ' 佳作';
+      if (lr.isFirstTime) rt += ' 首次';
+      if (lr.count) rt += ' ×' + lr.count;
       k += ' · ' + escHtml(rt);
     }
-    k += ' · cooked ' + (ak.completed || 0);
-    if (ak.attempts) k += ' / tried ' + ak.attempts;
-    if (ak.pending) k += ' · cooking ' + (ak.pendingMs || 0) + 'ms';
-    if (ak.backoffMs > 0) k += ' · backoff ' + ak.backoffMs + 'ms';
-    if (ak.failures) k += ' · failed ' + ak.failures;
+    k += ' · 已烹饪 ' + (ak.completed || 0);
+    if (ak.attempts) k += ' / 尝试 ' + ak.attempts;
+    if (ak.pending) k += ' · 烹饪中 ' + (ak.pendingMs || 0) + 'ms';
+    if (ak.backoffMs > 0) k += ' · 退避 ' + ak.backoffMs + 'ms';
+    if (ak.failures) k += ' · 失败 ' + ak.failures;
   } else {
-    k += ' · waiting for one manual cook to learn the recipe';
+    k += ' · 请先手动烹饪一次以学习菜谱';
   }
-  if (ak.lastError) k += ' · ' + escHtml(ak.lastError);
+  if (ak.lastError) k += ' · ' + escHtml(zhMsg(ak.lastError));
   $('autoCookState').innerHTML = k;
   const asl = st.autoSell || {};
-  let asTxt = 'ready';
+  let asTxt = '就绪';
   if (asl.running) {
     if (asl.current) {
-      asTxt = 'selling ' + escHtml(asl.current.name) + ' ' + (asl.current.sold || 0) + '/' + (asl.current.total || 0);
-      if (asl.queueLength) asTxt += ' · ' + asl.queueLength + ' more';
+      asTxt = '正在出售 ' + escHtml(asl.current.nameZh || asl.current.name) + ' ' + (asl.current.sold || 0) + '/' + (asl.current.total || 0);
+      if (asl.queueLength) asTxt += ' · 队列剩余 ' + asl.queueLength;
     } else {
-      asTxt = 'starting...';
+      asTxt = '启动中...';
     }
-    if (asl.soldUnits) asTxt += ' · ' + asl.soldUnits + (asl.totalUnits ? '/' + asl.totalUnits : '') + ' sold in ' + (asl.batches || 0) + ' batch(es)';
-    if (asl.estimatedGold) asTxt += ' · est ' + asl.estimatedGold + 'g';
-    if (asl.earnedGold) asTxt += ' · earned ' + asl.earnedGold + 'g';
-    if (asl.backoffMs > 0) asTxt += ' · backoff ' + asl.backoffMs + 'ms';
-    if (asl.pending) asTxt += ' · waiting reply';
+    if (asl.soldUnits) asTxt += ' · 已售 ' + asl.soldUnits + (asl.totalUnits ? '/' + asl.totalUnits : '') + ' 只（' + (asl.batches || 0) + ' 批）';
+    if (asl.estimatedGold) asTxt += ' · 预计 ' + asl.estimatedGold + ' 金币';
+    if (asl.earnedGold) asTxt += ' · 实收 ' + asl.earnedGold + ' 金币';
+    if (asl.backoffMs > 0) asTxt += ' · 退避 ' + asl.backoffMs + 'ms';
+    if (asl.pending) asTxt += ' · 等待服务器回复';
   } else if (asl.last) {
-    asTxt = escHtml(asl.last.detail || (asl.last.ok ? 'done' : 'failed'));
+    asTxt = escHtml(zhMsg(asl.last.detail || (asl.last.ok ? '完成' : '失败')));
   } else if (asl.hasNpc === false) {
-    asTxt = 'no shop NPC known yet (visit a shop or sell once manually)';
+    asTxt = '尚未记录出售商店 NPC（去格连商店或手动出售一次）';
   }
   $('autoSellState').innerHTML = asTxt;
   if (!busyAutoSellPeriodic) {
     $('autoSellPeriodic').checked = asl.periodicEnabled === true;
     if (asl.periodicHours) $('autoSellPeriodicHours').value = String(asl.periodicHours);
   }
-  let ps = 'periodic auto sell off';
+  let ps = '定时自动出售：已关闭';
   if (asl.periodicEnabled) {
-    ps = 'periodic auto sell every ' + (asl.periodicHours || 1) + 'h';
+    ps = '定时自动出售：每 ' + (asl.periodicHours || 1) + ' 小时一次';
     if (asl.periodicNextInMs) {
       const mins = Math.max(1, Math.ceil(asl.periodicNextInMs / 60000));
-      ps += ' · next in ' + (mins >= 60 ? Math.floor(mins / 60) + 'h ' + (mins % 60) + 'm' : mins + 'm');
+      ps += ' · 下次还有 ' + (mins >= 60 ? Math.floor(mins / 60) + ' 小时 ' + (mins % 60) + ' 分' : mins + ' 分');
     }
-    if (asl.periodicLastRunAt) ps += ' · last ' + new Date(asl.periodicLastRunAt).toLocaleTimeString();
-    if (asl.periodicLastError) ps += ' · ' + escHtml(asl.periodicLastError);
+    if (asl.periodicLastRunAt) ps += ' · 上次 ' + new Date(asl.periodicLastRunAt).toLocaleTimeString();
+    if (asl.periodicLastError) ps += ' · ' + escHtml(zhMsg(asl.periodicLastError));
   }
   $('autoSellPeriodicState').textContent = ps;
   let asDetail = '';
-  if (asl.hasNpc === false) asDetail = 'no shop NPC known yet — stand at a shop/market or sell one item manually once';
+  if (asl.hasNpc === false) asDetail = '尚未记录出售商店 NPC——请去格连商店找格连，或先手动出售一件物品';
   else {
     const npcs = asl.sceneNpcs || [];
-    if (npcs.length) asDetail += 'shop: ' + escHtml(npcs[0].name || ('#' + npcs[0].npcConfigId)) + ' (' + (npcs[0].itemCount || 0) + ' item configs)';
-    else if (asl.learnedNpcConfigId) asDetail += 'shop: ' + escHtml(asl.learnedNpcName || ('#' + asl.learnedNpcConfigId)) + ' (learned)';
-    if (asl.skippedUnsellable) asDetail += (asDetail ? ' · ' : '') + asl.skippedUnsellable + ' non-sellable/equipped skipped';
+    if (npcs.length) asDetail += '出售商店：' + escHtml(npcs[0].nameZh || npcs[0].name || ('#' + npcs[0].npcConfigId)) + '（' + (npcs[0].itemCount || 0) + ' 种商品配置）';
+    else if (asl.learnedNpcConfigId) asDetail += '出售商店：' + escHtml(asl.learnedNpcNameZh || asl.learnedNpcName || ('#' + asl.learnedNpcConfigId)) + '（已学习）';
+    if (asl.skippedUnsellable) asDetail += (asDetail ? ' · ' : '') + '已跳过 ' + asl.skippedUnsellable + ' 个不可出售/已装备物品';
     if (asl.totalUnits || asl.estimatedGold || asl.earnedGold) {
-      let gold = 'units ' + (asl.soldUnits || 0) + '/' + (asl.totalUnits || 0);
-      if (asl.estimatedGold) gold += ' · est ' + asl.estimatedGold + 'g';
-      if (asl.earnedGold) gold += ' · earned ' + asl.earnedGold + 'g';
-      if (asl.priceSource === 'shop-allowlist') gold += ' · shop prices';
+      let gold = '数量 ' + (asl.soldUnits || 0) + '/' + (asl.totalUnits || 0);
+      if (asl.estimatedGold) gold += ' · 预计 ' + asl.estimatedGold;
+      if (asl.earnedGold) gold += ' · 实收 ' + asl.earnedGold;
+      if (asl.priceSource === 'shop-allowlist') gold += ' · 商店价目';
       asDetail += (asDetail ? ' · ' : '') + gold;
     }
   }
-  if (asl.lastError && !(asl.last && !asl.last.ok)) asDetail += (asDetail ? ' · ' : '') + escHtml(asl.lastError);
+  if (asl.lastError && !(asl.last && !asl.last.ok)) asDetail += (asDetail ? ' · ' : '') + escHtml(zhMsg(asl.lastError));
   $('autoSellDetail').innerHTML = asDetail;
   const rs = st.rapidSync || {};
   if (!busyRapid) {
     $('rapidSync').checked = rs.enabled === true;
     if (rs.intervalMs !== undefined) $('rapidInterval').value = String(rs.intervalMs);
   }
-  let q = rs.enabled ? 'enabled' : 'off';
-  q += ' · 5001 sent ' + (rs.sent || 0) + ' · completed ' + (rs.completed || 0);
-  if (rs.waiting) q += ' · syncing';
-  if (rs.failures) q += ' · failed ' + rs.failures;
-  if (rs.sceneId !== null && rs.sceneId !== undefined) q += ' · scene ' + rs.sceneId;
-  if (rs.hasSameScene === false) q += ' · waiting for current scene';
-  if (rs.syncCmd) q += ' · sync cmd ' + rs.syncCmd;
-  if (rs.lastError) q += ' · ' + rs.lastError;
+  let q = rs.enabled ? '已开启' : '已关闭';
+  q += ' · 已发 5001：' + (rs.sent || 0) + ' · 已完成 ' + (rs.completed || 0);
+  if (rs.waiting) q += ' · 同步中';
+  if (rs.failures) q += ' · 失败 ' + rs.failures;
+  if (rs.sceneId !== null && rs.sceneId !== undefined) q += ' · 场景 ' + rs.sceneId;
+  if (rs.hasSameScene === false) q += ' · 等待当前场景';
+  if (rs.syncCmd) q += ' · 同步 cmd ' + rs.syncCmd;
+  if (rs.lastError) q += ' · ' + zhMsg(rs.lastError);
   $('rapidSyncState').textContent = q;
   const dbg = st.debug || {};
   if (!busyDebug) {
@@ -1025,46 +1733,55 @@ function renderAuto(st) {
     $('debugTrace').checked = dbg.tracePackets === true;
   }
   const dg = dbg.diagnostics || {};
-  let d = dbg.enabled ? 'on' : 'off';
-  if (dbg.enabled) d += ' · ' + ((dbg.logs || []).length) + ' log entries' + (dbg.dropped ? ' (' + dbg.dropped + ' dropped)' : '');
+  let d = dbg.enabled ? '已开启' : '已关闭';
+  if (dbg.enabled || (dbg.logs || []).length) d += ' · ' + ((dbg.logs || []).length) + ' 条日志' + (dbg.dropped ? '（已丢弃 ' + dbg.dropped + ' 条）' : '');
+  if (!dbg.enabled && (dbg.logs || []).length) d += ' · 已保留（点击「清空日志」清除）';
   $('debugState').textContent = d;
   const diag = $('debugDiagnostics');
   if (dbg.enabled && dg && Array.isArray(dg.issues)) {
     const parts = [];
-    if (dg.stealthHide) parts.push('STEALTH HIDDEN ' + dg.stealthAgeMs + 'ms');
-    if (dg.rapidWaiting) parts.push('rapid wait ' + dg.rapidWaitAgeMs + 'ms');
-    if (dg.capturePending) parts.push('capture pending ' + dg.capturePending.name + ' ' + dg.capturePending.ageMs + 'ms');
-    for (const i of dg.issues) parts.push('[' + i.level + '] ' + i.msg);
+    if (dg.stealthHide) parts.push('封包隐藏中 ' + dg.stealthAgeMs + 'ms');
+    if (dg.rapidWaiting) parts.push('快速同步等待 ' + dg.rapidWaitAgeMs + 'ms');
+    if (dg.capturePending) parts.push('捕捉等待中 ' + dg.capturePending.name + ' ' + dg.capturePending.ageMs + 'ms');
+    for (const i of dg.issues) parts.push('[' + (LEVEL_ZH[i.level] || i.level) + '] ' + zhMsg(i.msg));
     if (Array.isArray(dbg.protocolDrift) && dbg.protocolDrift.length) {
       const d0 = dbg.protocolDrift[0];
-      parts.push('protocol drift cmd=' + d0.cmdId + ' ' + (d0.message || '') + ' unknown=[' + (d0.unknown || []).join(',') + '] x' + (d0.count || 1));
+      parts.push('协议字段漂移 cmd=' + d0.cmdId + ' 未知字段=[' + (d0.unknown || []).join(',') + '] ×' + (d0.count || 1));
     }
-    if (dbg.shadow && dbg.shadow.mismatches) parts.push('shadow checks ' + (dbg.shadow.checks || 0) + ' mismatch ' + dbg.shadow.mismatches);
-    if (dbg.rateGovernor && Array.isArray(dbg.rateGovernor.stats) && dbg.rateGovernor.stats.length) {
-      const active = dbg.rateGovernor.stats.filter((r) => r.until > Date.now());
-      if (active.length) parts.push('rate backoff ' + active.map((r) => r.cmdId + ':' + Math.max(0, r.until - Date.now()) + 'ms').join(','));
+    if (dbg.shadow && dbg.shadow.mismatches) parts.push('影子解析差异 ' + (dbg.shadow.mismatches || 0) + '/' + (dbg.shadow.checks || 0));
+    if (dbg.rateGovernor && dbg.rateGovernor.stats) {
+      let entriesList = [];
+      if (Array.isArray(dbg.rateGovernor.stats)) {
+        entriesList = dbg.rateGovernor.stats.map((r) => [r.cmdId, r]);
+      } else {
+        entriesList = Object.entries(dbg.rateGovernor.stats);
+      }
+      const nowMs = Date.now();
+      const active = entriesList.filter((e) => e[1] && Number(e[1].until) > nowMs).map((e) => e[0] + ':' + Math.max(0, Math.round(Number(e[1].until) - nowMs)) + 'ms');
+      if (active.length) parts.push('共享限速退避 ' + active.join(', '));
     }
-    if (dbg.injectionSchemaWarnings) parts.push('inject schema warnings ' + dbg.injectionSchemaWarnings);
-    diag.textContent = parts.length ? parts.join(' · ') : 'no diagnostics issues';
+    if (dbg.injectionSchemaWarnings) parts.push('注入 schema 警告 ' + dbg.injectionSchemaWarnings);
+    diag.textContent = parts.length ? parts.join(' · ') : '暂无诊断异常';
   } else {
     diag.textContent = '';
   }
   const dl = $('debugLogs');
   dl.innerHTML = '';
-  const logs = dbg.enabled && Array.isArray(dbg.logs) ? dbg.logs.slice(-80).reverse() : [];
+  const logs = Array.isArray(dbg.logs) ? dbg.logs.slice(-80).reverse() : [];
   if (!logs.length) {
-    dl.innerHTML = '<tr><td colspan="3" class="empty">' + (dbg.enabled ? 'no debug logs yet' : 'enable debug mode to record logs') + '</td></tr>';
+    dl.innerHTML = '<tr><td colspan="3" class="empty">' + (dbg.enabled ? '暂无调试日志' : '调试模式已关闭；开启后可记录新日志（历史日志同时保存在 server/debug.log）') + '</td></tr>';
   } else {
     for (const row of logs) {
       const tr = document.createElement('tr');
       tr.innerHTML = '<td></td><td></td><td></td>';
       tr.children[0].textContent = new Date(row.at).toLocaleTimeString();
-      tr.children[1].textContent = row.cat;
+      tr.children[1].textContent = CAT_ZH[row.cat] || row.cat;
       tr.children[2].textContent = row.msg;
       dl.appendChild(tr);
     }
   }
 }
+let lastCaptureDomKey = '';
 function renderCaptureLog(log, collection) {
   const tb = $('captureLog');
   const chrono = (log || []).slice();
@@ -1087,18 +1804,22 @@ function renderCaptureLog(log, collection) {
   const rows = chrono.reverse();
   const ok = rows.reduce((n, r) => n + (r.ok ? 1 : 0), 0);
   const fail = rows.length - ok;
-  let summary = rows.length ? (ok + ' captured / ' + fail + ' failed') : '';
+  let capSummary = rows.length ? ('成功 ' + ok + ' / 失败 ' + fail) : '';
   if (collection && collection.totalCaught) {
-    let cs = 'total ' + collection.totalCaught + ' · ' + collection.speciesCount + ' species';
-    if (collection.shinyCount) cs += ' · ' + collection.shinyCount + ' shiny';
-    if (collection.fishKingCount) cs += ' · ' + collection.fishKingCount + ' fish king';
-    if (collection.bestRarity) cs += ' · best ' + rarityStars(collection.bestRarity);
-    summary = summary ? (summary + ' · ' + cs) : cs;
+    let cs = '累计 ' + collection.totalCaught + ' · ' + collection.speciesCount + ' 种';
+    if (collection.shinyCount) cs += ' · 焕彩 ' + collection.shinyCount;
+    if (collection.fishKingCount) cs += ' · 金边 ' + collection.fishKingCount;
+    if (collection.bestRarity) cs += ' · 最高稀有度 ' + (RARITY_ZH[collection.bestRarity] || '-');
+    capSummary = capSummary ? (capSummary + ' · ' + cs) : cs;
   }
-  $('captureLogCount').textContent = summary;
+  $('captureLogCount').textContent = capSummary;
+  let domKey = rows.length + ':';
+  for (const r of rows.slice(0, 160)) domKey += r.at + ':' + r.ok + ':' + r.status + ':' + (r.nameZh || r.name) + ':' + r.configId + ':' + (r.sizeStar || 0) + ':' + (r.detail || '') + ':' + (r.newSpecies ? 1 : 0) + ':' + (r.isFishKing ? 1 : 0) + ',';
+  if (domKey === lastCaptureDomKey) return;
+  lastCaptureDomKey = domKey;
   tb.innerHTML = '';
   if (!rows.length) {
-    tb.innerHTML = '<tr><td colspan="5" class="empty">no capture attempts yet</td></tr>';
+    tb.innerHTML = '<tr><td colspan="5" class="empty">暂无捕捉记录</td></tr>';
     return;
   }
   for (const r of rows.slice(0, 160)) {
@@ -1107,7 +1828,7 @@ function renderCaptureLog(log, collection) {
     tr.children[0].textContent = new Date(r.at).toLocaleTimeString();
     const badge = tr.children[1].firstChild;
     badge.className = 'cap-badge ' + (r.ok ? 'cap-ok' : 'cap-fail');
-    badge.textContent = r.ok ? 'captured' : (r.status || 'failed');
+    badge.textContent = r.ok ? '已捕获' : (CAP_STATUS_ZH[r.status] || r.status || '失败');
     const cell = tr.children[2];
     cell.innerHTML = '';
     const line = document.createElement('span');
@@ -1122,36 +1843,38 @@ function renderCaptureLog(log, collection) {
     }
     const text = document.createElement('span');
     text.className = 'cap-text' + (r.ok && r.shiny ? ' cap-shiny' : '');
+    const dispName = r.nameZh || r.name || ('#' + (r.guid || '?'));
     if (r.ok) {
-      const stars = rarityStars(r.rarity);
-      text.textContent = (r.name || ('#' + (r.guid || '?'))) + ' was caught! Rarity (' + (stars || '-') + ')' + (r.shiny ? ' \u2728' : '');
+      const rLabel = RARITY_ZH[r.rarity] || '-';
+      text.textContent = '成功捕获 ' + dispName + ' · 稀有度 ' + rLabel + (r.sizeStar ? ' · 星级 ' + r.sizeStar + '★' : '') + (r.shiny ? ' · 焕彩 ✨' : '');
     } else {
-      text.textContent = r.name || ('#' + (r.guid || '?'));
+      text.textContent = dispName;
     }
     line.appendChild(text);
     if (r.ok && r.newSpecies) {
       const nb = document.createElement('span');
       nb.className = 'cap-badge cap-new';
-      nb.textContent = 'new';
+      nb.textContent = '新物种';
       line.appendChild(nb);
     }
     if (r.ok && r.isFishKing) {
       const kb = document.createElement('span');
       kb.className = 'cap-badge cap-king';
-      kb.textContent = 'fish king';
+      kb.textContent = '金边';
+      kb.title = '金边高品质鱼影标记（EntityData f61=1，非物种稀有度）';
       line.appendChild(kb);
     }
     cell.appendChild(line);
     tr.children[3].textContent = r.configId === null || r.configId === undefined ? '-' : String(r.configId);
-    tr.children[4].textContent = r.detail || '';
+    tr.children[4].textContent = r.detail ? zhMsg(r.detail) : '';
     tb.appendChild(tr);
   }
 }
-async function post(url, body) {
+async function postRaw(url, body) {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   let data = null;
   try { data = await res.json(); } catch { /* ignore */ }
-  if (!res.ok) throw new Error(data && data.error ? data.error : ('HTTP ' + res.status));
+  if (!res.ok) throw new Error(data && data.error ? zhMsg(data.error) : ('HTTP ' + res.status));
   return data;
 }
 async function saveRefreshSettings() {
@@ -1164,7 +1887,7 @@ async function saveRefreshSettings() {
       delayMs: Number($('refreshDelay').value) || 2000,
     });
     if (lastState && data && data.autoRefresh) lastState.autoRefresh = data.autoRefresh;
-  } catch (e) { $('autoRefreshState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoRefreshState').textContent = '错误：' + e.message; }
   busyRefresh = false;
 }
 $('autoCapture').addEventListener('change', async (ev) => {
@@ -1175,10 +1898,9 @@ $('autoCapture').addEventListener('change', async (ev) => {
       enabled: ev.target.checked,
       governorMs: Number($('autoInterval').value) || 45,
       depth: Number($('autoDepth').value) || 2,
-      priority: $('autoPriority') ? $('autoPriority').value : 'nearest',
     });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
-  } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
   busyCapture = false;
 });
 $('autoInterval').addEventListener('change', async () => {
@@ -1187,7 +1909,7 @@ $('autoInterval').addEventListener('change', async () => {
   try {
     const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, governorMs: Number($('autoInterval').value) || 45 });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
-  } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
   busyCapture = false;
 });
 $('autoDepth').addEventListener('change', async () => {
@@ -1196,19 +1918,160 @@ $('autoDepth').addEventListener('change', async () => {
   try {
     const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, depth: Number($('autoDepth').value) || 2 });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
-  } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
   busyCapture = false;
 });
-const autoPriorityEl = $('autoPriority');
-if (autoPriorityEl) autoPriorityEl.addEventListener('change', async () => {
+$('autoPriority').addEventListener('change', async () => {
   if (busyCapture) return;
   busyCapture = true;
   try {
-    const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, priority: autoPriorityEl.value });
+    const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, priority: $('autoPriority').value });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
-  } catch (e) { $('autoCaptureState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
   busyCapture = false;
 });
+$('autoSkipCommon').addEventListener('change', async (ev) => {
+  if (busyCapture) return;
+  busyCapture = true;
+  try {
+    const data = await post('/api/auto-capture', {
+      enabled: $('autoCapture').checked,
+      governorMs: Number($('autoInterval').value) || 45,
+      depth: Number($('autoDepth').value) || 2,
+      skipCommon: ev.target.checked,
+    });
+    if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
+  } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
+  busyCapture = false;
+});
+$('creatureRarityFilter').addEventListener('change', () => {
+  if (lastState) renderCreatures(lastState.creatures || []);
+});
+$('creatureStarFilter').addEventListener('change', () => {
+  if (lastState) renderCreatures(lastState.creatures || []);
+});
+$('chopStartBtn').addEventListener('click', async () => {
+  if ($('chopStartBtn').disabled) return;
+  try {
+    const data = await post('/api/chop/all', { max_trees: Number($('chopMaxTrees').value) || 0, max_hits: Number($('chopMaxHits').value) || 4, rangeM: Number($('chopRangeM').value) || 120, gatherRangeM: Number($('chopGatherRangeM').value) || 6.5, teleport: $('chopTeleport').checked });
+    if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
+  } catch (e) { $('chopState').textContent = '错误：' + e.message; }
+});
+$('chopStopBtn').addEventListener('click', async () => {
+  try {
+    const data = await post('/api/chop/stop', {});
+    if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
+  } catch (e) { $('chopState').textContent = '错误：' + e.message; }
+});
+$('mineStartBtn').addEventListener('click', async () => {
+  if ($('mineStartBtn').disabled) return;
+  try {
+    const data = await post('/api/mining/all', { max_ores: Number($('mineMaxOres').value) || 0, max_hits: Number($('mineMaxHits').value) || 6, rangeM: Number($('mineRangeM').value) || 120, gatherRangeM: Number($('mineGatherRangeM').value) || 6.5, teleport: $('mineTeleport').checked, onlyMeteorite: $('mineOnlyMeteorite').checked });
+    if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
+  } catch (e) { $('mineState').textContent = '错误：' + e.message; }
+});
+$('mineStopBtn').addEventListener('click', async () => {
+  try {
+    const data = await post('/api/mining/stop', {});
+    if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
+  } catch (e) { $('mineState').textContent = '错误：' + e.message; }
+});
+$('starCatchFlying').addEventListener('change', async (ev) => {
+  if (busyStarEvents) return;
+  busyStarEvents = true;
+  try {
+    const data = await post('/api/star-events', { catchShootingStar: ev.target.checked, rangeM: Number($('starRangeM').value) || 120 });
+    if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
+  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  busyStarEvents = false;
+});
+$('starPickDrifting').addEventListener('change', async (ev) => {
+  if (busyStarEvents) return;
+  busyStarEvents = true;
+  try {
+    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: $('starPickTeleport').checked, rangeM: Number($('starRangeM').value) || 120 });
+    if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
+  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  busyStarEvents = false;
+});
+$('starPickTeleport').addEventListener('change', async (ev) => {
+  if (busyStarEvents) return;
+  busyStarEvents = true;
+  try {
+    const data = await post('/api/star-events', { pickTeleport: ev.target.checked, rangeM: Number($('starRangeM').value) || 120 });
+    if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
+  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  busyStarEvents = false;
+});
+$('starRangeM').addEventListener('change', async () => {
+  if (busyStarEvents) return;
+  busyStarEvents = true;
+  try {
+    const data = await post('/api/star-events', { catchShootingStar: $('starCatchFlying').checked, pickDriftingStar: $('starPickDrifting').checked, rangeM: Number($('starRangeM').value) || 120 });
+    if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
+  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  busyStarEvents = false;
+});
+async function saveShellGather() {
+  if (busyShellGather) return;
+  busyShellGather = true;
+  try {
+    const data = await post('/api/shell-gather', {
+      enabled: $('shellGatherEnabled').checked,
+      includeShells: $('shellGatherShells').checked,
+      includeCorals: $('shellGatherCorals').checked,
+      teleport: $('shellGatherTeleport').checked,
+      batch990: $('shellGatherBatch990').checked,
+      catchSea: $('shellGatherCatchSea').checked,
+      rangeM: Number($('shellGatherRangeM').value) || 120,
+      standoffM: Number($('shellGatherStandoffM').value) || 1.6,
+    });
+    if (lastState && data.shellGather) { lastState.shellGather = data.shellGather; renderShellGather(data.shellGather); }
+  } catch (e) { $('shellGatherStateText').textContent = '错误：' + e.message; }
+  busyShellGather = false;
+}
+for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherTeleport', 'shellGatherCatchSea', 'shellGatherBatch990', 'shellGatherRangeM', 'shellGatherStandoffM']) {
+  $(id).addEventListener('change', saveShellGather);
+}
+async function saveMushroom() {
+  if (busyMushroom) return;
+  busyMushroom = true;
+  try {
+    const data = await post('/api/mushroom-gather', {
+      enabled: $('mushroomEnabled').checked,
+      includeMushrooms: $('mushroomIncMush').checked,
+      includeWeeds: $('mushroomIncWeed').checked,
+      teleport: $('mushroomTeleport').checked,
+      use992Prefix: $('mushroomUse992').checked,
+      rangeM: Number($('mushroomRangeM').value) || 120,
+      standoffM: Number($('mushroomStandoffM').value) || 1.6,
+    });
+    if (lastState && data.mushroomGather) { lastState.mushroomGather = data.mushroomGather; renderMushroom(data.mushroomGather); }
+  } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
+  busyMushroom = false;
+}
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomTeleport', 'mushroomUse992', 'mushroomRangeM', 'mushroomStandoffM']) {
+  $(id).addEventListener('change', saveMushroom);
+}
+async function saveLootPickup() {
+  if (busyLoot) return;
+  busyLoot = true;
+  try {
+    const data = await post('/api/loot-pickup', {
+      enabled: $('lootEnabled').checked,
+      teleport: $('lootTeleport').checked,
+      ignoreDropped: $('lootIgnoreDropped').checked,
+      filterText: $('lootFilterText').value,
+      rangeM: Number($('lootRangeM').value) || 120,
+      gatherRangeM: Number($('lootGatherRangeM').value) || 6.5,
+    });
+    if (lastState && data.lootPickup) { lastState.lootPickup = data.lootPickup; renderLootPickup(data.lootPickup); }
+  } catch (e) { $('lootStateText').textContent = '错误：' + e.message; }
+  busyLoot = false;
+}
+for (const id of ['lootEnabled', 'lootTeleport', 'lootIgnoreDropped', 'lootFilterText', 'lootRangeM', 'lootGatherRangeM']) {
+  $(id).addEventListener('change', saveLootPickup);
+}
 async function saveRapidSettings() {
   if (busyRapid) return;
   busyRapid = true;
@@ -1218,7 +2081,7 @@ async function saveRapidSettings() {
       intervalMs: Number($('rapidInterval').value) || 0,
     });
     if (lastState && data && data.rapidSync) lastState.rapidSync = data.rapidSync;
-  } catch (e) { $('rapidSyncState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('rapidSyncState').textContent = '错误：' + e.message; }
   busyRapid = false;
 }
 $('rapidSync').addEventListener('change', saveRapidSettings);
@@ -1233,7 +2096,7 @@ $('rapidNow').addEventListener('click', async () => {
       trigger: true,
     });
     if (lastState && data && data.rapidSync) lastState.rapidSync = data.rapidSync;
-  } catch (e) { $('rapidSyncState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('rapidSyncState').textContent = '错误：' + e.message; }
   busyRapid = false;
 });
 $('autoRefresh').addEventListener('change', saveRefreshSettings);
@@ -1246,7 +2109,7 @@ $('refreshNow').addEventListener('click', async () => {
     const mode = $('refreshMode').value;
     const data = await post('/api/refresh-scene', { mode });
     if (lastState && data && data.autoRefresh) lastState.autoRefresh = data.autoRefresh;
-  } catch (e) { $('autoRefreshState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoRefreshState').textContent = '错误：' + e.message; }
   busyRefresh = false;
 });
 $('resyncNow').addEventListener('click', async () => {
@@ -1255,7 +2118,7 @@ $('resyncNow').addEventListener('click', async () => {
   try {
     const data = await post('/api/refresh-scene', { mode: 'resync' });
     if (lastState && data && data.autoRefresh) lastState.autoRefresh = data.autoRefresh;
-  } catch (e) { $('autoRefreshState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoRefreshState').textContent = '错误：' + e.message; }
   busyRefresh = false;
 });
 async function saveDebugSettings() {
@@ -1267,7 +2130,7 @@ async function saveDebugSettings() {
       tracePackets: $('debugTrace').checked,
     });
     if (lastState && data && data.debug) lastState.debug = data.debug;
-  } catch (e) { $('debugState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('debugState').textContent = '错误：' + e.message; }
   busyDebug = false;
 }
 $('debugMode').addEventListener('change', saveDebugSettings);
@@ -1278,7 +2141,7 @@ $('debugClear').addEventListener('click', async () => {
   try {
     const data = await post('/api/debug/clear', {});
     if (lastState && data && data.debug) lastState.debug = data.debug;
-  } catch (e) { $('debugState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('debugState').textContent = '错误：' + e.message; }
   busyDebug = false;
 });
 $('debugCopy').addEventListener('click', async () => {
@@ -1287,21 +2150,23 @@ $('debugCopy').addEventListener('click', async () => {
     const text = await res.text();
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
-      $('debugState').textContent = 'debug log copied (' + text.length + ' chars)';
+      $('debugState').textContent = '已复制调试日志（' + text.length + ' 字符）';
     } else {
       window.open('/api/debug-log', '_blank');
     }
-  } catch (e) { $('debugState').textContent = 'copy failed: ' + e.message; }
+  } catch (e) { $('debugState').textContent = '复制失败：' + e.message; }
 });
-$('autoEat').addEventListener('change', async (ev) => {
+async function saveAutoEat() {
   if (busyEat) return;
   busyEat = true;
   try {
-    const data = await post('/api/auto-eat', { enabled: ev.target.checked });
+    const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0 });
     if (lastState && data && data.autoEat) lastState.autoEat = data.autoEat;
-  } catch (e) { $('autoEatState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoEatState').textContent = '错误：' + e.message; }
   busyEat = false;
-});
+}
+$('autoEat').addEventListener('change', saveAutoEat);
+$('autoEatThreshold').addEventListener('change', saveAutoEat);
 async function saveAutoCook() {
   if (busyCook) return;
   busyCook = true;
@@ -1311,7 +2176,7 @@ async function saveAutoCook() {
       intervalMs: Number($('autoCookInterval').value) || 1200,
     });
     if (lastState && data && data.autoCook) lastState.autoCook = data.autoCook;
-  } catch (e) { $('autoCookState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCookState').textContent = '错误：' + e.message; }
   busyCook = false;
 }
 $('autoCook').addEventListener('change', saveAutoCook);
@@ -1322,18 +2187,18 @@ $('autoCookForget').addEventListener('click', async () => {
   try {
     const data = await post('/api/auto-cook', { forget: true });
     if (lastState && data && data.autoCook) lastState.autoCook = data.autoCook;
-  } catch (e) { $('autoCookState').textContent = 'error: ' + e.message; }
+  } catch (e) { $('autoCookState').textContent = '错误：' + e.message; }
   busyCook = false;
 });
 $('autoSellAllBtn').addEventListener('click', async () => {
   if (busyAutoSell) return;
   busyAutoSell = true;
-  $('autoSellState').textContent = 'starting...';
+  $('autoSellState').textContent = '启动中...';
   try {
     const data = await post('/api/auto-sell', {});
     if (lastState && data && data.autoSell) lastState.autoSell = data.autoSell;
   } catch (e) {
-    $('autoSellState').textContent = 'error: ' + e.message;
+    $('autoSellState').textContent = '错误：' + e.message;
   }
   busyAutoSell = false;
 });
@@ -1347,7 +2212,7 @@ async function saveAutoSellPeriodic() {
     });
     if (lastState && data && data.autoSell) lastState.autoSell = data.autoSell;
   } catch (e) {
-    $('autoSellPeriodicState').textContent = 'error: ' + e.message;
+    $('autoSellPeriodicState').textContent = '错误：' + e.message;
   }
   busyAutoSellPeriodic = false;
 }
@@ -1359,31 +2224,130 @@ async function tick() {
     const st = await res.json();
     lastState = st;
     if (st.uid) $('uid').textContent = 'UID ' + st.uid;
-    $('connText').textContent = 'updating every 1s - ' + new Date().toLocaleTimeString();
+    $('connText').textContent = '每秒自动刷新 · ' + new Date().toLocaleTimeString();
     $('conn').className = 'pill';
     render(st);
   } catch (e) {
-    $('connText').textContent = 'relay unreachable';
+    $('connText').textContent = '无法连接本地中继';
     $('conn').className = 'pill err';
   }
 }
+if ($('multiGuardRiskCheck')) $('multiGuardRiskCheck').addEventListener('change', (ev) => {
+  if ($('multiGuardConfirmBtn')) $('multiGuardConfirmBtn').disabled = !ev.target.checked;
+});
+if ($('multiGuardCancelBtn')) $('multiGuardCancelBtn').addEventListener('click', () => closeMultiGuardModal(false));
+if ($('multiGuardConfirmBtn')) $('multiGuardConfirmBtn').addEventListener('click', () => {
+  if ($('multiGuardRiskCheck') && !$('multiGuardRiskCheck').checked) return;
+  closeMultiGuardModal(true);
+});
+if ($('multiGuardResumeBtn')) $('multiGuardResumeBtn').addEventListener('click', async () => {
+  const ok = await confirmMultiGuardRisk((lastState && lastState.multiGuard && lastState.multiGuard.canRestorePrev !== false) ? '确认后会把本次保护触发前正在运行的自动化项一并恢复。' : '确认后会解除锁定（不会自动开启已关闭项，你可以随后手动开启需要的功能）。');
+  if (!ok) return;
+  try {
+    const data = await postRaw('/api/multiplayer-guard', { resume: true, confirmRisk: true, restorePrev: true });
+    if (lastState && data && data.multiGuard) { lastState.multiGuard = data.multiGuard; renderMultiGuard(data.multiGuard); }
+    tick();
+  } catch (e) { alert('恢复失败：' + e.message); }
+});
+if ($('multiGuardStopBtn')) $('multiGuardStopBtn').addEventListener('click', async () => {
+  try {
+    const data = await postRaw('/api/multiplayer-guard', { stopNow: true });
+    if (lastState && data && data.multiGuard) { lastState.multiGuard = data.multiGuard; renderMultiGuard(data.multiGuard); }
+    tick();
+  } catch (e) { alert('操作失败：' + e.message); }
+});
+if ($('multiGuardEnabledToggle')) $('multiGuardEnabledToggle').addEventListener('change', async (ev) => {
+  try {
+    const data = await postRaw('/api/multiplayer-guard', { enabled: ev.target.checked });
+    if (lastState && data && data.multiGuard) { lastState.multiGuard = data.multiGuard; renderMultiGuard(data.multiGuard); }
+    tick();
+  } catch (e) { alert('设置失败：' + e.message); }
+});
+if ($('keyReloadBtn')) $('keyReloadBtn').addEventListener('click', async () => {
+  $('keyReloadState').textContent = '正在重读密钥文件...';
+  try {
+    const data = await post('/api/key/reload', {});
+    $('keyReloadState').textContent = data.message || ('已重载 ' + data.length + ' 字节');
+    if (data.manual !== undefined && $('keyManualLock')) $('keyManualLock').checked = data.manual === true;
+  } catch (e) { $('keyReloadState').textContent = '重读失败：' + e.message; }
+});
+if ($('keyManualLock')) $('keyManualLock').addEventListener('change', async (ev) => {
+  if (busyKeyMode) return;
+  busyKeyMode = true;
+  try {
+    const data = await post('/api/key/mode', { manual: ev.target.checked });
+    $('keyReloadState').textContent = data.message || ('手动锁定：' + ev.target.checked);
+  } catch (e) { $('keyReloadState').textContent = '设置失败：' + e.message; }
+  busyKeyMode = false;
+});
+if ($('keyImportBtn')) $('keyImportBtn').addEventListener('click', async () => {
+  const inp = $('keyImportFile');
+  if (!inp || !inp.files || !inp.files.length) { $('keyReloadState').textContent = '请先选择要导入的密钥文件（.bin / .json / hex / base64 文本）'; return; }
+  $('keyReloadState').textContent = '正在导入密钥文件...';
+  try {
+    const buf = await inp.files[0].arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < u8.length; i += 32768) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 32768));
+    const dataBase64 = btoa(bin);
+    const data = await post('/api/key/import', { dataBase64 });
+    $('keyReloadState').textContent = data.message || '导入成功';
+    if ($('keyManualLock')) $('keyManualLock').checked = true;
+    tick();
+  } catch (e) { $('keyReloadState').textContent = '导入失败：' + e.message; }
+});
 tick();
 setInterval(tick, 1000);
 </script>
 </body>
 </html>`;
 
+function badRequest(message, statusCode = 400) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
 function readJsonBody(req) {
-  return new Promise((resolve) => {
+  // Both behaviors are explicit in the contract: an empty body means {} (for
+  // parameter-less POST actions); a non-empty body must be a JSON object.
+  // Malformed JSON, non-object JSON and oversize bodies reject with statusCode
+  // and never silently collapse into {}.
+  return new Promise((resolve, reject) => {
     let data = '';
-    req.on('data', (c) => { data += c; if (data.length > 65536) req.destroy(); });
-    req.on('end', () => { try { resolve(JSON.parse(data || '{}')); } catch { resolve({}); } });
-    req.on('error', () => resolve({}));
+    let tooLarge = false;
+    req.on('data', (c) => {
+      if (tooLarge) return;
+      data += c;
+      if (data.length > 65536) { tooLarge = true; data = ''; }
+    });
+    req.on('end', () => {
+      if (tooLarge) { reject(badRequest('请求体过大（超过 64KB）', 413)); return; }
+      if (!data.trim()) { resolve({}); return; }
+      let parsed;
+      try { parsed = JSON.parse(data); } catch { reject(badRequest('请求体不是合法的 JSON')); return; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { reject(badRequest('请求体必须是 JSON 对象')); return; }
+      resolve(parsed);
+    });
+    req.on('error', (err) => reject(badRequest('读取请求体失败：' + (err && err.message ? err.message : ''), 400)));
   });
+}
+// Boundary conversion for optional numeric fields from external HTTP JSON.
+function optBoundaryNumber(value, label, min, max, integer) {
+  if (value === undefined || value === null || value === '') return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) {
+    throw badRequest(label + ' 必须是 ' + min + '..' + max + ' 之间的' + (integer ? '整数' : '数字'));
+  }
+  return n;
+}
+function optBoundaryBool(value, label) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') throw badRequest(label + ' 必须是布尔值');
+  return value;
 }
 
 export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port = 8787 }) {
-  const server = http.createServer(async (req, res) => {
+  async function handlePageRequest(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || `${host}:${port}`}`);
     const json = (code, obj) => {
       res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -1436,11 +2400,20 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         counters: liveCounts,
         radar: decoder?.getRadar ? decoder.getRadar({ radius: 120 }) : null,
         creatures,
+        region: decoder?.regionState || null,
         autoCapture: decoder?.autoCaptureState || {},
+        autoChop: relay.autoChopState || {},
+        autoMining: relay.autoMiningState || {},
+        starEvents: relay.starEventsState || {},
+        shellGather: relay.shellGatherState || {},
+        mushroomGather: relay.mushroomGatherState || {},
+        lootPickup: relay.lootPickupState || {},
+        multiGuard: relay.multiGuardState || {},
         autoGather: relay.autoGatherState || { enabled: false, learnedCategories: [], log: [] },
         autoWater: decoder?.autoWaterState || {},
         autoEat: decoder?.autoEatState || {},
         autoCook: decoder?.autoCookState || {},
+        dailyClaim: decoder?.getDailyClaimState ? decoder.getDailyClaimState() : null,
         autoSell: decoder?.autoSellState || {},
         autoRefresh: decoder?.autoRefreshState || {},
         rapidSync: decoder?.rapidSyncState || {},
@@ -1453,26 +2426,225 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     }
     if (url.pathname === '/api/auto-capture' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      if (body && body.priority !== undefined && !['nearest', 'fishking', 'rarest', 'unseen'].includes(body.priority)) {
-        json(400, { error: 'priority must be nearest, fishking, rarest or unseen' });
-        return;
+      const skipCommonOpt = optBoundaryBool(body.skipCommon, 'skipCommon');
+      const skipLegacyOpt = optBoundaryBool(body.skipOneStar, 'skipOneStar');
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        intervalMs: optBoundaryNumber(body.intervalMs, 'intervalMs', 10, 15000, false),
+        governorMs: optBoundaryNumber(body.governorMs, 'governorMs', 10, 15000, false),
+        depth: optBoundaryNumber(body.depth, 'depth', 1, 3, true),
+        skipCommon: skipCommonOpt !== undefined ? skipCommonOpt : skipLegacyOpt,
+        priority: body.priority,
+      };
+      if (opts.priority !== undefined && (typeof opts.priority !== 'string' || !['nearest', 'fishking', 'rarest', 'unseen'].includes(opts.priority))) {
+        throw badRequest('priority 必须是 nearest、fishking、rarest 或 unseen');
       }
-      const state = relay.setAutoCapture ? relay.setAutoCapture({
-        enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
-        intervalMs: body ? body.intervalMs : undefined,
-        governorMs: body ? body.governorMs : undefined,
-        depth: body ? body.depth : undefined,
-        priority: body ? body.priority : undefined,
-      }) : null;
+      let state = null;
+      if (relay.setAutoCapture) state = relay.setAutoCapture(opts);
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoCapture: state });
       return;
     }
+    if (url.pathname === '/api/capture' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const guid = body && body.guid !== undefined && body.guid !== null ? String(body.guid).trim() : '';
+      if (!/^\d+$/.test(guid)) { json(400, { error: 'guid must be numeric' }); return; }
+      const result = relay.captureOnce ? relay.captureOnce(guid) : null;
+      if (!result) { json(400, { error: 'decoder not ready' }); return; }
+      if (!result.ok) { json(400, { error: result.error || 'capture failed', capture: result }); return; }
+      json(200, { capture: result });
+      return;
+    }
+    if (url.pathname === '/api/star-events' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const opts = {
+        catchShootingStar: optBoundaryBool(body.catchShootingStar, 'catchShootingStar'),
+        pickDriftingStar: optBoundaryBool(body.pickDriftingStar, 'pickDriftingStar'),
+        pickTeleport: optBoundaryBool(body.pickTeleport, 'pickTeleport'),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
+      };
+      let state = null;
+      if (relay.setStarEvents) state = relay.setStarEvents(opts);
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { starEvents: state });
+      return;
+    }
+    if (url.pathname === '/api/shell-gather' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        includeShells: optBoundaryBool(body.includeShells, 'includeShells'),
+        includeCorals: optBoundaryBool(body.includeCorals, 'includeCorals'),
+        teleport: optBoundaryBool(body.teleport, 'teleport'),
+        catchSea: optBoundaryBool(body.catchSea, 'catchSea'),
+        batch990: optBoundaryBool(body.batch990, 'batch990'),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
+        standoffM: optBoundaryNumber(body.standoffM, 'standoffM', 0.8, 4, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 10, false),
+        settleMs: optBoundaryNumber(body.settleMs, 'settleMs', 100, 2000, true),
+      };
+      const state = relay.setShellGather ? relay.setShellGather(opts) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { shellGather: state });
+      return;
+    }
+    if (url.pathname === '/api/mushroom-gather' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        includeMushrooms: optBoundaryBool(body.includeMushrooms, 'includeMushrooms'),
+        includeWeeds: optBoundaryBool(body.includeWeeds, 'includeWeeds'),
+        teleport: optBoundaryBool(body.teleport, 'teleport'),
+        use992Prefix: optBoundaryBool(body.use992Prefix, 'use992Prefix'),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
+        standoffM: optBoundaryNumber(body.standoffM, 'standoffM', 0.8, 4, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 10, false),
+        settleMs: optBoundaryNumber(body.settleMs, 'settleMs', 100, 2000, true),
+      };
+      const state = relay.setMushroomGather ? relay.setMushroomGather(opts) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { mushroomGather: state });
+      return;
+    }
+    if (url.pathname === '/api/multiplayer-guard' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        radiusM: optBoundaryNumber(body.radiusM, 'radiusM', 0, 200, false),
+        resume: optBoundaryBool(body.resume, 'resume'),
+        confirmRisk: optBoundaryBool(body.confirmRisk, 'confirmRisk'),
+        restorePrev: optBoundaryBool(body.restorePrev, 'restorePrev'),
+        stopNow: optBoundaryBool(body.stopNow, 'stopNow'),
+      };
+      const res = relay.setMultiGuard ? relay.setMultiGuard(opts) : null;
+      if (!res || !res.state) { json(400, res || { error: 'decoder not ready' }); return; }
+      if (res.ok === false) { json(400, res); return; }
+      json(200, { ok: true, multiGuard: res.state });
+      return;
+    }
+    if (url.pathname === '/api/loot-pickup' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      let filterText = undefined;
+      if (body.filterText !== undefined && body.filterText !== null) {
+        if (typeof body.filterText !== 'string' || body.filterText.length > 200) {
+          json(400, { error: 'filterText 必须是长度不超过 200 的字符串' });
+          return;
+        }
+        filterText = body.filterText;
+      }
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        teleport: optBoundaryBool(body.teleport, 'teleport'),
+        ignoreDropped: optBoundaryBool(body.ignoreDropped, 'ignoreDropped'),
+        filterText,
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 15, false),
+        settleMs: optBoundaryNumber(body.settleMs, 'settleMs', 100, 2000, true),
+      };
+      const state = relay.setLootPickup ? relay.setLootPickup(opts) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { lootPickup: state });
+      return;
+    }
+    if (url.pathname === '/api/chop/all' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      let maxTrees = body.max_trees;
+      if (maxTrees === undefined) maxTrees = body.maxTrees;
+      let maxHits = body.max_hits;
+      if (maxHits === undefined) maxHits = body.maxHits;
+      const opts = {
+        maxTargets: optBoundaryNumber(maxTrees, 'max_trees', 0, 10000, true),
+        maxHits: optBoundaryNumber(maxHits, 'max_hits', 1, 30, true),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
+        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+      };
+      let res = { ok: false, error: '解码器尚未就绪' };
+      if (relay.startChopJob) res = relay.startChopJob(opts);
+      if (!res || !res.ok) { json(400, { error: (res && res.error) || 'could not start chop job', chop: relay.autoChopState || null }); return; }
+      json(200, { chop: relay.autoChopState || res.state });
+      return;
+    }
+    if (url.pathname === '/api/chop/stop' && req.method === 'POST') {
+      const res = relay.stopChopJob ? relay.stopChopJob() : { ok: false, error: 'decoder not ready' };
+      json(res && res.ok ? 200 : 400, { ...res, chop: relay.autoChopState || null });
+      return;
+    }
+    if (url.pathname === '/api/mining/ores' && req.method === 'GET') {
+      const st = relay.autoMiningState || {};
+      json(200, { ores: st.ores || [], mining: st });
+      return;
+    }
+    if (url.pathname === '/api/mining/all' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      let maxOres = body.max_ores;
+      if (maxOres === undefined) maxOres = body.maxOres;
+      let maxHits = body.max_hits;
+      if (maxHits === undefined) maxHits = body.maxHits;
+      const opts = {
+        maxTargets: optBoundaryNumber(maxOres, 'max_ores', 0, 10000, true),
+        maxHits: optBoundaryNumber(maxHits, 'max_hits', 1, 30, true),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
+        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+        onlyMeteorite: optBoundaryBool(body.onlyMeteorite, 'onlyMeteorite') === true,
+      };
+      let res = { ok: false, error: '解码器尚未就绪' };
+      if (relay.startMiningJob) res = relay.startMiningJob(opts);
+      if (!res || !res.ok) { json(400, { error: (res && res.error) || 'could not start mining job', mining: relay.autoMiningState || null }); return; }
+      json(200, { mining: relay.autoMiningState || res.state });
+      return;
+    }
+    if (url.pathname === '/api/mining/stop' && req.method === 'POST') {
+      const res = relay.stopMiningJob ? relay.stopMiningJob() : { ok: false, error: 'decoder not ready' };
+      json(res && res.ok ? 200 : 400, { ...res, mining: relay.autoMiningState || null });
+      return;
+    }
+    if (url.pathname === '/api/key/reload' && req.method === 'POST') {
+      const out = relay.reloadKey ? relay.reloadKey() : { ok: false, error: '中继未就绪' };
+      json(out && out.ok ? 200 : 400, { ...out, key: decoder?.keyState || null });
+      return;
+    }
+    if (url.pathname === '/api/key/import' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const b64 = body && typeof body.dataBase64 === 'string' ? body.dataBase64 : '';
+      if (!b64 || b64.length > 200000) { json(400, { error: '缺少密钥数据或文件过大' }); return; }
+      const raw = Buffer.from(b64, 'base64');
+      const out = relay.importKey ? relay.importKey(raw) : { ok: false, error: '中继未就绪' };
+      json(out && out.ok ? 200 : 400, out);
+      return;
+    }
+    if (url.pathname === '/api/key/mode' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (typeof body.manual !== 'boolean') throw badRequest('manual 字段必须是布尔值');
+      let out = { ok: false, error: '中继未就绪' };
+      if (relay.setManualKeyMode) out = relay.setManualKeyMode(body.manual);
+      json(out && out.ok ? 200 : 400, out);
+      return;
+    }
+    if (url.pathname === '/api/daily-claim' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!decoder || !decoder.startDailyClaim) { json(400, { error: '解码器尚未就绪' }); return; }
+      if (body.sources !== undefined && (!Array.isArray(body.sources) || body.sources.some((x) => typeof x !== 'string'))) throw badRequest('sources 必须是字符串数组');
+      if (body.stop !== undefined && typeof body.stop !== 'boolean') throw badRequest('stop 必须是布尔值');
+      if (body && body.stop === true) { decoder.stopDailyClaim(); json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() }); return; }
+      if (body && body.forgetSamples === true) { decoder.startDailyClaim({ forgetSamples: true }); json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() }); return; }
+      const out = decoder.startDailyClaim({ sources: body ? body.sources : undefined });
+      if (out && out.ok === false) { json(400, { error: out.error || '无法启动每日领取', dailyClaim: decoder.getDailyClaimState() }); return; }
+      json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() });
+      return;
+    }
     if (url.pathname === '/api/auto-eat' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      if (body && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      const state = relay.setAutoEat ? relay.setAutoEat({ enabled: body.enabled }) : null;
+      if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
+      let eatThreshold;
+      if (body.threshold !== undefined) {
+        const t = Number(body.threshold);
+        if (!Number.isFinite(t) || t < 0 || t > 50) throw badRequest('threshold 必须是 0..50 的数字');
+        eatThreshold = t;
+      }
+      let state = null;
+      if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold });
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoEat: state });
       return;
@@ -1664,20 +2836,28 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       return;
     }
     if (url.pathname === '/api/dev/decode' && (req.method === 'POST' || req.method === 'GET')) {
-      let cmd = null;
+      let cmdRaw = null;
       let input = '';
       if (req.method === 'GET') {
-        cmd = url.searchParams.get('cmdId') || url.searchParams.get('cmd');
+        cmdRaw = url.searchParams.get('cmdId') || url.searchParams.get('cmd');
         input = url.searchParams.get('body') || url.searchParams.get('input') || url.searchParams.get('hex') || '';
       } else {
         const body = await readJsonBody(req);
-        cmd = body ? (body.cmdId !== undefined ? body.cmdId : body.cmd) : null;
-        input = body ? (body.body !== undefined ? body.body : (body.input !== undefined ? body.input : (body.hex !== undefined ? body.hex : (body.data !== undefined ? body.data : '')))) : '';
+        cmdRaw = body.cmdId !== undefined ? body.cmdId : body.cmd;
+        let cand = body.body;
+        if (cand === undefined) cand = body.input;
+        if (cand === undefined) cand = body.hex;
+        if (cand === undefined) cand = body.data;
+        input = cand === undefined || cand === null ? '' : cand;
       }
-      if (cmd === null || cmd === undefined || cmd === '') { json(400, { error: 'cmdId required' }); return; }
-      const out = decoder?.decodeBody ? decoder.decodeBody(cmd, input) : null;
-      if (!out) { json(400, { error: 'decoder not ready' }); return; }
-      json(200, out);
+      const cmdNum = Number(cmdRaw);
+      if (cmdRaw === null || cmdRaw === undefined || cmdRaw === '' || !Number.isInteger(cmdNum) || cmdNum < 1 || cmdNum > 65535) {
+        throw badRequest('cmdId 必须是 1..65535 的整数');
+      }
+      if (typeof input !== 'string') throw badRequest('body 必须是 hex 或 base64 字符串');
+      if (input.length > 131072) throw badRequest('body 长度超过上限');
+      if (!decoder || !decoder.decodeBody) { json(400, { error: '解码器尚未就绪' }); return; }
+      json(200, decoder.decodeBody(cmdNum, input));
       return;
     }
     if (url.pathname === '/api/dev/protocol-drift' && req.method === 'GET') {
@@ -1710,10 +2890,18 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     }
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('not found');
+  }
+  const server = http.createServer((req, res) => {
+    handlePageRequest(req, res).catch((error) => {
+      if (res.headersSent) { try { res.end(); } catch { /* ignore */ } return; }
+      const code = Number(error && error.statusCode) || 500;
+      res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify({ error: error && error.message ? error.message : 'internal error' }));
+    });
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(port, host, () => resolve({ server, port, host, url: `http://${host}:${port}/` }));
+    server.listen(port, host, () => { const addr = server.address(); const boundPort = addr && typeof addr.port === 'number' ? addr.port : port; resolve({ server, port: boundPort, host, url: `http://${host}:${boundPort}/` }); });
   });
 }
 

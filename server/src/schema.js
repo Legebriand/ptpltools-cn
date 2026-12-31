@@ -1,6 +1,7 @@
 // Compact field tables from the local decomp analysis (proto-schema.json subset).
 // Used only for schema-aware debug summaries, drift checks and injection checks;
 // the passive wire decoder keeps working without this data if fields change.
+/** Field-name/type table subset derived from client decomp metadata. */
 export const FIELD_TABLES = {
   'Proto.PacketHead': {1:['packetId','v'],2:['rpcId','v'],3:['clientSequenceId','v'],5:['enetIsReliable','v'],6:['sentMs','v'],11:['userId','v'],12:['userIp','v'],13:['userSessionId','v'],21:['recvTimeMs','v'],22:['rpcBeginTimeMs','v'],23:['extMap','map'],24:['senderAppId','v'],25:['senderLoad','v'],26:['spanContextStr','b'],31:['sourceService','v'],32:['targetService','v'],33:['serviceAppIdMap','map'],34:['isSetGameThread','v'],35:['gameThreadIndex','v'],36:['dispatchId','v'],37:['worldId','v']},
   'Proto.UseItemReq': {1:['itemGuid','v'],2:['itemNum','v'],3:['sceneId','v'],100:['detail','m:Proto.UseItemCropPlantParam'],101:['detail','m:Proto.UseItemWateringCanParam'],102:['detail','m:Proto.UseItemInsectRepellentParam'],103:['detail','m:Proto.UseItemCropFertilizerParam'],104:['detail','m:Proto.UseItemFavorBoxParam']},
@@ -94,6 +95,7 @@ export const FIELD_TABLES = {
   'Proto.EntityChestInfo': {1:['items','m:Proto.RewardItems'],2:['isOneOff','v'],3:['isOpened','v']},
 };
 
+/** Maps wire command id to canonical protobuf message name. */
 export const CMD_MESSAGE = {
   22: 'Proto.ProtoLimitConfigNotify',
   34: 'Proto.ProtoFreqLimitNotify',
@@ -122,6 +124,7 @@ export const CMD_MESSAGE = {
   5031: 'Proto.SceneEscapeStuckRsp',
 };
 
+/** Maps canonical protobuf message name to known field-name entries. */
 export const MESSAGE_NAMES = {
   22: 'Proto Limit Config Notify',
   34: 'Proto Freq Limit Notify',
@@ -150,6 +153,11 @@ export const MESSAGE_NAMES = {
   5031: 'Scene Escape Stuck Rsp',
 };
 
+/**
+ * Return the protobuf message name for a numeric wire command id.
+ * @param {number} cmdId wire command id
+ * @returns {string|null} message name or null when unmapped
+ */
 export function messageForCmd(cmdId) { return CMD_MESSAGE[Number(cmdId)] || null; }
 
 
@@ -160,6 +168,11 @@ for (const k of MESSAGE_KEYS) {
   if (!SHORT_TO_KEY.has(short)) SHORT_TO_KEY.set(short, k);
 }
 
+/**
+ * Resolve a message name or short alias to its table key.
+ * @param {string} name message name or short name
+ * @returns {string|null} canonical key or null
+ */
 export function resolveMessageKey(name) {
   if (!name) return null;
   if (FIELD_TABLES[name]) return name;
@@ -168,6 +181,11 @@ export function resolveMessageKey(name) {
   return SHORT_TO_KEY.get(s.split('.').pop()) || null;
 }
 
+/**
+ * Strip the Proto namespace prefix for display labels.
+ * @param {string} name message name
+ * @returns {string} short label
+ */
 export function shortMessageName(name) {
   const key = resolveMessageKey(name) || String(name || '');
   return key.replace(/^Proto\./, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
@@ -248,6 +266,14 @@ function appendValue(out, name, value, spec, maxArray, counts) {
   }
 }
 
+/**
+ * Decode a protobuf body into a plain value tree plus diagnostic metadata.
+ * Unknown field numbers are reported in unknown and never cause rejection.
+ * @param {string} messageName canonical message name
+ * @param {Buffer} buf protobuf body bytes
+ * @param {object} [opts] decode caps (maxArray, maxDepth, maxBytes)
+ * @returns {{value:object, fields:Array, unknown:Array}|null} decoded result or null on wire error
+ */
 export function decodeSchema(messageName, buf, opts = {}) {
   const key = resolveMessageKey(messageName);
   if (!key || !buf) return null;
@@ -355,7 +381,9 @@ function fmtValue(v, depth = 0) {
       return '{' + v.slice(0, 4).map(([k, x]) => `${k}=${fmtValue(x, depth + 1)}`).join(',') + (v.length > 4 ? ',...' : '') + '}';
     }
     const head = v.slice(0, 2).map((x) => fmtValue(x, depth + 1)).join(',');
-    return '[' + v.length + (v.length ? ': ' + head + (v.length > 2 ? ',...' : '') : '') + ']';
+    let body = '';
+    if (v.length) body = ': ' + head + (v.length > 2 ? ',...' : '');
+    return '[' + v.length + body + ']';
   }
   if (typeof v === 'object') {
     if (depth >= 2) return '{...}';
@@ -368,6 +396,13 @@ function fmtValue(v, depth = 0) {
   return String(v);
 }
 
+/**
+ * Produce a compact human-readable summary of a protobuf body.
+ * @param {string} messageName canonical message name
+ * @param {Buffer} buf protobuf body bytes
+ * @param {object} [opts] summary caps
+ * @returns {string} compact summary text
+ */
 export function summarizeSchema(messageName, buf, opts = {}) {
   const decoded = decodeSchema(messageName, buf, opts);
   if (!decoded) return null;
@@ -381,6 +416,12 @@ export function summarizeSchema(messageName, buf, opts = {}) {
   return parts.join(' ') || '(empty)';
 }
 
+/**
+ * Check whether a wire body is structurally compatible with a message table.
+ * @param {string} messageName canonical message name
+ * @param {Buffer} buf protobuf body bytes
+ * @returns {{ok:boolean, reason?:string}} validation result
+ */
 export function validateMessageBody(messageName, buf) {
   const decoded = decodeSchema(messageName, buf);
   if (!decoded) return { ok: false, reason: 'body does not decode as protobuf', decoded: null };
@@ -396,6 +437,11 @@ const ESCAPED_SINGLE = new Set([
   0x19a, 0x19b, 0x271, 0x322, 0x4b2, 0x1b64, 0x244c,
   0x6979, 0x88ba, 0xc0ac, 0xc0ad, 0xa413, 0xb093,
 ]);
+/**
+ * Return whether a return code is a non-fatal global/escape code.
+ * @param {number} ret return code
+ * @returns {boolean} true when non-fatal
+ */
 export function isGloballyEscapedRetcode(ret) {
   let n = Number(ret);
   if (!Number.isFinite(n)) return false;
@@ -408,6 +454,12 @@ export function isGloballyEscapedRetcode(ret) {
   return ESCAPED_SINGLE.has(n);
 }
 
+/**
+ * Return whether a return code is non-fatal for a specific command.
+ * @param {number} cmdId command id
+ * @param {number} ret return code
+ * @returns {boolean} true when non-fatal
+ */
 export function isEscapeRetcode(cmdId, ret) {
   if (isGloballyEscapedRetcode(ret)) return true;
   const n = Number(ret);

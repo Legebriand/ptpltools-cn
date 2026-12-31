@@ -1,0 +1,59 @@
+{
+  "defaultRegion": "america",
+  "regions": [
+    {
+      "id": "america",
+      "label": "America",
+      "shortLabel": "NA",
+      "timeZone": "EST / UTC-5 (New York)",
+      "playerBase": "North, Central, and South America",
+      "gamePort": 5341,
+      "uidPrefix": "6",
+      "serverHosts": ["43.111.227.111"],
+      "keyRvas": { "key1": "0x53155E8", "key2": "0x53155F0", "flag": "0x530FE40" }
+    },
+    {
+      "id": "europe",
+      "label": "Europe",
+      "shortLabel": "EU",
+      "timeZone": "CET / UTC+1 (Berlin / Paris)",
+      "playerBase": "UK, Europe, and surrounding regions",
+      "gamePort": 5341,
+      "uidPrefix": "7",
+      "serverHosts": ["47.87.180.36"],
+      "keyRvas": { "key1": "0x53155E8", "key2": "0x53155F0", "flag": "0x530FE40" }
+    },
+    {
+      "id": "asia",
+      "label": "Asia",
+      "shortLabel": "Asia",
+      "timeZone": "SGT / CST / UTC+8 (Singapore / Beijing)",
+      "playerBase": "East Asia, Southeast Asia, South Asia, and Oceania",
+      "gamePort": 5341,
+      "uidPrefix": "8",
+      "serverHosts": ["43.92.83.233"],
+      "keyRvas": { "key1": "0x53155E8", "key2": "0x53155F0", "flag": "0x530FE40" }
+    },
+    {
+      "id": "tw-hk-mo",
+      "label": "TW, HK, MO",
+      "shortLabel": "TW/HK/MO",
+      "timeZone": "TST / HKT / UTC+8 (Taipei / Hong Kong)",
+      "playerBase": "Taiwan, Hong Kong, and Macao",
+      "gamePort": 5341,
+      "uidPrefix": "9",
+      "serverHosts": ["43.92.115.72"],
+      "keyRvas": { "key1": "0x53155E8", "key2": "0x53155F0", "flag": "0x530FE40" }
+    },
+    {
+      "id": "china",
+      "label": "China",
+      "shortLabel": "CN",
+      "timeZone": "CST / UTC+8 (Beijing)",
+      "playerBase": "Mainland China",
+      "gamePort": 5341,
+      "keyRvas": null,
+      "keySource": "traffic"
+    }
+  ]
+}

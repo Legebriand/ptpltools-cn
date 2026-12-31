@@ -35,6 +35,7 @@ const HELP = `
   --port <port>          远端 relay 端口，默认 9443
   --token <token>        与 relay 相同的鉴权 token；也可用 PP_TUNNEL_TOKEN
   --process <name>       进程名，可重复；默认 PetitPlanet
+  --region <id>          游戏区服：america | europe | asia | tw-hk-mo | china（china 从流量推导 K0）
   --process-id <pid>     直接指定进程 PID（测试/特殊场景），可重复
   --game-port <port>     额外常驻的 UDP 目的端口，可重复；会与 --bootstrap-port 合并
   --bootstrap-port <port> 常驻的目的端口守卫，默认 5341；可重复
@@ -272,8 +273,8 @@ function makeFilter(processPorts, destinationPorts) {
 async function main() {
   const args = {
     server: null, port: 9443, token: process.env.PP_TUNNEL_TOKEN || null,
-    processNames: ['PetitPlanet'], processIds: [], gamePorts: [], bootstrapPorts: [5341], udpPorts: [],
-    refreshMs: 750, remoteStatusMs: 5000, helper: DEFAULT_HELPER,
+    processNames: ['PetitPlanet'], processIds: [], gamePorts: [], bootstrapPorts: [], noBootstrap: false, udpPorts: [],
+    region: null, refreshMs: 750, remoteStatusMs: 5000, helper: DEFAULT_HELPER,
     plain: false, tlsCa: null, tlsServerName: null, tlsInsecure: false,
     help: false,
   };
@@ -289,10 +290,11 @@ async function main() {
     else if (arg === '--port') args.port = parsePort(next(), '--port');
     else if (arg === '--token') args.token = next();
     else if (arg === '--process') args.processNames.push(next().replace(/\.exe$/i, ''));
+    else if (arg === '--region') args.region = next();
     else if (arg === '--process-id') args.processIds.push(Number(next()));
     else if (arg === '--game-port') args.gamePorts.push(parsePort(next(), '--game-port'));
     else if (arg === '--bootstrap-port') args.bootstrapPorts.push(parsePort(next(), '--bootstrap-port'));
-    else if (arg === '--no-bootstrap') args.bootstrapPorts = [];
+    else if (arg === '--no-bootstrap') { args.bootstrapPorts = []; args.noBootstrap = true; }
     else if (arg === '--udp-port') args.udpPorts.push(parsePort(next(), '--udp-port'));
     else if (arg === '--refresh-ms') args.refreshMs = Number(next());
     else if (arg === '--remote-status-ms') args.remoteStatusMs = Number(next());
@@ -319,12 +321,34 @@ async function main() {
   if (args.processIds.some((id) => !Number.isInteger(id) || id <= 0)) {
     throw new Error('--process-id 必须是正整数');
   }
+  let regionProfile = null;
+  if (args.region) {
+    try {
+      const data = JSON.parse(fs.readFileSync(path.resolve(HEREDIR, '..', 'server', 'data', 'regions.json'), 'utf8'));
+      const raw = String(args.region).trim().toLowerCase();
+      regionProfile = (data.regions || []).find((r) => r && (
+        String(r.id).toLowerCase() === raw
+        || (raw === 'na' && r.id === 'america')
+        || (raw === 'eu' && r.id === 'europe')
+        || (raw === 'tw/hk/mo' && r.id === 'tw-hk-mo')
+      )) || null;
+      if (regionProfile) args.region = regionProfile.id;
+    } catch { /* fall through to error below */ }
+    if (!regionProfile) throw new Error(`未知 region: ${args.region}`);
+  }
+  if (!args.noBootstrap && !args.bootstrapPorts.length) {
+    args.bootstrapPorts = [regionProfile && Number.isFinite(Number(regionProfile.gamePort))
+      ? Number(regionProfile.gamePort) : 5341];
+  }
   args.processNames = [...new Set(args.processNames)];
   args.processIds = [...new Set(args.processIds)];
   args.gamePorts = [...new Set(args.gamePorts)];
   args.bootstrapPorts = [...new Set(args.bootstrapPorts)];
   args.udpPorts = [...new Set(args.udpPorts)];
 
+  if (regionProfile) {
+    console.log(`[proxy] region=${regionProfile.label} (${regionProfile.id}) port=${regionProfile.gamePort}`);
+  }
   let tunnel = null;
   let keyPollAt = 0;
   let lastKeySig = '';
@@ -334,13 +358,26 @@ async function main() {
   // runs elevated, so it can read that table straight from the game process
   // and hand it to the relay for packet decoding.
   const pumpGameKey = async () => {
+    // Manual key lock (Import-Key / web key import): never push live keys.
+    try {
+      const mf = path.resolve(HEREDIR, '..', 'server', 'key-mode.json');
+      if (fs.existsSync(mf) && JSON.parse(fs.readFileSync(mf, 'utf8')).manual === true) return;
+    } catch { /* ignore */ }
+    // Regions without keyRvas (e.g. china) run under process protection that
+    // blocks ReadProcessMemory; the relay derives K0 from cmd 102 traffic.
+    if (regionProfile && !(regionProfile.keyRvas && regionProfile.keyRvas.key1)) return;
     if (closed || Date.now() - keyPollAt < 2000) return;
     keyPollAt = Date.now();
     try {
       const script = path.join(HEREDIR, 'helpers', 'read-key.ps1');
-      const { stdout } = await execFileAsync('powershell', [
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
-      ], { windowsHide: true, timeout: 15000 });
+      const psArgs = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script];
+      const procName = args.processNames[0] || 'PetitPlanet';
+      psArgs.push('-ProcessName', procName);
+      const rvas = regionProfile && regionProfile.keyRvas;
+      if (rvas && rvas.key1) psArgs.push('-Key1Rva', String(rvas.key1));
+      if (rvas && rvas.key2) psArgs.push('-Key2Rva', String(rvas.key2));
+      if (rvas && rvas.flag) psArgs.push('-FlagRva', String(rvas.flag));
+      const { stdout } = await execFileAsync('powershell', psArgs, { windowsHide: true, timeout: 15000 });
       const line = String(stdout).trim().split(/\r?\n/).filter(Boolean).pop();
       if (!line) return;
       const info = JSON.parse(line);

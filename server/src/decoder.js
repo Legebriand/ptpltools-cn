@@ -22,7 +22,8 @@ import { KcpStream } from './kcp.js';
 import { decodeMessage, summarize } from './proto.js';
 import { parseDeep, pfield, pfields, numOf, readTransform, readVarintBig, varintBigOf } from './deep.js';
 import { buildFrame, buildHead, pbVarint, pbMessage, pbBytes, writeVarint } from './proto-build.js';
-import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot } from './catalog.js';
+import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf } from './catalog.js';
+import { detectRegion, getRegion, defaultRegion } from './regions.js';
 import {
   messageForCmd, shortMessageName, summarizeSchema, decodeSchema, validateMessageBody,
   isGloballyEscapedRetcode, isEscapeRetcode,
@@ -76,11 +77,55 @@ function loadKeyFile(file) {
   }
 }
 
+const BOOTSTRAP_KEY_FILE = path.join(HEREDIR, '..', 'data', 'xor-bootstrap-key.bin');
+function loadBootstrapKey(file) {
+  const key = loadKeyFile(file);
+  return key && key.length === 4096 ? key : null;
+}
+
 export function xorKeystream(buf, key) {
   if (!key || !key.length) return buf;
   const out = Buffer.allocUnsafe(buf.length);
   const n = key.length;
   for (let i = 0; i < buf.length; i += 1) out[i] = buf[i] ^ key[i % n];
+  return out;
+}
+
+/**
+ * Map per-entity sizeScale (EntityData field 20) to size stars 1..3.
+ * Matches GalleryModule.GetStarLevelBySizeScale (BScaleStarCfg): <=3 -> 1, <=52 -> 2, else 3.
+ * Independent of species rarity. Returns null when sizeScale is missing or non-positive.
+ * @param {number|null|undefined} scale raw sizeScale double
+ * @returns {number|null} size star 1, 2, 3 or null
+ */
+export function sizeStarFromScale(scale) {
+  if (scale === null || scale === undefined) return null;
+  const s = Number(scale);
+  if (!Number.isFinite(s) || s <= 0) return null;
+  if (s <= 3) return 1;
+  if (s <= 52) return 2;
+  return 3;
+}
+
+function summarizeEntityWireFields(m) {
+  const out = {};
+  for (const e of m || []) {
+    if (!e || !Number.isFinite(e.f)) continue;
+    const key = String(e.f);
+    let val = null;
+    if (e.w === 0) {
+      val = e.v > Number.MAX_SAFE_INTEGER ? String(e.v) : Number(e.v);
+    } else if (e.w === 1) {
+      val = Number.isFinite(e.d) ? e.d : String(e.d);
+    } else if (e.w === 5) {
+      val = e.f32;
+    } else {
+      val = 'len:' + (Number(e.len) || 0) + 'B';
+    }
+    if (out[key] === undefined) out[key] = val;
+    else if (Array.isArray(out[key])) out[key].push(val);
+    else out[key] = [out[key], val];
+  }
   return out;
 }
 
@@ -194,8 +239,54 @@ function rawFields(buf) {
 // the target objGUID (3) and at least one posInList Pos entry (14). Other tool
 // swings share cmd 125 but omit posInList, so never let them overwrite the
 // capture template.
+const SHELL_GATHER_IDS = new Set([42014, 42015, 42016, 42017, 42018]);
+const CORAL_BRANCH_IDS = new Set([42017, 42018]);
+const MUSHROOM_GATHER_IDS = new Set([50130, 50131, 50132, 50138, 50139]);
+// Weed plant configIds (all have entityType 3 rows; rule: zh name ends with 杂草株
+// or equals 杂草 / ends with 普通杂草): 杂草 50000, 杂草株 50107-50110 & 50263-50266,
+// 普通杂草 50111-50124, 黄杂草株 50276-50279, 蓝杂草株 50280-50283 (31 ids total).
+// Verified from live 5001: island wildgrass entities are cfg 50276 (黄杂草株, type 3),
+// harvested guids sit in 44953..45057 and yield item 50000. 伴生草/粟杂草 excluded.
+const WEED_GATHER_IDS = new Set([
+  50000,
+  50107, 50108, 50109, 50110,
+  50111, 50112, 50113, 50114, 50115, 50116, 50117, 50118, 50119, 50120, 50121, 50122, 50123, 50124,
+  50263, 50264, 50265, 50266,
+  50276, 50277, 50278, 50279, 50280, 50281, 50282, 50283,
+]);
+
+// A cmd 125 ground-dig / pit-fill swing is NOT a creature capture. Real capture
+// requests carry a single f14 posInList cell and a non-shovel tool, whereas
+// shovel pit digs carry 20+ f14 grid cells or f2=shovel(5628)/axe(796).
+function isDigGrid125(fields) {
+  if (!Array.isArray(fields) || !fields.length) return false;
+  let cellCount = 0;
+  for (const e of fields) {
+    if (!e) continue;
+    if (e.f === 14) cellCount += 1;
+    if (e.f === 2) {
+      const raw = Buffer.isBuffer(e.raw) ? e.raw : Buffer.from(String(e.raw || ''), 'hex');
+      if (raw.length >= 2 && raw[0] === 0x10) {
+        let val = 0, shift = 0, ok = false;
+        for (let i = 1; i < raw.length && i <= 9; i += 1) {
+          val += (raw[i] & 0x7f) * Math.pow(2, shift);
+          shift += 7;
+          if ((raw[i] & 0x80) === 0) { ok = true; break; }
+        }
+        if (ok && (val === 5628 || val === 796)) return true;
+      }
+    }
+  }
+  return cellCount > 4;
+}
 function isValidCaptureTemplate(fields) {
   if (!Array.isArray(fields) || !fields.length) return false;
+  if (isDigGrid125(fields)) return false;
+  // Tool swings (chop/mine) carry drop-cell span fields f4..f7 and trailing f16;
+  // never let them poison the creature-capture template.
+  for (const e of fields) {
+    if (e && (e.f === 16 || e.f === 4)) return false;
+  }
   let hasPlay = false, hasObj = false, hasPos = false;
   for (const e of fields) {
     if (!e) continue;
@@ -209,7 +300,7 @@ function isValidCaptureTemplate(fields) {
 }
 
 const SEMANTIC_CMDS = new Set([
-  5001, 5015, 5017, 5018, 10327, 10328, 920, 150, 8967, 10337, 108, 4329, 4314, 4318,
+  5001, 5004, 5005, 5015, 5017, 5018, 10327, 10328, 920, 150, 8967, 10337, 108, 4329, 4314, 4318,
   4589, 4590, 125, 124, 22, 34, 364, 1670, 3403, 1631, 3931, 178, 317, 366,
   3901, 3902, 909,
 ]);
@@ -230,6 +321,7 @@ function emptySemantic() {
 function emptyAutoCapture() {
   return {
     enabled: false,
+    skipCommon: false,    // ignore normal-quality (rarity 1) species in auto capture
     intervalMs: 30,       // legacy floor; the governor gates the real cadence
     paceMs: 0,            // last rate-limit backoff (display)
     running: true,
@@ -262,6 +354,25 @@ function emptyAutoCapture() {
   };
 }
 
+/** Effective pipeline depth from user depth capped by server callLimitMap. */
+/** Derived best species rarity (1..3) from a Set of species configId strings. */
+function bestSpeciesRarityOf(speciesSet) {
+  let best = 0;
+  for (const key of speciesSet) {
+    const info = creatureInfo(Number(key));
+    const r = info && info.rarity ? Number(info.rarity) : 0;
+    if (r > best) best = r;
+  }
+  return best > 0 ? best : null;
+}
+
+function effectiveDepthOf(ac) {
+  const limit = Number(ac.configLimit);
+  let limitCap = ac.maxDepth;
+  if (Number.isFinite(limit) && limit > 0) limitCap = Math.max(1, Math.min(ac.maxDepth, Math.floor(limit)));
+  return Math.max(1, Math.min(ac.depth, ac.maxDepth, limitCap));
+}
+
 function emptyAutoEat() {
   return {
     enabled: false,
@@ -274,6 +385,15 @@ function emptyAutoEat() {
     pendingGuid: null,
     preparedGuid: null,
     preparedAt: 0,
+    quickbarAckAt: 0,
+    quickbarRetries: 0,
+    eatRetries: 0,
+    threshold: 5,
+    failCount: 0,
+    offUntil: 0,
+    pendingCur: 0,
+    pendingSentAt: 0,
+    useTemplateNext: false,
   };
 }
 
@@ -374,6 +494,14 @@ export function createDecoder(options = {}) {
   const verbose = options.verbose === true;
   let key = options.key || (options.keyFile === null ? null
     : loadKeyFile(options.keyFile || path.join(HEREDIR, '..', 'keys-key1.bin')));
+  let keySource = 'none';
+  if (key) keySource = options.key ? 'option' : 'file';
+  let manualKeyLock = options.manualKeyLock === true;
+  if (manualKeyLock && key) keySource = 'manual';
+  let bootstrapKey = null;
+  if (options.bootstrapKey) bootstrapKey = Buffer.from(options.bootstrapKey);
+  else if (options.bootstrapKeyFile !== null) bootstrapKey = loadBootstrapKey(options.bootstrapKeyFile || BOOTSTRAP_KEY_FILE);
+  let derivedK0 = false;
   const streams = {
     c2s: new KcpStream('c2s'),
     s2c: new KcpStream('s2c'),
@@ -396,6 +524,7 @@ export function createDecoder(options = {}) {
   const commandSchemas = new Map(); // cmdId -> decode(body) => partial semantic update
 
   // ---- debug mode ----------------------------------------------------
+  let packetCaptureSizeBytes = -1;
   const debugInfo = {
     enabled: false,
     tracePackets: false,
@@ -413,6 +542,9 @@ export function createDecoder(options = {}) {
       autoRefresh: { at: 0, reason: 'idle', detail: '' },
     },
   };
+  const DEBUG_LOG_FILE = options.debugLogFile === undefined
+    ? path.join(HEREDIR, '..', 'debug.log')
+    : options.debugLogFile;
   function dlog(cat, msg, data, level = 'debug') {
     if (!debugInfo.enabled) return;
     const entry = { at: Date.now(), seq: ++debugInfo.seq, cat, level, msg };
@@ -421,6 +553,18 @@ export function createDecoder(options = {}) {
     if (debugInfo.logs.length > debugInfo.maxLogs) {
       debugInfo.logs.splice(0, debugInfo.logs.length - debugInfo.maxLogs);
       debugInfo.dropped += 1;
+    }
+    if (DEBUG_LOG_FILE) {
+      try {
+        try {
+          if (fs.existsSync(DEBUG_LOG_FILE) && fs.statSync(DEBUG_LOG_FILE).size > 8 * 1024 * 1024) {
+            fs.writeFileSync(DEBUG_LOG_FILE, '', 'utf8');
+          }
+        } catch { /* ignore size check errors */ }
+        const line = new Date(entry.at).toISOString() + ' [' + entry.cat + ']'
+          + (entry.level !== 'debug' ? ' (' + entry.level + ')' : '') + ' ' + msg + '\n';
+        fs.appendFileSync(DEBUG_LOG_FILE, line, 'utf8');
+      } catch { /* file mirroring is best-effort */ }
     }
   }
   function ddecision(kind, reason, detail = '') {
@@ -536,13 +680,22 @@ export function createDecoder(options = {}) {
   let playerEntityId = null;
   let playerGuid = null;
   let sceneEntities = 0;
+  let serverHost = null;
+  let serverPort = null;
+  let configuredRegionId = options.region ? (getRegion(options.region)?.id || options.region) : null;
+  let regionMismatchLogged = '';
   // Best-effort cache of the extracted session state so restarting the relay
   // mid-game doesn't lose creatures/templates (the game only sends cmd 5001
   // when it enters a scene).
+  const EVIDENCE_FILE = options.evidenceFile === undefined
+    ? path.join(HEREDIR, '..', 'capture-evidence.jsonl')
+    : options.evidenceFile;
   const STATE_FILE = options.stateFile === undefined
     ? path.join(HEREDIR, '..', 'state-cache.json')
     : options.stateFile;
   let stateDirty = false;
+  let evidenceWriteErrors = 0;
+  const recentRemovedCreatures = [];
   let lastStateSave = 0;
 
   const autoCapture = emptyAutoCapture();
@@ -635,7 +788,6 @@ export function createDecoder(options = {}) {
     totalCaught: 0,
     shinyCount: 0,
     fishKingCount: 0,
-    bestRarity: 0,
     species: new Set(),
   };
   // Protocol drift / shadow-schema diagnostics.
@@ -651,6 +803,15 @@ export function createDecoder(options = {}) {
   const quickFoodSlots = new Map(); // slot index -> { guid, at } (s2c cmd 3931 FoodQuickBarNotify)
   const badFoodUntil = new Map(); // guid -> ms; rejected with retcode 601, skip for a while
   let attackTemplate = null;      // raw field chunks of a real c2s cmd 125
+  const dailyLearnedSamples = new Map(); // cmdId(number) -> Set(bodyHex), persisted
+  const dailyCodexCache = new Map(); // subType -> Map(level -> takenBool)
+  let dailyExpressCache = null;
+  let dailyChefLevelCache = 0;
+  // Learned real c2s tool-swing templates (chop / mine), kept separate from capture.
+  const learnedSwingTemplates = []; // [{ kind, isShovel, f2, f4..f7, f11, f16, f14Offsets, f15Offsets, learnedAt }]
+  let lastMoveReportAt = 0;        // timestamp of last real client PlayMoveReq (cmd 150)
+
+  let insectAttackTemplate = null; // last real insect-net capture request (tool 236)
   let attackTemplateAt = 0;
   // Scene refresh: cmd 902 enters the small "home/visit" scene, then a second
   // cmd 902 returns to the creature scene; the server answers each with cmd 5001
@@ -745,6 +906,82 @@ export function createDecoder(options = {}) {
     if (gatherLog.length > 120) gatherLog.shift();
   };
   const autoGather = emptyAutoGather();
+  const shellGather = {
+    enabled: false,
+    includeShells: true,
+    includeCorals: true,
+    teleport: true,
+    catchSea: false,
+    batch990: true,
+    batch990Sent: 0,
+    rangeM: 120,
+    standoffM: 1.6,
+    gatherRangeM: 4,
+    settleMs: 350,
+    idleRestoreMs: 4000,
+    batchMax: 2,
+    intervalMs: 450,
+    teleports: 0, attempts: 0, picked: 0, seaAttempts: 0, seaCaught: 0, refused: 0, timeouts: 0,
+    pendPick: new Map(),
+    backOff: new Map(),
+    seekCd: new Map(),
+    nextAt: 0,
+    lastError: null, lastRet: null,
+    seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
+  const mushroomGather = {
+    enabled: false,
+    includeMushrooms: true,
+    includeWeeds: true,
+    teleport: true,
+    use992Prefix: true,
+    rangeM: 120,
+    standoffM: 1.6,
+    gatherRangeM: 4,
+    settleMs: 350,
+    idleRestoreMs: 4000,
+    interactDelayMs: 300,
+    batchMax: 2,
+    intervalMs: 500,
+    teleports: 0, attempts: 0, mushroomPicked: 0, weedPicked: 0, refused: 0, timeouts: 0,
+    pend: new Map(),
+    backOff: new Map(),
+    seekCd: new Map(),
+    nextAt: 0,
+    lastError: null, lastRet: null,
+    seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
+  const lootPickup = {
+    enabled: false,
+    teleport: true,
+    ignoreDropped: true,
+    rangeM: 120,
+    gatherRangeM: 6.5,
+    standoffM: 1.4,
+    settleMs: 350,
+    idleRestoreMs: 4000,
+    intervalMs: 300,
+    batchMax: 3,
+    filterText: '',
+    teleports: 0, attempts: 0, picked: 0, refused: 0, timeouts: 0,
+    pend: new Map(),
+    backOff: new Map(),
+    seekCd: new Map(),
+    nextAt: 0,
+    lastError: null, lastRet: null,
+    seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
+  const otherPlayers = new Map(); // uid(str) -> { uid, name, lastSeen, entityId }
+  const multiGuard = {
+    enabled: true,        // 多人同岛保护默认开启：检测到同岛其他玩家立即关闭所有自动化
+    radiusM: 0,           // 0 = 全岛/全场景；>0 只统计该半径米数内（需位置已知）的其他玩家
+    tripped: false,
+    trippedAt: 0, lastTriggerAt: 0, triggerCount: 0,
+    overrideSig: '',       // 风险确认后针对当前这批玩家 UID 签名的临时放行签名（玩家变化自动失效）
+    prevFlags: null,
+    stoppedLabels: [],
+    nextScanAt: 0,
+  };
   const autoWater = emptyAutoWater();
   let headState = { clientSequenceId: 0, rpcId: 0 };
   const eventLog = [];            // small ring of recent auto-capture / eat events
@@ -757,6 +994,7 @@ export function createDecoder(options = {}) {
       if (!rec.rarity) rec.rarity = info.rarity || null;
       if (!rec.name || String(rec.name).startsWith('#')) rec.name = info.name;
     }
+    if (!rec.nameZh) rec.nameZh = (info && info.nameZh) || nameZhOf(rec.configId) || null;
     captureLog.push(rec);
     if (captureLog.length > 160) captureLog.shift();
   };
@@ -871,12 +1109,28 @@ export function createDecoder(options = {}) {
     };
   }
 
+  const resolveCurrentRegion = () => {
+    const hint = configuredRegionId ? getRegion(configuredRegionId) : null;
+    const detected = detectRegion({ uid: playerUid, host: serverHost, port: serverPort });
+    if (detected) {
+      if (hint && hint.id !== detected.id && regionMismatchLogged !== detected.id) {
+        regionMismatchLogged = detected.id;
+        pushEvent('session', `detected ${detected.label} server but config region is ${hint.label}; using ${detected.label}`);
+      }
+      return { ...detected, configuredId: hint ? hint.id : null, source: 'detected' };
+    }
+    if (hint) return { ...hint, configuredId: hint.id, source: 'configured' };
+    const fallback = defaultRegion() || { id: 'unknown', label: 'Unknown', timeZone: '' };
+    return { ...fallback, configuredId: null, source: 'default' };
+  };
+
   const setPlayerUid = (uid) => {
     if (uid === null || uid === undefined) return;
     const prevUid = playerUid;
     if (prevUid !== null && prevUid !== undefined && Number(prevUid) !== Number(uid)) {
-      // Account switched: cached bag / quickbar / learned cook groups belong to
-      // the previous account and are not valid on the server anymore.
+      // Account/region switched: cached bag, quickbar, shop lists, cook groups,
+      // entities and pending captures belong to the previous connection and are
+      // not valid on the new server anymore. Learned protocol templates stay.
       const hadBag = itemBag.size;
       itemBag.clear();
       removedBagGuids.clear();
@@ -897,18 +1151,50 @@ export function createDecoder(options = {}) {
       const wasAutoCook = autoCook.enabled;
       Object.assign(autoCook, emptyAutoCook(), { enabled: wasAutoCook });
       if (cookAnywhere.pending) cookAnywhere.pending = null;
+      const wasAutoCapture = autoCapture.enabled;
+      const keepGovernor = autoCapture.governorMs;
+      const keepDepth = autoCapture.depth;
+      Object.assign(autoCapture, emptyAutoCapture(), {
+        enabled: wasAutoCapture, governorMs: keepGovernor, depth: keepDepth,
+      });
+      autoEat.pendingUntil = 0;
+      autoEat.pendingGuid = null;
+      autoEat.preparedGuid = null;
+      autoEat.preparedAt = 0;
+      creatures.clear();
+      entities.clear();
+      attempted.clear();
+      ghostStrikes.clear();
+      gatherNodes.clear();
+      gatherAttempted.clear();
+      cookStoves.clear();
+      autoGather.pending = null;
+      autoWater.pending = null;
+      refreshBodies.clear();
+      refreshBodies.set(10030, Buffer.from('08a44e10adc604', 'hex'));
+      refreshBodies.set(10000040, Buffer.from('08a54e10b1c704', 'hex'));
+      playerPos = null;
+      lastMoveReportAt = 0;
+      playerEntityId = null;
+      playerGuid = null;
+      sceneEntities = 0;
+      semantic.sceneId = null;
+      counters.sceneId = null;
+      lastCreatureSceneId = null;
+      auxSceneId = 10030;
+      regionMismatchLogged = '';
       stateDirty = true;
-      dlog('session', `player account changed ${prevUid} -> ${uid}; cleared ${hadBag} cached bag item(s)`, {
+      dlog('session', `player account changed ${prevUid} -> ${uid}; cleared ${hadBag} cached bag item(s) and stale session state`, {
         prevUid, uid, hadBag,
       }, 'warn');
-      pushEvent('session', 'account changed - cleared cached bag from previous account');
+      pushEvent('session', `account/region changed (${prevUid} -> ${uid}) - cleared previous bag and session state`);
     }
     playerUid = uid;
     counters.playerUid = uid;
     for (const e of entities.values()) {
       if (e.uid === uid) {
         playerEntityId = e.id;
-        if (e.x !== null) playerPos = { x: e.x, y: e.y, z: e.z };
+        if (e.x !== null && Date.now() - lastMoveReportAt > 15000) playerPos = { x: e.x, y: e.y, z: e.z };
       }
     }
   };
@@ -929,7 +1215,7 @@ export function createDecoder(options = {}) {
     e.lastSeen = Date.now();
     if (e.uid !== null && playerUid !== null && e.uid === playerUid) {
       playerEntityId = e.id;
-      if (e.x !== null) playerPos = { x: e.x, y: e.y, z: e.z };
+      if (e.x !== null && Date.now() - lastMoveReportAt > 15000) playerPos = { x: e.x, y: e.y, z: e.z };
     }
     // creature entities are keyed by the same guid/id: keep their position fresh
     const cr = creatures.get(e.id);
@@ -968,7 +1254,7 @@ export function createDecoder(options = {}) {
     const patch = { x: tr.pos.x, y: tr.pos.y, z: tr.pos.z };
     if (tr.yaw !== null) patch.yaw = tr.yaw;
     const e = upsertEntity(id, { ...patch, ...(extra || {}) });
-    if (id !== null && playerEntityId !== null && String(id) === playerEntityId && e) {
+    if (id !== null && playerEntityId !== null && String(id) === playerEntityId && e && Date.now() - lastMoveReportAt > 15000) {
       playerPos = { x: e.x, y: e.y, z: e.z };
     }
   };
@@ -1027,14 +1313,29 @@ export function createDecoder(options = {}) {
     }
     const plane = pfield(f4.m, 101);
     if (plane && plane.m) {
-      const px = numOf(pfield(plane.m, 1), 0);
-      const pz = numOf(pfield(plane.m, 2), 0);
-      const dir = numOf(pfield(plane.m, 3), 0);
-      if (typeof px === 'number' && typeof pz === 'number') {
-        return { x: px / 100, y: 0, z: pz / 100, yaw: null, plane: { x: px, y: pz, dir: dir || 0 } };
+      const gx = numOf(pfield(plane.m, 1), 0);
+      const gz = numOf(pfield(plane.m, 2), 0);
+      const layer = numOf(pfield(plane.m, 3), 1);
+      if (typeof gx === 'number' && typeof gz === 'number') {
+        // f4.f101 holds planting-grid cell {gx, gz, layer}, NOT centimetres:
+        // world x = (gx - 989)*0.3 + 47.4, world z = (gz - 509)*0.3 + 28.2
+        // (petit-pro flower.pos_for_cell: origin (990,510), bias (-1,-1), step 0.3m).
+        const wx = Math.round(((gx - 989) * 0.3 + 47.4) * 1000) / 1000;
+        const wz = Math.round(((gz - 509) * 0.3 + 28.2) * 1000) / 1000;
+        return { x: wx, y: 0, z: wz, yaw: null, plane: { x: gx, y: gz, dir: layer || 1 } };
       }
     }
     return null;
+  };
+
+  // EntityData f20 is sizeScale as fixed64 double; keep raw source on the entity
+  // and derive sizeStar via sizeStarFromScale when projecting to views.
+  const readSizeScale = (m) => {
+    const e = pfield(m, 20);
+    if (!e || e.w !== 1) return null;
+    const v = Number(numOf(e, NaN));
+    if (!Number.isFinite(v) || v <= 0) return null;
+    return Math.round(v * 10000) / 10000;
   };
 
   // Build a creature record from one EntityData message (cmd 5001 scene
@@ -1053,7 +1354,7 @@ export function createDecoder(options = {}) {
       configId: numOf(pfield(dropE.m, 1)),
       count: numOf(pfield(dropE.m, 2), 0),
     } : null;
-    return {
+    const rec = {
       guid: String(guid),
       configId,
       type,
@@ -1067,17 +1368,29 @@ export function createDecoder(options = {}) {
       // Extra EntityData metadata (decomp schema v1: fields 14/21/44/46/61).
       outConfigId: numOf(pfield(m, 14)),
       isAllowedPickup: (numOf(pfield(m, 21), 0) || 0) !== 0,
+      sizeScale: readSizeScale(m),
       dropItem,
       colorId: numOf(pfield(m, 46), 0) || 0,
       isFishKing: (numOf(pfield(m, 61), 0) || 0) !== 0,
       outDataMap: readUintMap(m, 11),
       lastSeen: Date.now(),
     };
+    Object.defineProperty(rec, 'entityWire', { value: summarizeEntityWireFields(m), enumerable: false });
+    return rec;
+
   };
 
   // Classify a scene entity into an auto-gather category. Type 101 alone is
   // far too broad (furniture and decor are type 101 too), so floor items must
   // also be pickup-flagged or carry a drop payload.
+  const STAR_SHOOTING_CONFIGS = new Set([25036]);
+  const STAR_DRIFTING_CONFIGS = new Set([25037, 25038, 25040, 25041]);
+  const starCategoryFor = (type, configId, name) => {
+    const nm = String(name || '').trim().toLowerCase();
+    if (STAR_SHOOTING_CONFIGS.has(Number(configId)) || (Number(type) === 44 && (nm === 'shooting star' || nm === '飞流星'))) return 'shooting-star';
+    if (STAR_DRIFTING_CONFIGS.has(Number(configId)) || (Number(type) === 18 && (nm === 'drifting star' || nm === '漂流星'))) return 'drifting-star';
+    return null;
+  };
   const GATHER_CATEGORY_BY_TYPE = {
     1: 'tree', 8: 'tree',        // trees / wood nodes (type 8 without flowerInfo)
     15: 'mineral',               // Stone / Iron / Quartz / Goldflux deposits
@@ -1096,6 +1409,8 @@ export function createDecoder(options = {}) {
     const cfg = resolveEntityCfg(numOf(pfield(m, 3)), type);
     const shellName = !!(cfg && SHELL_NAME_RE.test(cfg.name || ''));
     if (flowerInfo && flowerInfo.m) return 'plant';
+    const entityConfigId = numOf(pfield(m, 3));
+    if (entityConfigId !== null && SHELL_GATHER_IDS.has(Number(entityConfigId)) && !droppedByPlayer) return 'shell';
     // Placed furniture/decor is also type 101 and often isAllowedPickup, so
     // the pickup flag alone is NOT enough: true loot carries a drop payload,
     // was dropped by a player, or has a drop source type (909 overrides this).
@@ -1116,7 +1431,7 @@ export function createDecoder(options = {}) {
     if (guid === null || type === null || configId === null) return null;
     const cfg = resolveEntityCfg(configId, type);
     const kind = cfg ? cfg.kind : '';
-    const category = gatherCategoryOf(type, kind, m) || forceCategory;
+    const category = starCategoryFor(type, configId, cfg ? cfg.name : '') || gatherCategoryOf(type, kind, m) || forceCategory;
     if (!category) return null;
     const pos = readLocation(pfield(m, 4));
     const fi = pfield(m, 64);
@@ -1293,7 +1608,7 @@ export function createDecoder(options = {}) {
         const px = numOf(pfield(posMsg.m, 1), 0);
         const py = numOf(pfield(posMsg.m, 2), 0);
         const pz = numOf(pfield(posMsg.m, 3), 0);
-        if (typeof px === 'number' && typeof pz === 'number') playerPos = { x: px, y: py || 0, z: pz };
+        if (typeof px === 'number' && typeof pz === 'number' && Date.now() - lastMoveReportAt > 15000) playerPos = { x: px, y: py || 0, z: pz };
       }
     }
     const ed = pfield(f, 5);
@@ -1305,6 +1620,10 @@ export function createDecoder(options = {}) {
       attempted.clear();       // guids are all new after a full scene rebuild
       ghostStrikes.clear();
       gatherNodes.clear();     // scene resources are rebuilt too
+      shellGatherResetForScene();
+      mushroomGatherResetForScene();
+      lootPickupResetForScene();
+      otherPlayers.clear();
       gatherAttempted.clear();
       cookStoves.clear();
       autoGather.pending = null;
@@ -1434,6 +1753,11 @@ export function createDecoder(options = {}) {
   const removeCreature = (guid) => {
     const key = String(guid);
     ghostStrikes.delete(key);
+    const prevRemoved = creatures.get(key);
+    if (prevRemoved) {
+      recentRemovedCreatures.push({ at: Date.now(), rec: prevRemoved });
+      if (recentRemovedCreatures.length > 64) recentRemovedCreatures.shift();
+    }
     if (creatures.delete(key)) {
       attempted.delete(key);
       return true;
@@ -1490,6 +1814,56 @@ export function createDecoder(options = {}) {
     return autoCapture.acks.splice(idx, 1)[0];
   };
 
+  function buildEvidenceRecord(source, cfg, base, fieldsSummary, sizeScale, isFishKingFlag, rewardMeta) {
+    const info = creatureInfo(cfg);
+    const recMeta = base || {};
+    let reward = null;
+    if (rewardMeta) {
+      reward = {
+        starLevel: rewardMeta.starLevel ?? null,
+        colorVariantId: rewardMeta.colorVariantId ?? null,
+        itemGuid: rewardMeta.itemGuid || null,
+        countBefore: rewardMeta.countBefore ?? null,
+        countPost: rewardMeta.countPost ?? null,
+        shiny: !!rewardMeta.shiny,
+      };
+    }
+    return {
+      v: 1,
+      at: Date.now(),
+      source,
+      configId: Number(cfg) || null,
+      name: recMeta.name || (info && info.name) || null,
+      nameZh: nameZhOf(cfg) || recMeta.nameZh || null,
+      entityType: recMeta.type ?? null,
+      rarity: info && info.rarity ? Number(info.rarity) : null,
+      isFishKing: isFishKingFlag === true,
+      f61: fieldsSummary ? (fieldsSummary['61'] ?? null) : null,
+      sizeScale: sizeScale ?? null,
+      sizeStar: sizeStarFromScale(sizeScale),
+      colorId: recMeta.colorId ?? null,
+      outConfigId: recMeta.outConfigId ?? null,
+      outDataMap: recMeta.outDataMap || {},
+      dropItem: recMeta.dropItem || null,
+      entityFields: fieldsSummary || null,
+      reward,
+    };
+  }
+
+  function recordCaptureEvidence(entry) {
+    if (!EVIDENCE_FILE) return false;
+    try {
+      const curSize = fs.existsSync(EVIDENCE_FILE) ? fs.statSync(EVIDENCE_FILE).size : 0;
+      if (curSize > 4 * 1024 * 1024) fs.writeFileSync(EVIDENCE_FILE, '', 'utf8');
+      fs.appendFileSync(EVIDENCE_FILE, JSON.stringify(entry) + '\n', 'utf8');
+      return true;
+    } catch (error) {
+      // Evidence logging must never interrupt capture tracking; surface error count in state.
+      evidenceWriteErrors += 1;
+      return false;
+    }
+  }
+
   const checkCaptureConfirmed = (configId, record = null, rewardMeta = null) => {
     const pend = record || autoCapture.pending;
     if (!pend) return false;
@@ -1506,14 +1880,12 @@ export function createDecoder(options = {}) {
     const rewardCountPost = rewardMeta && Number.isFinite(Number(rewardMeta.countPost)) ? Number(rewardMeta.countPost) : null;
     const rewardItemGuid = rewardMeta && rewardMeta.itemGuid ? String(rewardMeta.itemGuid) : null;
     const isFishKing = pend.isFishKing === true;
-    const rarityNum = Number(rewardStars || (info && info.rarity) || 0) || 0;
     const speciesKey = String(pend.configId);
     const newSpecies = !collection.species.has(speciesKey);
     collection.species.add(speciesKey);
     collection.totalCaught += 1;
     if (shiny) collection.shinyCount += 1;
     if (isFishKing) collection.fishKingCount += 1;
-    if (rarityNum > collection.bestRarity) collection.bestRarity = rarityNum;
     // Shiny probe: record observed spawn color/out hints vs authoritative 364
     // reward (debug diagnostics only; never fabricates a shiny result).
     const spawnHint = (Number(pend.spawnColorId) > 0)
@@ -1567,6 +1939,7 @@ export function createDecoder(options = {}) {
     stateDirty = true;
     dlog('capture', `confirmed ${pend.name || pend.guid} (cfg ${pend.configId}, rpc ${pend.rpcId})`, { guid: pend.guid, left: creatures.size, governorMs: autoCapture.governorMs, depth: autoCapture.depth });
     pushEvent('capture', `captured ${shownName} (config ${pend.configId})`);
+    const sizeStar = sizeStarFromScale(pend.sizeScale);
     pushCaptureLog({
       ok: true,
       status: 'success',
@@ -1575,7 +1948,9 @@ export function createDecoder(options = {}) {
       configId: pend.configId,
       rpcId: pend.rpcId,
       icon: info?.icon || null,
-      rarity: rewardStars || (info?.rarity || null),
+      rarity: info && info.rarity ? Number(info.rarity) : null,
+      sizeScale: pend.sizeScale ?? null,
+      sizeStar,
       starLevel: rewardStars,
       shiny,
       colorVariantId,
@@ -1585,10 +1960,26 @@ export function createDecoder(options = {}) {
       isFishKing,
       newSpecies,
       detail: `config ${pend.configId} · rpc ${pend.rpcId}`
-        + (rewardStars ? ` · star ${rewardStars}` : '')
+        + (sizeStar ? ` · 体型 ${sizeStar}★` : '')
         + (rewardCountPost !== null ? ` · count ${rewardCountPost}` : '')
         + (isFishKing ? ' · Fish King' : ''),
     });
+    const evidenceBase = {
+      name: pend.name,
+      type: pend.entityType !== undefined ? pend.entityType : null,
+      colorId: pend.spawnColorId ?? null,
+      outConfigId: pend.spawnOutConfigId ?? null,
+      outDataMap: pend.spawnOutDataMap || {},
+    };
+    recordCaptureEvidence(buildEvidenceRecord(
+      'capture-confirmed',
+      pend.configId,
+      evidenceBase,
+      pend.entityWire || null,
+      pend.sizeScale,
+      pend.isFishKing,
+      rewardMeta,
+    ));
     return true;
   };
 
@@ -2164,6 +2555,25 @@ export function createDecoder(options = {}) {
     autoCook.lastRetcode = parsed.retcode;
     if (firstResponse) stateDirty = true;
     if (firstResponse) dlog('cook', `learned cook response cmd=${cmdId} retcode=${parsed.retcode}`, { cmdId, retcode: parsed.retcode });
+    if (parsed.retcode === 504) {
+      // 504 is a transient retry cooldown; handle backoff before global escape skips.
+      const detail = 'cook rejected retcode 504';
+      autoCook.pending = null;
+      autoCook.pendingAt = 0;
+      autoCook.pendingUntil = 0;
+      autoCook.failures += 1;
+      autoCook.lastError = detail;
+      if (typeof cookAnywhere === 'object' && cookAnywhere && cookAnywhere.pending) {
+        cookAnywhere.pending = null;
+        cookAnywhere.lastError = detail;
+      }
+      const backoff = Math.max(5000, Number(autoCook.intervalMs) || 0);
+      autoCook.nextAt = Math.max(autoCook.nextAt, now + backoff);
+      stateDirty = true;
+      dlog('cook', `cook rejected retcode 504; retry after ${backoff}ms`, { retcode: 504, backoffMs: backoff }, 'warn');
+      pushEvent('cook', detail);
+      return;
+    }
     if (parsed.retcode !== 0 && isEscapeRetcode(cmdId, parsed.retcode)) {
       dlog('cook', `cook response retcode=${parsed.retcode} is a global/escape retcode; ignoring without counting a failure`, {
         cmdId, retcode: parsed.retcode, req: parsed.req,
@@ -2353,6 +2763,7 @@ export function createDecoder(options = {}) {
   const trackFoodQuickBar = (body) => {
     const root = parseDeep(body);
     const now = Date.now();
+    const next = new Map();
     for (const e of pfields(root, 1)) {
       if (!e.m) continue;
       const idx = numOf(pfield(e.m, 1), 0);
@@ -2360,8 +2771,11 @@ export function createDecoder(options = {}) {
       if (gb === null) continue;
       const guid = gb.toString();
       if (!guid || guid === '0') continue;
-      quickFoodSlots.set(idx, { guid, at: now });
+      next.set(idx, { guid, at: now });
     }
+    quickFoodSlots.clear();
+    for (const [idx, slot] of next) quickFoodSlots.set(idx, slot);
+    stateDirty = true;
   };
 
   const validateInjectedBody = (cmdId, body) => {
@@ -2411,7 +2825,11 @@ export function createDecoder(options = {}) {
         } else {
           parts.push(f.raw);
         }
-      } else {
+      } else if (f.f < 100) {
+        // UseItemReq's food detail (field 100+) is optional and can contain
+        // item/position-specific data captured from the last manual eat.
+        // Replaying it for a different stack makes the server reject an
+        // otherwise valid food GUID.
         parts.push(f.raw);
       }
     }
@@ -2454,10 +2872,52 @@ export function createDecoder(options = {}) {
     return fallback;
   };
 
+  // Cooked meals use entity type 204 in entity-cfg.json. Detecting food by type
+  // means auto eat also works when the learned meal is not the one in the
+  // portable meal pack.
+  const FOOD_ENTITY_TYPE = 204;
+  const isFoodConfig = (configId) => {
+    const rows = ENTITY_CFG[String(configId)];
+    if (!rows || !rows.length) return false;
+    for (const r of rows) if (r && Number(r[1]) === FOOD_ENTITY_TYPE) return true;
+    return false;
+  };
+  const foodsInBag = () => {
+    const out = [];
+    for (const it of itemBag.values()) {
+      if (!it || it.count <= 0) continue;
+      if (!isFoodConfig(it.configId)) continue;
+      out.push(it);
+    }
+    out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    return out;
+  };
+
   const pickFoodCandidate = (now) => {
     const cfg = autoEat.food && autoEat.food.configId !== undefined && autoEat.food.configId !== null
       ? Number(autoEat.food.configId) : null;
-    const isBad = (g) => (badFoodUntil.get(g) || 0) > now;
+    const isBad = (g) => (badFoodUntil.get(String(g)) || 0) > now;
+    // Photon RealEatFood / Silent Eat iterates quickbar slots 0..2 in order.
+    for (let slotIdx = 0; slotIdx <= 2; slotIdx += 1) {
+      const slot = quickFoodSlots.get(slotIdx);
+      if (!slot || !slot.guid) continue;
+      const g = String(slot.guid);
+      const it = itemBag.get(g);
+      if (it && it.count <= 0) continue;
+      if (bagItemIsShiny(it)) continue;
+      if (isBad(g)) continue;
+      return { guid: g, configId: it ? it.configId : undefined, at: slot.at || 0, source: 'slot-' + slotIdx };
+    }
+    // Any real food in the bag is fair game; prefer the learned/config'd meal.
+    const foods = foodsInBag().filter((it) => !isBad(it.guid));
+    if (foods.length) {
+      if (cfg !== null) {
+        const match = foods.find((it) => Number(it.configId) === cfg);
+        if (match) return { guid: match.guid, configId: match.configId, at: match.at || 0, source: 'bag-preferred' };
+      }
+      const best = foods[0];
+      return { guid: best.guid, configId: best.configId, at: best.at || 0, source: 'bag-any' };
+    }
     if (cfg !== null) {
       // Strict target: only eat the configured meal (learned from the cook
       // result). Never silently fall back to a random quickbar/old food.
@@ -2471,27 +2931,38 @@ export function createDecoder(options = {}) {
       }
       if (bestBag) return bestBag;
       let bestQuick = null;
-      for (const slot of quickFoodSlots.values()) {
+      let activeUnknown = null;
+      for (const [idx, slot] of quickFoodSlots) {
         if (!slot || !slot.guid) continue;
         const g = slot.guid;
         const it = itemBag.get(g);
-        if (!it || it.configId !== cfg || it.count <= 0) continue;
         if (isBad(g)) continue;
-        if (!bestQuick || (slot.at || 0) > bestQuick.at) {
-          bestQuick = { guid: g, at: slot.at || 0, source: 'quick' };
+        if (it) {
+          if (it.configId !== cfg || it.count <= 0) continue;
+          if (!bestQuick || (slot.at || 0) > bestQuick.at) {
+            bestQuick = { guid: g, at: slot.at || 0, source: 'quick' };
+          }
+        } else if (!activeUnknown || idx < activeUnknown.idx) {
+          // Mid-session attach often misses the food stack's 1631 snapshot.
+          // Any food quickbar slot is worth trying: the server validates the
+          // GUID and a 1620/601 rejection blacklists it. Prefer slot 0.
+          activeUnknown = { guid: g, at: slot.at || 0, source: 'quick-active-' + idx, idx };
         }
       }
-      return bestQuick;
+      if (bestQuick) return bestQuick;
+      if (activeUnknown) return { guid: activeUnknown.guid, at: activeUnknown.at, source: activeUnknown.source };
+      return null;
     }
     let bestQuick = null;
-    for (const slot of quickFoodSlots.values()) {
+    for (const [idx, slot] of quickFoodSlots.entries()) {
       if (!slot || !slot.guid) continue;
       const g = slot.guid;
       const it = itemBag.get(g);
       if (it && it.count <= 0) continue;
+      if (cfg !== null && it && Number(it.configId) !== cfg) continue;
       if (isBad(g)) continue;
       if (!bestQuick || (slot.at || 0) > bestQuick.at) {
-        bestQuick = { guid: g, at: slot.at || 0, source: 'quick' };
+        bestQuick = { guid: g, configId: it ? it.configId : undefined, at: slot.at || 0, source: 'quick-' + idx };
       }
     }
     if (bestQuick) return bestQuick;
@@ -2602,7 +3073,22 @@ export function createDecoder(options = {}) {
       try { rapidSyncTick(); } catch (error) { rapidSync.lastError = error.message; }
       return;
     }
+    if (cmd === 5016 && direction === 's2c') {
+      // 0x1398 entity state update (tree/ore hit progress): record hit evidence.
+      try {
+        const root = parseDeep(frame.body);
+        const rec = pfield(root, 1);
+        const eid = rec && rec.m ? varintBigOf(pfield(rec.m, 1)) : null;
+        if (eid !== null) toolJobOnEntityUpdate(String(eid));
+      } catch { /* malformed 5016 */ }
+      return;
+    }
     if (cmd === 5017 && direction === 's2c') {
+      starEventOnRemoveBody(frame.body);
+      toolJobOnEntityRemove(frame.body);
+      shellGatherOnRemoveBody(frame.body);
+      mushroomGatherOnRemoveBody(frame.body);
+      lootPickupOnRemoveBody(frame.body);
       const removed = applyEntityRemoveNotify(frame.body);
       if (removed) dlog('capture', `5017 removed ${removed} creature(s)`, { removed, left: creatures.size });
       return;
@@ -2632,32 +3118,68 @@ export function createDecoder(options = {}) {
       }
       return;
     }
-    if (cmd === 150) { // item/tool world position (c2s)
+    if (cmd === 150) { // PlayMoveReq: f6 { f1:x, f2:y, f3:z } is the real client player position
       const root = parseDeep(frame.body);
       const f6 = pfield(root, 6);
       if (f6 && f6.m) {
         const x = numOf(pfield(f6.m, 1));
         const y = numOf(pfield(f6.m, 2));
         const z = numOf(pfield(f6.m, 3));
-        if (typeof x === 'number' && typeof z === 'number') counters.lastToolPos = { x, y, z };
+        if (typeof x === 'number' && typeof z === 'number') {
+          counters.lastToolPos = { x, y, z };
+          if (direction === 'c2s') {
+            playerPos = { x, y: typeof y === 'number' ? y : 0, z };
+            lastMoveReportAt = Date.now();
+          }
+        }
       }
       return;
     }
     if (cmd === 8967) { // player entity binding: f2 { f1: entityId, f2: uid }
+      // Multiplayer scene broadcasts include other players' bindings (e.g. after 5004
+      // OthersEnterSceneNotify). Only learn fallback uid before playerUid is known;
+      // never let another player's uid wipe playerGuid, gatherNodes and bag cache.
       const root = parseDeep(frame.body);
       const f2 = pfield(root, 2);
       if (f2 && f2.m) {
         const id = numOf(pfield(f2.m, 1));
         const uid = numOf(pfield(f2.m, 2));
-        if (uid !== null) setPlayerUid(uid);
+        if (uid !== null && playerUid === null) setPlayerUid(uid);
         if (id !== null && uid !== null) upsertEntity(id, { uid });
+        if (uid !== null && (playerUid === null || Number(uid) !== Number(playerUid))) multiGuardTouchPlayer(uid, null, id !== null ? String(id) : null);
       }
       return;
     }
-    if (cmd === 10337) { // input/action: carries the player uid in f2.f3
+    if (cmd === 10337) { // input/action: carries a player uid in f2.f3 (may be another player)
       const root = parseDeep(frame.body);
       const f2 = pfield(root, 2);
-      if (f2 && f2.m) setPlayerUid(numOf(pfield(f2.m, 3)));
+      if (f2 && f2.m) {
+        const u = numOf(pfield(f2.m, 3));
+        if (u !== null && playerUid === null) setPlayerUid(u);
+        else if (u !== null && (playerUid === null || Number(u) !== Number(playerUid))) multiGuardTouchPlayer(u, null, null);
+      }
+      return;
+    }
+    if (cmd === 5004 && direction === 's2c') { // OthersEnterSceneNotify: f1 PlayerSyncData
+      try {
+        const root = parseDeep(frame.body);
+        const w = pfield(root, 1);
+        if (w && w.m) {
+          const u = numOf(pfield(w.m, 1));
+          const nmE = pfield(w.m, 3);
+          if (u !== null) multiGuardTouchPlayer(u, nmE && nmE.txt ? nmE.txt : '', null, true);
+        }
+      } catch { /* malformed 5004 */ }
+      return;
+    }
+    if (cmd === 5005 && direction === 's2c') { // OthersLeaveSceneNotify: f1 = uid
+      const root = parseDeep(frame.body);
+      const u = numOf(pfield(root, 1));
+      if (u !== null && u !== undefined) {
+        otherPlayers.delete(String(u));
+        dlog('guard', 'other player left scene uid=' + String(u));
+        if (multiGuard.enabled) multiGuardEvaluate(Date.now());
+      }
       return;
     }
     if (cmd === 108) { // own player info (s2c)
@@ -2801,9 +3323,34 @@ export function createDecoder(options = {}) {
       }
       if (ret !== 0) {
         const badGuid = autoEat.pendingGuid || (autoEat.food && autoEat.food.guid ? String(autoEat.food.guid) : null);
+        if (ret === 601) {
+          // Direct eat was rejected as non-slot-0: fall back to setting slot 0 and template body.
+          autoEat.useTemplateNext = true;
+          autoEat.eatRetries = (autoEat.eatRetries || 0) + 1;
+          autoEat.lastError = 'eat rejected (601): re-setting the food slot';
+          autoEat.pendingUntil = 0;
+          autoEat.pendingGuid = null;
+          if (badGuid && autoEat.eatRetries < 4) {
+            autoEat.preparedGuid = badGuid;
+            autoEat.preparedAt = 0;
+            autoEat.quickbarAckAt = 0;
+            autoEat.quickbarRetries = 0;
+            injectCommand(3932, buildQuickBarSetBody(badGuid));
+            autoEat.preparedAt = Date.now();
+            autoEat.nextAt = Date.now() + 500;
+          } else {
+            if (badGuid) badFoodUntil.set(String(badGuid), Date.now() + 30000);
+            autoEat.preparedGuid = null;
+            autoEat.eatRetries = 0;
+            autoEat.nextAt = Date.now() + 2000;
+          }
+          pushEvent('eat', `eat retcode 601 -> re-setting slot 0 (attempt ${autoEat.eatRetries})`);
+          return;
+        }
         if (badGuid) {
+          // Do NOT delete the item locally: the server still owns it, and a
+          // wrong delete makes the food vanish from the tracker for good.
           badFoodUntil.set(String(badGuid), Date.now() + 60000);
-          itemBag.delete(String(badGuid));
         }
         autoEat.lastError = 'eat retcode ' + ret;
         autoEat.pendingUntil = 0;
@@ -2811,7 +3358,32 @@ export function createDecoder(options = {}) {
         autoEat.preparedGuid = null;
         autoEat.nextAt = Date.now() + 400;
         pushEvent('eat', 'eat rejected retcode ' + ret + (badGuid ? ` (guid ${badGuid})` : ''));
+      } else {
+        autoEat.eatRetries = 0;
       }
+      return;
+    }
+    if (cmd === 3933 && direction === 's2c') {
+      // FoodQuickBarSetRsp: f1 retcode (0 omitted), f2 echoed FoodQuickBarSetReq.
+      try {
+        const root = parseDeep(frame.body);
+        const retRaw = numOf(pfield(root, 1));
+        const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
+        if (ret === 0) {
+          autoEat.quickbarAckAt = Date.now();
+          autoEat.quickbarRetries = 0;
+          if (autoEat.preparedGuid) autoEat.nextAt = 0;
+          dlog('eat', 'quickbar slot 0 confirmed by server');
+        } else {
+          // Slot set refused: do not fire an eat that is certain to be rejected.
+          autoEat.quickbarAckAt = 0;
+          autoEat.preparedGuid = null;
+          autoEat.lastError = `quickbar set rejected retcode ${ret}`;
+          autoEat.nextAt = Date.now() + 1200;
+          pushEvent('eat', autoEat.lastError);
+        }
+        stateDirty = true;
+      } catch { /* malformed 3933 */ }
       return;
     }
     if (cmd === 3403 && direction === 's2c') {
@@ -2826,8 +3398,10 @@ export function createDecoder(options = {}) {
       const change = changeBig === null ? null : Number(BigInt.asIntN(32, changeBig));
       if (newVal !== null) { semantic.staminaPoints = newVal; semantic.staminaSource = 'packet'; }
       if (limit !== null) semantic.staminaLimit = limit;
-      if (newVal !== null && newVal > 0 && autoEat.pendingUntil && Date.now() <= autoEat.pendingUntil) {
+      toolJobOnStamina();
+      if (newVal !== null && newVal >= ((autoEat.pendingCur || 0) + 3) && autoEat.pendingUntil && Date.now() <= autoEat.pendingUntil) {
         autoEat.fed += 1;
+        autoEat.failCount = 0;
         const used = autoEat.pendingGuid ? String(autoEat.pendingGuid) : null;
         if (used) {
           const it = itemBag.get(used);
@@ -2839,7 +3413,6 @@ export function createDecoder(options = {}) {
         autoEat.pendingUntil = 0;
         autoEat.pendingGuid = null;
         autoEat.preparedGuid = null;
-        autoEat.lastSentAt = 0;
         pushEvent('eat', `stamina restored to ${newVal}/${limit ?? semantic.staminaLimit ?? '?'}`);
       }
       if (food) {
@@ -2911,10 +3484,10 @@ export function createDecoder(options = {}) {
         return;
       }
       if (ret === 582) {
-        const pid = ackPointId !== null && ackPointId !== undefined
-          ? Number(ackPointId)
-          : (fastTravel.lastPointId !== null && fastTravel.lastPointId !== undefined
-            ? Number(fastTravel.lastPointId) : (autoRefresh.targetScene ?? null));
+        let pid = null;
+        if (ackPointId !== null && ackPointId !== undefined) pid = Number(ackPointId);
+        else if (fastTravel.lastPointId !== null && fastTravel.lastPointId !== undefined) pid = Number(fastTravel.lastPointId);
+        else pid = autoRefresh.targetScene ?? null;
         if (pid !== null && Number.isFinite(pid)) fastTravelCooldowns.set(pid, now903 + 30000);
         sceneRequestBackoffUntil = Math.max(sceneRequestBackoffUntil, now903 + 3000);
         dlog('refresh', `scene transport replay rejected retcode 582; cooling point ${pid ?? '?'} for 30s`, { retcode: ret, pointId: pid }, 'warn');
@@ -2925,9 +3498,9 @@ export function createDecoder(options = {}) {
         autoRefresh.phase = 'idle';
         autoRefresh.failures += 1;
         autoRefresh.nextAt = now903 + (ret === 582 ? 30000 : 5000);
-        autoRefresh.lastError = ret === 582
-          ? `scene refresh ${phase === 'waiting_enter' ? 'enter' : 'return'} replay rejected (retcode 582); retry cooled down`
-          : `scene refresh ${phase === 'waiting_enter' ? 'enter' : 'return'} rejected (retcode ${ret})`;
+        const dirLabel = phase === 'waiting_enter' ? 'enter' : 'return';
+        if (ret === 582) autoRefresh.lastError = `scene refresh ${dirLabel} replay rejected (retcode 582); retry cooled down`;
+        else autoRefresh.lastError = `scene refresh ${dirLabel} rejected (retcode ${ret})`;
         dlog('refresh', autoRefresh.lastError, { phase, retcode: ret, target: autoRefresh.targetScene, auxSceneId });
         pushEvent('refresh', autoRefresh.lastError);
       }
@@ -2941,12 +3514,22 @@ export function createDecoder(options = {}) {
       return;
     }
     if (cmd === 125 && direction === 'c2s') {
-      // MapPlayAttackReq (capture request): remember it only when it is a real
-      // capture request (playGUID + objGUID + posInList), so a tool swing
-      // sending cmd 125 without posInList cannot poison the template.
       const parsed = rawFields(frame.body);
+      // Tool swings (tree chop / ore mining) carry f4 spans or f16: learn them as
+      // dedicated swing templates and never touch the capture template.
+      if (isToolSwing125(parsed)) {
+        learnToolSwingTemplate(parsed);
+        return;
+      }
+      if (isDigGrid125(parsed)) {
+        dlog('capture', 'ignored pit/shovel dig cmd 125 template (grid cells or dig tool)');
+        return;
+      }
+      // MapPlayAttackReq (capture request): remember it only when it is a real
+      // capture request (playGUID + objGUID + posInList).
       if (isValidCaptureTemplate(parsed)) {
         attackTemplate = parsed;
+        try { const parsedTool = parseDeep(frame.body); if (Number(numOf(pfield(parsedTool, 2))) === 236) insectAttackTemplate = Buffer.from(frame.body); } catch { /* ignore */ }
         attackTemplateAt = Date.now();
         autoCapture.lastError = null;
         dlog('capture', `learned capture template (${parsed.length} fields)`);
@@ -2981,6 +3564,17 @@ export function createDecoder(options = {}) {
       const now34 = Date.now();
       const shared = related !== 125 ? noteFreqLimit(related, ret, now34) : null;
       if (related === 125) {
+        // A burst caused by our tool-job swings should back off the job, not
+        // raise the creature-capture governor floor.
+        if (Date.now() - toolJob.lastSwingAt < 1500 && autoCapture.pendings.size === 0) {
+          toolJob.nextAt = Math.max(toolJob.nextAt, now34 + 1500);
+          if (toolJob.phase === 'wait' && toolJob.swing && (toolJob.swing.ack === null || toolJob.swing.ack === undefined)) {
+            toolJob.swing = null;
+            toolJob.phase = 'swing';
+          }
+          dlog('gather', 'tool job hit cmd-34 rate limit; backing off 1.5s');
+          return;
+        }
         const pend = autoCapture.pending;
         const prevLimitAt = autoCapture.lastLimitAt || 0;
         const newEpisode = now34 - prevLimitAt > 1500;
@@ -3136,6 +3730,23 @@ export function createDecoder(options = {}) {
         try { rapidSyncTick(); } catch (error) { rapidSync.lastError = error.message; }
       } else {
         dlog('capture', `364 reward for cfg=${cfg} star=${starLevel ?? '-'} colorVariant=${colorVariantId ?? 0} count=${countBefore ?? '?'}->${countPost ?? '?'} (no pending capture)`, rewardMeta);
+        if (creatureInfo(cfg)) {
+          const nowE = Date.now();
+          let lastRem = null;
+          for (let k = recentRemovedCreatures.length - 1; k >= 0; k -= 1) {
+            const item = recentRemovedCreatures[k];
+            if (item.rec.configId === Number(cfg) && nowE - item.at <= 10000) { lastRem = item.rec; break; }
+          }
+          recordCaptureEvidence(buildEvidenceRecord(
+            'manual-364',
+            Number(cfg),
+            lastRem || null,
+            lastRem ? lastRem.entityWire || null : null,
+            lastRem ? lastRem.sizeScale ?? null : null,
+            lastRem ? lastRem.isFishKing === true : false,
+            rewardMeta,
+          ));
+        }
       }
       return;
     }
@@ -3144,9 +3755,15 @@ export function createDecoder(options = {}) {
       // retcode 0 = accepted. With pipelining, match the specific guid; an
       // omitted guid falls back to the oldest in-flight request.
       const root124 = parseDeep(frame.body);
-      const ret124raw = numOf(pfield(root124, 1));
-      const ret124 = (ret124raw === null || ret124raw === undefined) ? 0 : ret124raw;
+      const ret124big = varintBigOf(pfield(root124, 1));
+      // -1 is encoded as two's-complement uint64 varint (2^64-1); normalize signed so
+      // ret === -1 (unavailable node) skip branches actually fire.
+      const ret124 = ret124big === null || ret124big === undefined ? 0 : Number(BigInt.asIntN(64, ret124big));
       const objGuid124 = varintBigOf(pfield(root124, 4));
+      const head124 = decodeHead(frame.head);
+      const rpcId124 = head124 && typeof head124.rpcId === 'number' ? head124.rpcId : null;
+      if (toolJobOnAck(ret124, objGuid124, rpcId124)) return;
+      if (shellGatherOnAttackAck(ret124, objGuid124, rpcId124)) return;
       if (ret124 !== 0 && isEscapeRetcode(124, ret124)) {
         dlog('capture', `MapPlayAttackRsp retcode=${ret124} is a global/escape retcode; ignoring without failure`, { retcode: ret124 });
         return;
@@ -3166,16 +3783,33 @@ export function createDecoder(options = {}) {
           clearCapturePending(pend124.guid);
           autoCapture.failed += 1;
           autoCapture.successStreak = 0;
-          if (ret124 === 43) {
-            autoCapture.governorMs = Math.min(autoCapture.maxGapMs, Math.max(240, Math.round(autoCapture.governorMs * 1.8)));
-            autoCapture.paceMs = autoCapture.governorMs;
-          }
           attempted.set(String(pend124.guid), Date.now());
-          dlog('capture', `attack rejected (124 ret ${ret124}) for ${pend124.name || pend124.guid}`, { retcode: ret124, guid: pend124.guid, rpcId: pend124.rpcId });
-          pushEvent('capture', `attack rejected (ret ${ret124}) for ${pend124.name || pend124.guid}`);
-          pushCaptureLog({ ok: false, status: 'rejected', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: `attack rejected retcode ${ret124}` });
+          if (ret124 === 145) {
+            // 145 = stamina is 0 (verified live by yoko008/petit-pro). Stop
+            // Auto capture instead of hammering the server with empty attempts;
+            // marking stamina 0 also lets Auto eat take over if enabled.
+            if (semantic.staminaPoints === null || semantic.staminaPoints > 0) {
+              semantic.staminaPoints = 0;
+              semantic.staminaSource = 'packet';
+            }
+            autoCapture.enabled = false;
+            autoCapture.nextAt = 0;
+            autoCapture.lastError = 'stamina is 0 (retcode 145) - Auto capture disabled';
+            dlog('capture', `attack rejected (124 ret 145, stamina is 0) for ${pend124.name || pend124.guid}; Auto capture disabled`, { retcode: 145, guid: pend124.guid, rpcId: pend124.rpcId });
+            pushEvent('capture', `stamina is 0 (ret 145) - Auto capture disabled`);
+            pushCaptureLog({ ok: false, status: 'stamina-empty', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 145 (stamina is 0) - Auto capture disabled' });
+          } else {
+            if (ret124 === 43) {
+              autoCapture.governorMs = Math.min(autoCapture.maxGapMs, Math.max(240, Math.round(autoCapture.governorMs * 1.8)));
+              autoCapture.paceMs = autoCapture.governorMs;
+            }
+            dlog('capture', `attack rejected (124 ret ${ret124}) for ${pend124.name || pend124.guid}`, { retcode: ret124, guid: pend124.guid, rpcId: pend124.rpcId });
+            pushEvent('capture', `attack rejected (ret ${ret124}) for ${pend124.name || pend124.guid}`);
+            pushCaptureLog({ ok: false, status: 'rejected', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: `attack rejected retcode ${ret124}` });
+          }
         }
       }
+      if (starEventOnCatchAck(ret124, objGuid124)) return;
       try { autoCaptureTick(); } catch (error) { autoCapture.lastError = error.message; }
       try { rapidSyncTick(); } catch (error) { rapidSync.lastError = error.message; }
       return;
@@ -3205,6 +3839,7 @@ export function createDecoder(options = {}) {
           stateDirty = true;
           dlog('gather', `${added} floor drop(s) appeared near ${srcGuid !== null ? 'entity ' + srcGuid : 'unknown source'}`);
         }
+        toolJobOnDropNotify(srcGuid);
         const pg = autoGather.pending;
         if (pg && pg.cmd === 992 && srcGuid !== null && String(srcGuid) === pg.guid) {
           finishGatherPending('chopped'); // node broke and dropped its loot
@@ -3219,6 +3854,11 @@ export function createDecoder(options = {}) {
         const retRaw = numOf(pfield(root, 1));
         const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
         const guid = varintBigOf(pfield(root, 2));
+        if (starEventOnPickAck(ret, guid)) return;
+        if (toolJobOnPickup(ret, guid)) return;
+        if (shellGatherOnPickAck(ret, guid)) return;
+        if (mushroomGatherOnPickAck(ret, guid)) return;
+        if (lootPickupOnPickAck(ret, guid)) return;
         const pg = autoGather.pending;
         if (pg && pg.cmd === 943 && (guid === null || String(guid) === pg.guid)) {
           if (ret === 0) {
@@ -3362,6 +4002,8 @@ export function createDecoder(options = {}) {
       guid: creature.guid, configId: creature.configId, name: creature.name,
       rpcId, at: Date.now(), ackedAt: 0,
       isFishKing: creature.isFishKing === true,
+      sizeScale: creature.sizeScale ?? null,
+      entityWire: creature.entityWire || null,
       spawnColorId: creature.colorId || 0,
       spawnOutConfigId: creature.outConfigId ?? null,
       spawnOutDataMap: creature.outDataMap || {},
@@ -3384,6 +4026,30 @@ export function createDecoder(options = {}) {
     const dx = c.x - playerPos.x;
     const dz = c.z - playerPos.z;
     return Math.hypot(dx, dz);
+  };
+
+  let lastManualCaptureAt = 0;
+  const captureOnce = (guid, opts = {}) => {
+    const key = String(guid);
+    const creature = creatures.get(key);
+    if (!creature) return { ok: false, error: 'unknown creature guid ' + key };
+    const now = Date.now();
+    if (sceneLoadBusy(now)) return { ok: false, error: 'scene is loading, try again in a moment' };
+    if (autoCapture.pendings.has(key)) return { ok: false, error: 'capture already in flight for this creature' };
+    if (!isValidCaptureTemplate(attackTemplate)) return { ok: false, error: 'no valid capture template (catch one creature manually first)' };
+    if (!opts.force && now - lastManualCaptureAt < 500) {
+      return { ok: false, error: 'capture cooldown (500ms)', retryInMs: 500 - (now - lastManualCaptureAt) };
+    }
+    const sent = sendCaptureRequest(creature);
+    if (!sent) return { ok: false, error: autoCapture.lastError || 'could not send capture request' };
+    lastManualCaptureAt = now;
+    const pend = autoCapture.pending;
+    return { ok: true, guid: creature.guid, name: creature.name, configId: creature.configId, rpcId: pend ? pend.rpcId : null };
+  };
+
+  const creatureRarity = (c) => {
+    const info = creatureInfo(c.configId);
+    return info && info.rarity ? Number(info.rarity) : null;
   };
 
   const autoCaptureTick = () => {
@@ -3419,11 +4085,7 @@ export function createDecoder(options = {}) {
       }
     }
 
-    const limitCap = autoCapture.configLimit !== null && autoCapture.configLimit !== undefined
-      && Number.isFinite(Number(autoCapture.configLimit)) && Number(autoCapture.configLimit) > 0
-      ? Math.max(1, Math.min(autoCapture.maxDepth, Math.floor(Number(autoCapture.configLimit))))
-      : autoCapture.maxDepth;
-    const effectiveDepth = Math.max(1, Math.min(autoCapture.depth, limitCap));
+    const effectiveDepth = effectiveDepthOf(autoCapture);
     if (autoCapture.pendings.size >= effectiveDepth) {
       ddecision('autoCapture', 'pipeline full', `${autoCapture.pendings.size}/${effectiveDepth}`);
       return;
@@ -3431,7 +4093,8 @@ export function createDecoder(options = {}) {
     if (now < autoCapture.nextAt) { ddecision('autoCapture', 'governor cooldown', `${autoCapture.nextAt - now}ms left`); return; }
     const all = [...creatures.values()];
     const positionsReady = all.filter((c) => c.kind !== 'shell' && c.x !== null && c.z !== null
-      && !autoCapture.pendings.has(String(c.guid)));
+      && !autoCapture.pendings.has(String(c.guid))
+      && !(autoCapture.skipCommon && creatureRarity(c) === 1));
     const candidates = positionsReady;
     if (!candidates.length) {
       ddecision('autoCapture', 'no capturable creatures', `total=${all.length} positioned=${positionsReady.length}`);
@@ -3470,8 +4133,30 @@ export function createDecoder(options = {}) {
     const eatBackoff = Math.max(cmdBackoffLeft(1619, now), cmdBackoffLeft(3932, now));
     if (eatBackoff > 0) { ddecision('autoEat', 'rate-limit backoff', `${eatBackoff}ms left`); return; }
     if (semantic.staminaPoints === null) { ddecision('autoEat', 'waiting for stamina packet'); return; }
-    if (semantic.staminaPoints > 0) { ddecision('autoEat', 'stamina ok', `${semantic.staminaPoints}/${semantic.staminaLimit ?? '?'}`); return; }
-    if (now < autoEat.nextAt) { ddecision('autoEat', 'cooldown', `${autoEat.nextAt - now}ms left`); return; }
+    if (now < (autoEat.offUntil || 0)) { ddecision('autoEat', 'circuit breaker', `paused ${Math.ceil((autoEat.offUntil - now) / 1000)}s`); return; }
+    if (autoEat.pendingGuid) {
+      const age = now - (autoEat.pendingSentAt || now);
+      if (age < 3000) { ddecision('autoEat', 'waiting stamina confirm', `${age}ms`); return; }
+      const failedGuid = String(autoEat.pendingGuid);
+      autoEat.pendingUntil = 0; autoEat.pendingGuid = null; autoEat.preparedGuid = null;
+      badFoodUntil.set(failedGuid, now + 20000);
+      autoEat.failCount = (autoEat.failCount || 0) + 1;
+      if (autoEat.failCount >= 2) {
+        autoEat.failCount = 0;
+        autoEat.offUntil = now + 60000;
+        autoEat.lastError = 'auto eat paused for 60s after 2 unconfirmed eats';
+        pushEvent('eat', autoEat.lastError);
+        ddecision('autoEat', 'circuit breaker', '2 unconfirmed eats');
+      } else {
+        autoEat.lastError = 'eat did not raise stamina (+3 within 3s); trying another food';
+        autoEat.nextAt = now + 1000;
+        ddecision('autoEat', 'unconfirmed eat', failedGuid);
+      }
+      return;
+    }
+    const threshold = Number.isFinite(Number(autoEat.threshold)) ? Math.max(0, Math.min(50, Number(autoEat.threshold))) : 5;
+    if (semantic.staminaPoints > threshold) { ddecision('autoEat', 'stamina ok', `${semantic.staminaPoints}/${semantic.staminaLimit ?? '?'} (eat at <=${threshold})`); return; }
+    if (!autoEat.preparedGuid && (now < autoEat.nextAt || now - (autoEat.lastSentAt || 0) < 2000)) { ddecision('autoEat', 'cooldown', `${Math.max(autoEat.nextAt - now, 2000 - (now - (autoEat.lastSentAt || 0)))}ms left`); return; }
     if (eatCmd === null || !eatTemplate) {
       if (autoEat.lastError !== 'no PlayEateReq seen yet (eat a food item once)') {
         autoEat.lastError = 'no PlayEateReq seen yet (eat a food item once)';
@@ -3483,55 +4168,70 @@ export function createDecoder(options = {}) {
     }
     if (typeof onInject !== 'function') { autoEat.lastError = 'no injector'; return; }
     if (autoEat.preparedGuid) {
-      if (now - autoEat.preparedAt < 500) return;
+      if (autoEat.useTemplateNext) {
+        const waited = now - autoEat.preparedAt;
+        const acked = autoEat.quickbarAckAt >= autoEat.preparedAt;
+        if (!acked && waited < 600) return;
+        if (!acked && autoEat.quickbarRetries < 2) {
+          autoEat.quickbarRetries += 1;
+          const guid = autoEat.preparedGuid;
+          injectCommand(3932, buildQuickBarSetBody(guid));
+          autoEat.preparedAt = now; autoEat.nextAt = now + 400;
+          return;
+        }
+      }
       const guid = autoEat.preparedGuid;
-      const body = buildEatBodyForGuid(guid);
+      const body = autoEat.useTemplateNext
+        ? buildEatBodyForGuid(guid)
+        : Buffer.concat([pbVarint(1, BigInt(guid)), pbVarint(2, 1), pbVarint(3, 2)]);
+      autoEat.useTemplateNext = false;
       autoEat.food = { ...(autoEat.food || {}), guid };
       const res = injectCommand(eatCmd, body);
       if (!res) { autoEat.lastError = 'no injector'; return; }
       autoEat.attempts += 1;
-      autoEat.nextAt = now + 1500;
+      autoEat.nextAt = now + 2000;
       autoEat.lastSentAt = now;
-      autoEat.pendingUntil = now + 5000;
+      autoEat.pendingUntil = now + 10000;
+      autoEat.pendingCur = semantic.staminaPoints ?? 0;
+      autoEat.pendingSentAt = now;
       autoEat.pendingGuid = guid;
       autoEat.preparedGuid = null;
+      autoEat.quickbarRetries = 0;
       autoEat.lastError = null;
-      dlog('eat', `sent eat cmd=${eatCmd} guid=${guid} rpc=${res.rpcId} scene=${semantic.sceneId ?? '-'} schema=${res.schemaOk === null ? 'n/a' : (res.schemaOk ? 'ok' : 'warn')}`, {
+      let schemaLabel = 'n/a';
+      if (res.schemaOk === true) schemaLabel = 'ok';
+      else if (res.schemaOk === false) schemaLabel = 'warn';
+      dlog('eat', `sent direct eat cmd=${eatCmd} guid=${guid} rpc=${res.rpcId} scene=${semantic.sceneId ?? '-'} schema=${schemaLabel}`, {
         cmdId: eatCmd, guid, sceneId: semantic.sceneId,
       });
       pushEvent('eat', `sent eat request (cmd ${eatCmd}, guid ${guid})`);
-      ddecision('autoEat', 'sent eat request', `guid=${guid}`);
       return;
     }
     const pick = pickFoodCandidate(now);
     if (!pick) {
-      const msg = 'no food item in bag (eat/cook once to resync)';
-      if (autoEat.lastError !== msg) {
-        autoEat.lastError = msg;
-        dlog('eat', msg);
-        pushEvent('eat', msg);
-      }
-      autoEat.nextAt = now + 1500;
+      const msg = 'no food item in bag/quickbar slots 0-2 (eat/cook once to resync)';
+      if (autoEat.lastError !== msg) { autoEat.lastError = msg; pushEvent('eat', msg); }
+      autoEat.nextAt = now + 2000;
       ddecision('autoEat', 'no food candidate', `bag=${itemBag.size} quick=${quickFoodSlots.size}`);
       return;
     }
-    const slot0 = quickFoodSlots.get(0);
-    if (slot0 && slot0.guid === pick.guid) {
-      autoEat.preparedGuid = pick.guid;
-      autoEat.preparedAt = 0;
-      autoEat.nextAt = 0;
+    if (autoEat.useTemplateNext) {
+      const slot0 = quickFoodSlots.get(0);
+      if (slot0 && slot0.guid === pick.guid) {
+        autoEat.preparedGuid = pick.guid; autoEat.preparedAt = now; autoEat.quickbarAckAt = now; autoEat.quickbarRetries = 0; autoEat.nextAt = 0;
+        return;
+      }
+      injectCommand(3932, buildQuickBarSetBody(pick.guid));
+      autoEat.food = { ...(autoEat.food || {}), guid: pick.guid };
+      autoEat.preparedGuid = pick.guid; autoEat.preparedAt = now; autoEat.quickbarAckAt = 0; autoEat.quickbarRetries = 0; autoEat.nextAt = now + 500;
       return;
     }
-    // Server requires the food to be the active (slot 0) quickbar item.
-    injectCommand(3932, buildQuickBarSetBody(pick.guid));
     autoEat.food = { ...(autoEat.food || {}), guid: pick.guid };
     autoEat.preparedGuid = pick.guid;
     autoEat.preparedAt = now;
-    autoEat.nextAt = now + 500;
-    autoEat.lastError = null;
-    dlog('eat', `set quickbar slot 0 -> ${pick.guid} (${pick.source})`, { pick });
-    ddecision('autoEat', 'preparing quickbar slot 0', `${pick.guid} (${pick.source})`);
-    pushEvent('eat', `set food quickbar slot 0 -> ${pick.guid} (${pick.source})`);
+    autoEat.quickbarAckAt = now;
+    autoEat.quickbarRetries = 0;
+    autoEat.nextAt = 0;
   };
 
   const cookFoodInBag = (cfg) => {
@@ -4936,26 +5636,76 @@ export function createDecoder(options = {}) {
     }
   };
 
+  // CN clients protect their process memory, so the XOR table cannot be read
+  // by RVA there. The server delivers the same 4096-byte session key K0 in
+  // cmd 102 field 25 under the fixed bootstrap key K1. Try K1 only when the
+  // current key cannot frame a message, then switch to K0 once decoded.
+  const extractTrafficKey = (fields) => {
+    if (!fields || !fields.length) return null;
+    const tryEntry = (e) => {
+      if (!e || e.w !== 2 || !e.raw || e.raw.length < 5000 || e.raw.length > 6200) return null;
+      const text = e.raw.toString('ascii').replace(/\s+/g, '');
+      if (!text || !/^[A-Za-z0-9+/=]+$/.test(text)) return null;
+      try {
+        const buf = Buffer.from(text, 'base64');
+        if (buf.length === 4096) return buf;
+      } catch { /* ignore */ }
+      return null;
+    };
+    for (const e of pfields(fields, 25)) { const k = tryEntry(e); if (k) return k; }
+    for (const e of fields) { if (e.f === 25) continue; const k = tryEntry(e); if (k) return k; }
+    return null;
+  };
+  const maybeLearnTrafficKey = (direction, frame) => {
+    if (direction !== 's2c' || !frame || frame.cmdId !== 102) return null;
+    let fields = null;
+    try { fields = parseDeep(frame.body); } catch { return null; }
+    const nextKey = extractTrafficKey(fields);
+    if (!nextKey) return null;
+    // Manual key lock: user-imported key must not be overwritten by traffic-derived K0.
+    if (manualKeyLock) return key;
+    if (key && key.equals(nextKey)) { derivedK0 = true; return nextKey; }
+    key = nextKey;
+    keySource = 'traffic';
+    derivedK0 = true;
+    log('[decoder] derived session key K0 from cmd 102 field 25 (' + nextKey.length + 'B)');
+    pushEvent('key', 'derived session key K0 from server key-delivery message');
+    if (typeof options.onKeyDerived === 'function') { try { options.onKeyDerived(nextKey); } catch { /* ignore */ } }
+    return nextKey;
+  };
+
   function handle(direction, info) {
     if (direction === 's2c') suppressServerPacket = false;
+    if (direction === 'c2s' && info.dst) {
+      if (serverHost !== info.dst || serverPort !== info.dport) stateDirty = true;
+      serverHost = info.dst;
+      serverPort = Number.isInteger(info.dport) ? info.dport : serverPort;
+    }
     const stream = streams[direction];
     const peer = streams[direction === 'c2s' ? 's2c' : 'c2s'];
     const messages = stream.feed(info.payload, peer);
     for (const rawMessage of messages) {
-      const message = xorKeystream(rawMessage, key);
-      const frame = findFrame(message);
+      let message = xorKeystream(rawMessage, key);
+      let frame = findFrame(message);
+      if (!frame && bootstrapKey && (!key || !key.equals(bootstrapKey))) {
+        const viaBootstrap = xorKeystream(rawMessage, bootstrapKey);
+        const bootFrame = findFrame(viaBootstrap);
+        if (bootFrame) { message = viaBootstrap; frame = bootFrame; }
+      }
       if (!frame) {
         semantic.opaqueSync += 1;
         counters.opaqueSync = semantic.opaqueSync;
         if (verbose) log(`[decoder] ${direction} opaque ${message.length}B ${message.subarray(0, 24).toString('hex')}`);
         continue;
       }
+      maybeLearnTrafficKey(direction, frame);
       counters.gameFrames += 1;
       const cmd = String(frame.cmdId);
       counters.commands[cmd] = (counters.commands[cmd] || 0) + 1;
       try { observeCookPacket(direction, frame); } catch (error) {
         if (debugInfo.enabled) dlog('cook', `observe failed: ${error.message}`, undefined, 'warn');
       }
+      try { trackDailyTraffic(direction, frame.cmdId, frame.body); } catch { /* daily state tracking is best-effort */ }
       const isSceneCmd = (frame.cmdId >= 5000 && frame.cmdId < 5100) || frame.cmdId === 902 || frame.cmdId === 903;
       const traceMsg = messageForCmd(frame.cmdId);
       let schemaText = null;
@@ -4972,6 +5722,20 @@ export function createDecoder(options = {}) {
       if (debugInfo.enabled && (debugInfo.tracePackets
           || (isSceneCmd && frame.cmdId !== 5001 && frame.cmdId !== 5015 && frame.cmdId !== 5017 && frame.cmdId !== 5018)
           || traceMsg)) {
+        // Full-body JSONL capture runs only when tracePackets is on; debug
+        // lines below also include schema-traced frames.
+          if (debugInfo.tracePackets) {
+          try {
+            const skipCap = frame.cmdId === 5 || frame.cmdId === 6 || frame.cmdId === 150 || frame.cmdId === 10327 || frame.cmdId === 10328 || frame.cmdId === 4329 || frame.cmdId === 4330;
+            const capFile = path.join(HEREDIR, '..', 'packet-capture.jsonl');
+            if (packetCaptureSizeBytes < 0) packetCaptureSizeBytes = fs.existsSync(capFile) ? fs.statSync(capFile).size : 0;
+            if (!skipCap && packetCaptureSizeBytes < 32 * 1024 * 1024) {
+              const lineText = JSON.stringify({ at: Date.now(), dir: direction, cmdId: frame.cmdId, bodyHex: frame.body.toString('hex'), head: decodeHead(frame.head) }) + '\n';
+              fs.appendFileSync(capFile, lineText, 'utf8');
+              packetCaptureSizeBytes += Buffer.byteLength(lineText);
+            }
+          } catch { /* capture is best-effort */ }
+        }
         const traceFields = decodeMessage(frame.body) || [];
         const cookTraceCmd = frame.cmdId === 3935 || frame.cmdId === 3936
           || (frame.cmdId >= 3931 && frame.cmdId <= 3936)
@@ -5508,6 +6272,13 @@ export function createDecoder(options = {}) {
         sceneEntities,
         creatures: [...creatures.values()],
         attackTemplate: attackTemplate ? attackTemplate.map((e) => ({ f: e.f, raw: e.raw.toString('hex') })) : null,
+        dailyLearnedSamples: [...dailyLearnedSamples.entries()].map(([cmd, set]) => [cmd, [...set]]),
+        dailyStateCache: {
+          codex: [...dailyCodexCache.entries()].map(([sub, lv]) => [sub, [...lv.entries()]]),
+          express: dailyExpressCache ? { level: dailyExpressCache.level, claimed: [...dailyExpressCache.claimed] } : null,
+          chefLevel: dailyChefLevelCache || 0,
+        },
+        toolSwingTemplates: learnedSwingTemplates,
         attackTemplateAt,
         eatCmd,
         eatTemplate: eatTemplate ? eatTemplate.toString('hex') : null,
@@ -5532,7 +6303,9 @@ export function createDecoder(options = {}) {
         autoSellPeriodicLastError: autoSellPeriodic.lastError,
         autoCaptureEnabled: autoCapture.enabled,
         autoCaptureIntervalMs: autoCapture.intervalMs,
+        autoCaptureSkipCommon: autoCapture.skipCommon === true,
         autoEatEnabled: autoEat.enabled,
+        autoEatThreshold: autoEat.threshold,
         autoCookEnabled: autoCook.enabled,
         autoCookIntervalMs: autoCook.intervalMs,
         autoCook: {
@@ -5569,6 +6342,34 @@ export function createDecoder(options = {}) {
           pointId: p.pointId, pointGuid: p.pointGuid, label: p.label,
           sceneId: p.sceneId, count: p.count, lastAt: p.lastAt, bodyHex: p.bodyHex,
         })),
+        mushroomGather: {
+          enabled: mushroomGather.enabled,
+          includeMushrooms: mushroomGather.includeMushrooms,
+          includeWeeds: mushroomGather.includeWeeds,
+          teleport: mushroomGather.teleport,
+          use992Prefix: mushroomGather.use992Prefix,
+          rangeM: mushroomGather.rangeM,
+          standoffM: mushroomGather.standoffM,
+        },
+        multiGuard: { enabled: multiGuard.enabled, radiusM: multiGuard.radiusM },
+        lootPickup: {
+          enabled: lootPickup.enabled,
+          teleport: lootPickup.teleport,
+          ignoreDropped: lootPickup.ignoreDropped,
+          rangeM: lootPickup.rangeM,
+          gatherRangeM: lootPickup.gatherRangeM,
+          filterText: lootPickup.filterText,
+        },
+        shellGather: {
+          enabled: shellGather.enabled,
+          includeShells: shellGather.includeShells,
+          includeCorals: shellGather.includeCorals,
+          teleport: shellGather.teleport,
+          catchSea: shellGather.catchSea,
+          batch990: shellGather.batch990,
+          rangeM: shellGather.rangeM,
+          standoffM: shellGather.standoffM,
+        },
         autoGather: {
           enabled: autoGather.enabled,
           drops: autoGather.drops,
@@ -5612,11 +6413,11 @@ export function createDecoder(options = {}) {
           depth: autoCapture.depth,
           priority: autoCapture.priority,
         },
+        captureLog: captureLog.slice(-100),
         captureCollection: {
           totalCaught: collection.totalCaught,
           shinyCount: collection.shinyCount,
           fishKingCount: collection.fishKingCount,
-          bestRarity: collection.bestRarity,
           species: [...collection.species],
         },
         headState: { ...headState },
@@ -5654,6 +6455,35 @@ export function createDecoder(options = {}) {
           attackTemplateAt = 0;
           log('[decoder] ignored invalid saved attack template (missing posInList/playGUID)');
         }
+      }
+      if (Array.isArray(data.toolSwingTemplates)) {
+        for (const t of data.toolSwingTemplates) {
+          if (!t || (t.kind !== 'chop' && t.kind !== 'mine') || !Number.isFinite(t.f2) || !Array.isArray(t.f14Offsets)) continue;
+          const clean = learnedSwingTemplates.findIndex((x) => x.kind === t.kind && x.f2 === t.f2 && x.isShovel === !!t.isShovel);
+          if (clean >= 0) learnedSwingTemplates[clean] = { ...t, isShovel: !!t.isShovel };
+          else learnedSwingTemplates.push({ ...t, isShovel: !!t.isShovel });
+        }
+      }
+      if (Array.isArray(data.dailyLearnedSamples)) {
+        for (const pair of data.dailyLearnedSamples) {
+          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Array.isArray(pair[1])) {
+            const hexes = pair[1].filter((h) => typeof h === 'string').slice(0, 4);
+            if (hexes.length) dailyLearnedSamples.set(pair[0], new Set(hexes));
+          }
+        }
+      }
+      if (data.dailyStateCache && typeof data.dailyStateCache === 'object') {
+        const dc = data.dailyStateCache;
+        if (Array.isArray(dc.codex) && dc.codex.length) {
+          dailyCodexCache.clear();
+          for (const pair of dc.codex) {
+            if (Array.isArray(pair) && Array.isArray(pair[1])) dailyCodexCache.set(Number(pair[0]), new Map(pair[1]));
+          }
+        }
+        if (dc.express && Number.isFinite(Number(dc.express.level))) {
+          dailyExpressCache = { level: Number(dc.express.level), claimed: new Set(Array.isArray(dc.express.claimed) ? dc.express.claimed : []), at: Date.now() };
+        }
+        if (Number.isFinite(Number(dc.chefLevel))) dailyChefLevelCache = Number(dc.chefLevel) || 0;
       }
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
       if (typeof data.eatTemplate === 'string' && data.eatTemplate.length >= 2) eatTemplate = Buffer.from(data.eatTemplate, 'hex');
@@ -5760,12 +6590,17 @@ export function createDecoder(options = {}) {
         }
       }
       if (data.autoCaptureEnabled === true) autoCapture.enabled = true;
+      // G.9 legacy migration: released key autoCaptureSkipOneStar skipped rarity 1
+      // (normal quality), which is exactly skipCommon. Explicit new key wins.
+      if (typeof data.autoCaptureSkipCommon === 'boolean') autoCapture.skipCommon = data.autoCaptureSkipCommon;
+      else if (typeof data.autoCaptureSkipOneStar === 'boolean') autoCapture.skipCommon = data.autoCaptureSkipOneStar;
       if (Number.isFinite(data.autoCaptureIntervalMs)) {
         const loadedInterval = Math.round(data.autoCaptureIntervalMs);
         // Migrate the old 250 ms floor to the new fastest default.
         autoCapture.intervalMs = Math.max(50, Math.min(15000, loadedInterval === 250 ? 50 : loadedInterval));
       }
       if (data.autoEatEnabled === true) autoEat.enabled = true;
+      if (Number.isFinite(Number(data.autoEatThreshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(data.autoEatThreshold)));
       if (data.autoCookEnabled === true) autoCook.enabled = true;
       if (Number.isFinite(Number(data.autoCookIntervalMs))) {
         autoCook.intervalMs = Math.max(200, Math.min(15000, Math.round(Number(data.autoCookIntervalMs))));
@@ -5886,7 +6721,41 @@ export function createDecoder(options = {}) {
           fastTravel.points.set(key, rec);
         }
       }
-      if (data.autoGather && typeof data.autoGather === 'object') {
+      if (data.mushroomGather && typeof data.mushroomGather === 'object') {
+          const mg = data.mushroomGather;
+          if (typeof mg.enabled === 'boolean') mushroomGather.enabled = mg.enabled;
+          if (typeof mg.includeMushrooms === 'boolean') mushroomGather.includeMushrooms = mg.includeMushrooms;
+          if (typeof mg.includeWeeds === 'boolean') mushroomGather.includeWeeds = mg.includeWeeds;
+          if (typeof mg.teleport === 'boolean') mushroomGather.teleport = mg.teleport;
+          if (typeof mg.use992Prefix === 'boolean') mushroomGather.use992Prefix = mg.use992Prefix;
+          if (Number.isFinite(Number(mg.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(mg.rangeM)));
+          if (Number.isFinite(Number(mg.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(mg.standoffM)));
+        }
+if (data.lootPickup && typeof data.lootPickup === 'object') {
+          const lp = data.lootPickup;
+          if (typeof lp.enabled === 'boolean') lootPickup.enabled = lp.enabled;
+          if (typeof lp.teleport === 'boolean') lootPickup.teleport = lp.teleport;
+          if (typeof lp.ignoreDropped === 'boolean') lootPickup.ignoreDropped = lp.ignoreDropped;
+          if (Number.isFinite(Number(lp.rangeM))) lootPickup.rangeM = Math.max(1, Math.min(500, Number(lp.rangeM)));
+          if (Number.isFinite(Number(lp.gatherRangeM))) lootPickup.gatherRangeM = Math.max(2, Math.min(15, Number(lp.gatherRangeM)));
+          if (typeof lp.filterText === 'string') lootPickup.filterText = lp.filterText.slice(0, 200);
+        }
+        if (data.multiGuard && typeof data.multiGuard === 'object') {
+          if (typeof data.multiGuard.enabled === 'boolean') multiGuard.enabled = data.multiGuard.enabled;
+          if (Number.isFinite(Number(data.multiGuard.radiusM))) multiGuard.radiusM = Math.max(0, Math.min(200, Number(data.multiGuard.radiusM)));
+        }
+        if (data.shellGather && typeof data.shellGather === 'object') {
+          const sg = data.shellGather;
+          if (typeof sg.enabled === 'boolean') shellGather.enabled = sg.enabled;
+          if (typeof sg.includeShells === 'boolean') shellGather.includeShells = sg.includeShells;
+          if (typeof sg.includeCorals === 'boolean') shellGather.includeCorals = sg.includeCorals;
+          if (typeof sg.teleport === 'boolean') shellGather.teleport = sg.teleport;
+          if (typeof sg.catchSea === 'boolean') shellGather.catchSea = sg.catchSea;
+          if (typeof sg.batch990 === 'boolean') shellGather.batch990 = sg.batch990;
+          if (Number.isFinite(Number(sg.rangeM))) shellGather.rangeM = Math.max(1, Math.min(500, Number(sg.rangeM)));
+          if (Number.isFinite(Number(sg.standoffM))) shellGather.standoffM = Math.max(0.8, Math.min(4, Number(sg.standoffM)));
+        }
+        if (data.autoGather && typeof data.autoGather === 'object') {
         const g = data.autoGather;
         if (typeof g.enabled === 'boolean') autoGather.enabled = g.enabled;
         for (const k of ['drops', 'shells', 'trees', 'plants', 'minerals', 'chests']) {
@@ -5972,12 +6841,20 @@ export function createDecoder(options = {}) {
         if (Number.isFinite(Number(gv.depth))) autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Number(gv.depth)));
         if (['nearest', 'fishking', 'rarest', 'unseen'].includes(gv.priority)) autoCapture.priority = gv.priority;
       }
+      if (Array.isArray(data.captureLog)) {
+        for (const r of data.captureLog.slice(-100)) {
+          if (!r || typeof r !== 'object' || !Number.isFinite(Number(r.at))) continue;
+          const clean = Object.assign({}, r);
+          clean.at = Number(clean.at);
+          captureLog.push(clean);
+        }
+        while (captureLog.length > 100) captureLog.shift();
+      }
       if (data.captureCollection && typeof data.captureCollection === 'object') {
         const cc = data.captureCollection;
         if (Number.isFinite(Number(cc.totalCaught))) collection.totalCaught = Math.max(0, Math.floor(Number(cc.totalCaught)));
         if (Number.isFinite(Number(cc.shinyCount))) collection.shinyCount = Math.max(0, Math.floor(Number(cc.shinyCount)));
         if (Number.isFinite(Number(cc.fishKingCount))) collection.fishKingCount = Math.max(0, Math.floor(Number(cc.fishKingCount)));
-        if (Number.isFinite(Number(cc.bestRarity))) collection.bestRarity = Math.max(0, Number(cc.bestRarity));
         if (Array.isArray(cc.species)) {
           for (const key of cc.species) {
             if (key !== null && key !== undefined && String(key).length <= 32) collection.species.add(String(key));
@@ -6055,6 +6932,2829 @@ export function createDecoder(options = {}) {
     } catch { /* optional */ }
   }
 
+  // ---- protocol tool jobs: full-map tree chop & ore mining -----------------
+  // Ported from yoko008/petit-pro work/net/{chop,mining,posync}.py + console
+  // chop_ops/mining_ops: 0x0096 stand report, 0x007d axe/pickaxe/shovel,
+  // 0x038d drop + 0x03af pickup, 0x1399/5017 removal, 0x1398/5016 updates.
+  // ---- Tool jobs: tree chop / ore mining (protocol-only) -------------------
+  // Design follows Photon (xLua) verified behaviour where applicable:
+  //   * default local-range selection around the REAL player position (no
+  //     cross-map position spoofing; Manhattan <= rangeM, default 6.8m within
+  //     the server's ~7.6m Manhattan tree-chop range threshold);
+  //   * swing templates learned from real manual cmd 125 tool swings (f2/f16
+  //     differ by client/tool version on CN; built-in default measured live:
+  //     f2=1960, f16=2333, 4xf14 + 21xf15 cells), plus optional position-report
+  //     teleport (0x0096) kept as an explicit opt-in switch;
+  //   * job acks/evidence isolated from autoCapture and star events.
+  const TOOL_AXE = 796;
+  const TOOL_SHOVEL = 5628;
+  const ORE_CONFIG_IDS = new Set(Array.from({ length: 11 }, (_, i) => 39000 + i));
+  const LANDING_SCALE = 3.0;
+  const LANDING_OFFSET_X = 47.4;
+  const LANDING_OFFSET_Z = 28.2;
+  const JOB_GRID_SCALE = 10;
+  const JOB_GRID_OFFSET_X = 989;
+  const JOB_GRID_OFFSET_Z = 509;
+  const float32LE = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(Number(v) || 0, 0); return b; };
+  const cellForLanding = (x, z) => {
+    const rx = (Number(x) - LANDING_OFFSET_X) / LANDING_SCALE;
+    const rz = (Number(z) - LANDING_OFFSET_Z) / LANDING_SCALE;
+    return [Math.floor(rx * JOB_GRID_SCALE + 0.5) + JOB_GRID_OFFSET_X, Math.floor(rz * JOB_GRID_SCALE + 0.5) + JOB_GRID_OFFSET_Z, 1];
+  };
+  const manhattanFrom = (node, p) => (node && p && node.x !== null && node.z !== null && p.x !== null && p.z !== null)
+    ? Math.abs(Number(node.x) - Number(p.x)) + Math.abs(Number(node.z) - Number(p.z)) : Infinity;
+
+  function isToolSwing125(parsed) {
+    if (!Array.isArray(parsed) || !parsed.length) return false;
+    let hasSpan = false, hasF16 = false;
+    for (const e of parsed) {
+      if (!e) continue;
+      if (e.f === 4) hasSpan = true;
+      if (e.f === 16) hasF16 = true;
+    }
+    return hasSpan || hasF16;
+  }
+
+  function makeBuiltinChopTemplate() {
+    // Captured live CN client manual tree swing: f2=1960, f16=2333, 4 f14 + 21 f15 cells on a 5x5 step-2 grid.
+    const primaryKeys = new Set(['0,0', '2,0', '-2,0', '0,2']);
+    const f14Offsets = [], f15Offsets = [];
+    for (const dz of [-4, -2, 0, 2, 4]) {
+      for (const dx of [-4, -2, 0, 2, 4]) {
+        (primaryKeys.has(dx + ',' + dz) ? f14Offsets : f15Offsets).push([dx, dz, 1]);
+      }
+    }
+    return { kind: 'chop', isShovel: false, f2: 1960, f4: 8, f5: 2, f6: 8, f7: 2, f11: 1, f16: 2333, f14Offsets, f15Offsets, learnedAt: 0, builtin: true };
+  }
+  const builtinChopTemplate = makeBuiltinChopTemplate();
+
+  function learnToolSwingTemplate(rawChunks) {
+    try {
+      const body = Buffer.concat(rawChunks.map((e) => Buffer.from(e.raw)));
+      const root = parseDeep(body);
+      const f2 = numOf(pfield(root, 2));
+      const targetId = numOf(pfield(root, 3));
+      if (f2 === null || f2 === undefined) return;
+      const node = targetId !== null && targetId !== undefined ? gatherNodes.get(String(targetId)) : null;
+      let kind = 'chop';
+      if (node && node.category === 'mineral') kind = 'mine';
+      else {
+        const existing = learnedSwingTemplates.find((t) => t.f2 === f2);
+        if (existing) kind = existing.kind;
+      }
+      const isShovel = !!(node && isShovelOre(node));
+      const c14raw = [], c15raw = [];
+      for (const e of pfields(root, 14)) {
+        if (e.m) { const gx = numOf(pfield(e.m, 1)), gz = numOf(pfield(e.m, 2)); if (gx != null && gz != null) c14raw.push([gx, gz, numOf(pfield(e.m, 3), 1) || 1]); }
+      }
+      for (const e of pfields(root, 15)) {
+        if (e.m) { const gx = numOf(pfield(e.m, 1)), gz = numOf(pfield(e.m, 2)); if (gx != null && gz != null) c15raw.push([gx, gz, numOf(pfield(e.m, 3), 1) || 1]); }
+      }
+      const all = [...c14raw, ...c15raw];
+      const cg = all.length ? Math.round(all.reduce((sum, c) => sum + c[0], 0) / all.length) : 0;
+      const cz = all.length ? Math.round(all.reduce((sum, c) => sum + c[1], 0) / all.length) : 0;
+      const f14Offsets = c14raw.length ? c14raw.map((c) => [c[0] - cg, c[1] - cz, c[2]]) : [[0, 0, 1]];
+      const f15Offsets = c15raw.map((c) => [c[0] - cg, c[1] - cz, c[2]]);
+      const tpl = {
+        kind, isShovel, f2,
+        f4: numOf(pfield(root, 4)), f5: numOf(pfield(root, 5)), f6: numOf(pfield(root, 6)), f7: numOf(pfield(root, 7)),
+        f11: numOf(pfield(root, 11)), f16: numOf(pfield(root, 16)),
+        f14Offsets, f15Offsets, learnedAt: Date.now(), builtin: false,
+      };
+      const idx = learnedSwingTemplates.findIndex((t) => t.kind === kind && t.f2 === f2 && t.isShovel === isShovel);
+      if (idx >= 0) learnedSwingTemplates[idx] = tpl; else learnedSwingTemplates.push(tpl);
+      if (learnedSwingTemplates.length > 16) learnedSwingTemplates.splice(0, learnedSwingTemplates.length - 16);
+      stateDirty = true;
+      dlog('gather', 'learned ' + kind + ' swing template f2=' + f2 + ' cells=' + f14Offsets.length + '/' + f15Offsets.length + ' (target category=' + (node ? node.category : '?') + ')');
+    } catch (err) {
+      dlog('gather', 'failed to learn tool swing template: ' + (err && err.message));
+    }
+  }
+
+  const pickSwingTemplate = (kind, target) => {
+    const wantShovel = kind === 'mine' && isShovelOre(target);
+    const matches = learnedSwingTemplates.filter((t) => t.kind === kind && t.isShovel === wantShovel);
+    if (matches.length) return matches[matches.length - 1];
+    if (kind === 'chop') return builtinChopTemplate;
+    return null; // mining without learned template uses legacy petit-pro fallback
+  };
+
+  const buildTemplateSwingBody = (tpl, target, anchor) => {
+    const pg = playerGuid !== null ? playerGuid : 0n;
+    const parts = [pbVarint(1, pg), pbVarint(2, tpl.f2), pbVarint(3, BigInt(String(target.guid)))];
+    if (tpl.f4 != null) parts.push(pbVarint(4, tpl.f4));
+    if (tpl.f5 != null) parts.push(pbVarint(5, tpl.f5));
+    if (tpl.f6 != null) parts.push(pbVarint(6, tpl.f6));
+    if (tpl.f7 != null) parts.push(pbVarint(7, tpl.f7));
+    if (tpl.f11 != null) parts.push(pbVarint(11, tpl.f11));
+    const center = cellForLanding(anchor.x, anchor.z);
+    const cellMsg = (off) => pbMessage(14, [pbVarint(1, center[0] + off[0]), pbVarint(2, center[1] + off[1]), pbVarint(3, off[2] || 1)]);
+    for (const off of (tpl.f14Offsets && tpl.f14Offsets.length ? tpl.f14Offsets : [[0, 0, 1]])) {
+      parts.push(pbMessage(14, [pbVarint(1, center[0] + off[0]), pbVarint(2, center[1] + off[1]), pbVarint(3, off[2] || 1)]));
+    }
+    for (const off of (tpl.f15Offsets || [])) {
+      parts.push(pbMessage(15, [pbVarint(1, center[0] + off[0]), pbVarint(2, center[1] + off[1]), pbVarint(3, off[2] || 1)]));
+    }
+    if (tpl.f16 != null) parts.push(pbVarint(16, tpl.f16));
+    return parts;
+  };
+
+  const jobPosBody = (x, y, z) => {
+    const gx = Math.floor((Number(x) - LANDING_OFFSET_X) / 0.3) + 990;
+    const gz = Math.floor((Number(z) - LANDING_OFFSET_Z) / 0.3) + 510;
+    const f6 = Buffer.concat([
+      Buffer.from([0x0d]), float32LE(x),
+      Buffer.from([0x15]), float32LE(y),
+      Buffer.from([0x1d]), float32LE(z),
+      pbVarint(4, 13369),
+    ]);
+    return Buffer.concat([
+      pbMessage(2, [pbVarint(1, gx), pbVarint(2, gz)]),
+      pbVarint(3, playerGuid),
+      pbBytes(6, f6),
+      pbVarint(10, 2),
+      pbVarint(12, 1),
+    ]);
+  };
+  const jobAttackBody = (target, cells, tool, style = 'extended') => {
+    if (style === 'dig') {
+      return Buffer.concat([
+        pbVarint(1, playerGuid), pbVarint(2, tool), pbVarint(3, target.guid),
+        pbVarint(11, 1),
+        pbMessage(14, [pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)]),
+      ]);
+    }
+    const parts = [
+      pbVarint(1, playerGuid), pbVarint(2, tool), pbVarint(3, target.guid),
+      pbVarint(4, 8), pbVarint(5, 2), pbVarint(6, 8), pbVarint(7, 2), pbVarint(11, 1),
+    ];
+    for (let i = 0; i < cells.length; i += 1) {
+      const c = cells[i];
+      parts.push(pbMessage(i === 0 ? 14 : 15, [pbVarint(1, c[0]), pbVarint(2, c[1]), pbVarint(3, c[2] || 1)]));
+    }
+    parts.push(pbVarint(16, 2013));
+    return Buffer.concat(parts);
+  };
+
+  const isOreNode = (n) => n && n.category === 'mineral' && ORE_CONFIG_IDS.has(Number(n.configId));
+  const isShovelOre = (target) => Number(target && target.configId) === 39009 || /陨星|meteor/i.test(String(target && target.name || ''));
+  const liveJobNodes = (kind) => {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (kind === 'chop' ? n.category !== 'tree' : !isOreNode(n)) continue;
+      if (n.x === null || n.z === null) continue;
+      out.push(n);
+    }
+    const pp = playerPos;
+    out.sort((a, b) => manhattanFrom(a, pp) - manhattanFrom(b, pp) || String(a.guid).localeCompare(String(b.guid)));
+    return out;
+  };
+  const inRangeJobNodes = (kind, rangeM) => {
+    if (!playerPos) return [];
+    return liveJobNodes(kind).filter((n) => manhattanFrom(n, playerPos) <= rangeM);
+  };
+  const newToolStats = () => ({
+    trees: 0, ores: 0, hits: 0, drops: 0, picks: 0, gains: 0, refused: 0, teleports: 0, skippedFar: 0, skippedUnavailable: 0,
+  });
+  const toolLastRuns = { chop: null, mine: null };
+  const toolJob = {
+    active: false, kind: null, phase: 'idle', targets: [], index: 0, target: null,
+    rangeM: 120, gatherRangeM: 6.5, standoffM: 2.0, settleMs: 350, teleport: true, stands: [], standIndex: 0, stand: null,
+    maxHits: 4, hitsThisTarget: 0, swing: null, pick: null, lastPickAt: 0, onlyMeteorite: false,
+    knownDrops: new Set(), countedDrops: new Set(), cooldowns: new Map(),
+    realPos: null, serverPos: null, stats: newToolStats(), startedAt: 0, nextAt: 0,
+    lastSwingAt: 0, swingGapMs: 900, collectUntil: 0, targetGone: false, digFallback: false,
+    refuseStreak: 0, reason: null, lastError: null, lastRet: null,
+  };
+  const standCandidatesFor = (target, fromPos, offset = 1.8) => {
+    const tx = Number(target.x), tz = Number(target.z);
+    const fx = fromPos ? Number(fromPos.x) : tx, fz = fromPos ? Number(fromPos.z) : tz;
+    const dx = fx - tx, dz = fz - tz;
+    const base = (Math.abs(dx) + Math.abs(dz)) > 1e-6 ? Math.atan2(dz, dx) : 0;
+    const out = [];
+    for (const deg of [0, 60, -60, 120, -120, 180]) {
+      const a = base + deg * Math.PI / 180;
+      out.push({ x: Math.round((tx + Math.cos(a) * offset) * 100) / 100, z: Math.round((tz + Math.sin(a) * offset) * 100) / 100 });
+    }
+    return out;
+  };
+  const jobTeleport = (pos, yOverride = null) => {
+    if (!playerGuid || !pos) return false;
+    let y = playerPos && Number.isFinite(Number(playerPos.y)) ? Number(playerPos.y) : 0;
+    if (yOverride !== null && Number.isFinite(Number(yOverride))) y = Number(yOverride);
+    const r = injectCommand(150, jobPosBody(pos.x, y, pos.z));
+    if (!r) return false;
+    toolJob.serverPos = { x: pos.x, z: pos.z };
+    return true;
+  };
+  const jobDropCandidates = () => {
+    const t = toolJob.target;
+    if (!t || !playerPos) return [];
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (n.category !== 'drop' || toolJob.knownDrops.has(String(n.guid))) continue;
+      const bySource = n.sourceGuid !== null && n.sourceGuid !== undefined && String(n.sourceGuid) === String(t.guid);
+      const nearTarget = n.x !== null && n.z !== null && Math.hypot(n.x - t.x, n.z - t.z) <= 5.0;
+      const nearPlayer = n.x !== null && n.z !== null && n.addedAt >= toolJob.startedAt - 1000
+        && Math.hypot(n.x - playerPos.x, n.z - playerPos.z) <= 4.0;
+      if (!bySource && !nearTarget && !nearPlayer) continue;
+      if (!toolJob.countedDrops.has(String(n.guid))) {
+        toolJob.countedDrops.add(String(n.guid));
+        toolJob.stats.drops += 1;
+      }
+      out.push(n);
+    }
+    out.sort((a, b) => Math.hypot(a.x - playerPos.x, a.z - playerPos.z) - Math.hypot(b.x - playerPos.x, b.z - playerPos.z));
+    return out;
+  };
+  const jobSendPickup = (node) => {
+    if (!playerGuid || !node) return false;
+    const now = Date.now();
+    if (now - (toolJob.lastPickAt || 0) < 350) return false;
+    const body = Buffer.concat([pbVarint(1, BigInt(node.guid)), pbVarint(3, playerGuid)]);
+    const r = injectCommand(943, body);
+    if (!r) return false;
+    toolJob.lastPickAt = now;
+    toolJob.pick = { guid: String(node.guid), at: now };
+    dlog('gather', 'job pickup drop ' + node.guid);
+    return true;
+  };
+  const jobFinish = (reason) => {
+    if (!toolJob.active) return;
+    const kind = toolJob.kind;
+    if (toolJob.teleport && playerPos && playerPos.x !== null && playerPos.z !== null && playerGuid) {
+      const ry = Number.isFinite(Number(playerPos.y)) ? Number(playerPos.y) : 0;
+      if (injectCommand(150, jobPosBody(playerPos.x, ry, playerPos.z))) {
+        dlog('gather', 'restored server position to real player pos (' + playerPos.x.toFixed(2) + ', ' + playerPos.z.toFixed(2) + ')');
+      }
+    }
+    const stats = { ...(toolJob.stats || newToolStats()) };
+    if (reason === 'done' || reason === 'cancelled') toolJob.lastError = null;
+    const rec = { kind, at: Date.now(), reason: reason || 'done', rangeM: toolJob.rangeM, lastError: toolJob.lastError, stats, startedAt: toolJob.startedAt, elapsedMs: Date.now() - toolJob.startedAt, planned: toolJob.targets.length };
+    toolLastRuns[kind] = rec;
+    toolJob.active = false;
+    toolJob.phase = 'done';
+    toolJob.reason = reason || 'done';
+    toolJob.swing = null;
+    toolJob.pick = null;
+    dlog('gather', 'job ' + kind + ' finished: ' + rec.reason + ' ' + JSON.stringify(stats));
+    pushEvent('gather', (kind === 'chop' ? 'tree chop' : 'mining') + ' finished: ' + rec.reason + ' (hits ' + stats.hits + ', picks ' + stats.picks + ')');
+    stateDirty = true;
+  };
+  const advanceToolTarget = (now) => {
+    toolJob.index = toolJob.doneGuids ? toolJob.doneGuids.size : toolJob.index + 1;
+    toolJob.target = null;
+    toolJob.swing = null;
+    toolJob.targetGone = false;
+    toolJob.refuseStreak = 0;
+    toolJob.digFallback = false;
+    toolJob.phase = 'next';
+    toolJob.nextAt = (now || Date.now()) + 60;
+  };
+  const startToolJob = (kind, opts = {}) => {
+    if (toolJob.active) return { ok: false, error: '已有砍树/挖矿任务正在运行' };
+    if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
+    const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : 120; // seek_radius
+    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 6.5; // gather_range
+    const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350; // seek_settle_ms
+    const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 2.0; // standoff
+    const teleport = opts.teleport !== false; // auto_seek teleport enabled by default
+    const onlyMeteorite = kind === 'mine' && opts.onlyMeteorite === true;
+    let pool = teleport
+      ? liveJobNodes(kind).filter((n) => Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= rangeM)
+      : inRangeJobNodes(kind, gatherRangeM);
+    if (onlyMeteorite) pool = pool.filter((n) => isShovelOre(n));
+    if (!pool.length) {
+      if (onlyMeteorite) return { ok: false, error: '搜索范围 ' + (teleport ? rangeM : gatherRangeM) + 'm 内没有陨星矿 (39009) 矿床（当前场景共 ' + liveJobNodes('mine').length + ' 处矿床）' };
+      return { ok: false, error: (teleport ? '搜索半径 ' : '附近范围 ') + (teleport ? rangeM : gatherRangeM) + 'm 内没有' + (kind === 'chop' ? '可砍的树' : '可挖的矿点') + '（当前场景共发现 ' + liveJobNodes(kind).length + ' 个）' };
+    }
+    const maxTargets = Number.isFinite(Number(opts.maxTargets)) ? Math.max(0, Math.min(10000, Math.floor(Number(opts.maxTargets)))) : 0;
+    let maxHits = kind === 'chop' ? 4 : 6;
+    if (Number.isFinite(Number(opts.maxHits))) maxHits = Math.max(1, Math.min(30, Math.floor(Number(opts.maxHits))));
+    const targets = (maxTargets > 0 ? pool.slice(0, maxTargets) : pool).map((n) => ({ guid: String(n.guid), configId: n.configId, name: n.name || '', x: n.x, z: n.z, category: n.category }));
+    toolJob.active = true;
+    toolJob.kind = kind;
+    toolJob.phase = 'next';
+    toolJob.targets = targets;
+    toolJob.index = 0;
+    toolJob.doneGuids = new Set();
+    toolJob.target = null;
+    toolJob.rangeM = rangeM;
+    toolJob.gatherRangeM = gatherRangeM;
+    toolJob.settleMs = settleMs;
+    toolJob.standoffM = standoffM;
+    toolJob.teleport = teleport;
+    toolJob.onlyMeteorite = onlyMeteorite;
+    toolJob.stands = [];
+    toolJob.standIndex = 0;
+    toolJob.stand = null;
+    toolJob.maxHits = maxHits;
+    toolJob.hitsThisTarget = 0;
+    toolJob.swing = null;
+    toolJob.pick = null;
+    toolJob.lastPickAt = 0;
+    toolJob.cooldowns = new Map();
+    toolJob.stats = newToolStats();
+    toolJob.swingGapMs = kind === 'chop' ? 900 : 800;
+    toolJob.startedAt = Date.now();
+    toolJob.nextAt = Date.now() + 50;
+    toolJob.lastSwingAt = 0;
+    toolJob.collectUntil = 0;
+    toolJob.targetGone = false;
+    toolJob.digFallback = false;
+    toolJob.refuseStreak = 0;
+    toolJob.reason = null;
+    toolJob.lastError = null;
+    toolJob.lastRet = null;
+    toolJob.realPos = { x: playerPos.x, z: playerPos.z };
+    toolJob.serverPos = { x: playerPos.x, z: playerPos.z };
+    toolJob.knownDrops = new Set([...gatherNodes.values()].filter((n) => n.category === 'drop').map((n) => String(n.guid)));
+    toolJob.countedDrops = new Set();
+    dlog('gather', 'job ' + kind + ' started: ' + targets.length + ' in-range target(s) (rangeM=' + rangeM + ' teleport=' + teleport + '), maxHits=' + maxHits);
+    pushEvent('gather', (kind === 'chop' ? 'tree chop' : 'mining') + ' started: ' + targets.length + ' target(s)');
+    stateDirty = true;
+    return { ok: true, state: toolJobState(kind) };
+  };
+  const stopToolJob = (kind) => {
+    if (!toolJob.active || (kind && toolJob.kind !== kind)) return { ok: false, error: '没有正在运行的对应任务' };
+    jobFinish('cancelled');
+    return { ok: true };
+  };
+  function toolJobOnAck(ret, objGuid, rpcId = null) {
+    if (!toolJob.active || !toolJob.swing) return false;
+    const sw = toolJob.swing;
+    let matched = false;
+    if (rpcId !== null && rpcId !== undefined && sw.rpcId !== null && Number(rpcId) === Number(sw.rpcId)) matched = true;
+    else if (objGuid !== null && objGuid !== undefined && String(objGuid) === String(sw.guid)) matched = true;
+    else if ((rpcId === null || rpcId === undefined) && (objGuid === null || objGuid === undefined)) matched = true;
+    if (!matched) return false;
+    if (sw.ack === null || sw.ack === undefined) { sw.ack = ret; sw.ackAt = Date.now(); }
+    return true;
+  }
+  function toolJobOnPickup(ret, guid) {
+    if (!toolJob.active || !toolJob.pick) return false;
+    const p = toolJob.pick;
+    if (guid !== null && guid !== undefined && String(guid) !== String(p.guid)) return false;
+    if (ret === 0) {
+      toolJob.stats.picks += 1;
+      gatherNodes.delete(String(p.guid));
+      toolJob.knownDrops.add(String(p.guid));
+      dlog('gather', 'job picked drop ' + p.guid);
+    } else {
+      toolJob.knownDrops.add(String(p.guid));
+      toolJob.pick.refused = ret;
+    }
+    toolJob.pick = null;
+    return true;
+  }
+  function toolJobOnDropNotify(srcGuid) {
+    if (!toolJob.active || !toolJob.swing || srcGuid === null || srcGuid === undefined) return;
+    if (String(srcGuid) === String(toolJob.swing.guid)) toolJob.swing.evidence = true;
+  }
+  function toolJobOnStamina() {
+    if (toolJob.active && toolJob.swing) toolJob.swing.evidence = true;
+  }
+  function toolJobOnEntityUpdate(guid) {
+    if (toolJob.active && toolJob.swing && String(guid) === String(toolJob.swing.guid)) toolJob.swing.evidence = true;
+  }
+  function toolJobOnEntityRemove(body) {
+    if (!toolJob.active) return;
+    try {
+      const root = parseDeep(body);
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          if (toolJob.target && guid === String(toolJob.target.guid)) toolJob.targetGone = true;
+          if (toolJob.swing && guid === String(toolJob.swing.guid)) { toolJob.targetGone = true; toolJob.swing.evidence = true; }
+          if (toolJob.pick && guid === String(toolJob.pick.guid)) {
+            toolJob.stats.picks += 1;
+            toolJob.knownDrops.add(guid);
+            toolJob.pick = null;
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  const toolJobTick = () => {
+    if (!toolJob.active) return;
+    const now = Date.now();
+    if (sceneLoadBusy(now)) return;
+    if (playerPos && playerPos.x !== null && playerPos.z !== null) {
+      toolJob.realPos = { x: playerPos.x, z: playerPos.z };
+    }
+    if (toolJob.pick) {
+      if (now - toolJob.pick.at > 1200) {
+        toolJob.knownDrops.add(String(toolJob.pick.guid));
+        toolJob.pick = null;
+      }
+    }
+    if (toolJob.phase === 'next') {
+      if (!toolJob.doneGuids) toolJob.doneGuids = new Set();
+      const refPos = toolJob.teleport ? (toolJob.serverPos || playerPos) : playerPos;
+      const eligible = [];
+      for (const t of toolJob.targets) {
+        const guid = String(t.guid);
+        if (toolJob.doneGuids.has(guid)) continue;
+        const live = gatherNodes.get(guid);
+        const cd = toolJob.cooldowns.get(guid) || 0;
+        if (!live || live.x === null || live.z === null || cd > now) { toolJob.doneGuids.add(guid); continue; }
+        const needSeek = toolJob.teleport && manhattanFrom(live, refPos) > toolJob.gatherRangeM;
+        if (!toolJob.teleport && manhattanFrom(live, playerPos) > toolJob.gatherRangeM + 0.5) {
+          toolJob.stats.skippedFar += 1;
+          toolJob.cooldowns.set(guid, now + 8000);
+          toolJob.doneGuids.add(guid);
+          continue;
+        }
+        if ((toolJob.cooldowns.get('seek:' + guid) || 0) > now && needSeek) { toolJob.doneGuids.add(guid); continue; }
+        eligible.push({ t, live, needSeek });
+      }
+      if (!eligible.length) {
+        jobFinish('done');
+        return;
+      }
+      // Photon auto_seek local-nearest chaining: choose unprocessed target nearest to current stand.
+      eligible.sort((a, b) => {
+        const da = Math.hypot(Number(a.live.x) - Number(refPos.x), Number(a.live.z) - Number(refPos.z));
+        const db = Math.hypot(Number(b.live.x) - Number(refPos.x), Number(b.live.z) - Number(refPos.z));
+        if (Math.abs(da - db) > 1e-6) return da - db;
+        return String(a.t.guid).localeCompare(String(b.t.guid));
+      });
+      const chosen = eligible[0];
+      const t = chosen.t;
+      const live = chosen.live;
+      const needSeek = chosen.needSeek;
+      const guid = String(t.guid);
+      toolJob.doneGuids.add(guid);
+      toolJob.index = toolJob.doneGuids.size;
+      toolJob.target = { ...t, x: live.x, z: live.z, name: live.name || t.name };
+      const dx = Number(refPos.x) - Number(live.x), dz = Number(refPos.z) - Number(live.z);
+      const dLen = Math.hypot(dx, dz) || 1;
+      const stand = {
+        x: Math.round((Number(live.x) + (dx / dLen) * toolJob.standoffM) * 100) / 100,
+        z: Math.round((Number(live.z) + (dz / dLen) * toolJob.standoffM) * 100) / 100,
+      };
+      toolJob.stands = [stand, ...standCandidatesFor(toolJob.target, refPos, toolJob.standoffM)];
+      toolJob.standIndex = 0;
+      toolJob.hitsThisTarget = 0;
+      toolJob.targetGone = false;
+      toolJob.digFallback = false;
+      toolJob.refuseStreak = 0;
+      if (needSeek) {
+        toolJob.stand = stand;
+        let baseY = playerPos && Number(playerPos.y) ? Number(playerPos.y) : 0;
+        if (live.y !== null && live.y !== undefined && Number.isFinite(Number(live.y)) && Math.abs(Number(live.y)) > 0.001) baseY = Number(live.y);
+        if (jobTeleport(stand, baseY + 0.25)) {
+          toolJob.stats.teleports += 1;
+          toolJob.cooldowns.set('seek:' + guid, now + 4000); // Photon seek_cd = 4s
+          dlog('gather', 'auto_seek instant TP -> ' + (t.name || t.guid) + ' stand=(' + stand.x.toFixed(2) + ', ' + stand.z.toFixed(2) + ')');
+        }
+        toolJob.nextAt = now + toolJob.settleMs; // seek_settle_ms settle before acting
+        toolJob.phase = 'swing';
+        stateDirty = true;
+        return;
+      }
+      // Already within gather_range: harvest in place without teleport (Photon gather_range=6.5)
+      toolJob.stand = refPos ? { x: Number(refPos.x), z: Number(refPos.z) } : { x: Number(playerPos.x), z: Number(playerPos.z) };
+      toolJob.nextAt = now + 100;
+      toolJob.phase = 'swing';
+      stateDirty = true;
+      return;
+    }
+    if (toolJob.phase === 'swing') {
+      if (now < toolJob.nextAt || now - (toolJob.lastSwingAt || 0) < toolJob.swingGapMs) return;
+      const t = toolJob.target;
+      if (!t) { advanceToolTarget(now); return; }
+      if (!gatherNodes.has(String(t.guid))) { toolJob.targetGone = true; toolJob.phase = 'collect'; toolJob.collectUntil = now + 1200; return; }
+      if (toolJob.hitsThisTarget >= toolJob.maxHits) { toolJob.phase = 'collect'; toolJob.collectUntil = now + 2600; return; }
+      const anchor = (toolJob.teleport && toolJob.stand) ? toolJob.stand : { x: Number(playerPos.x), z: Number(playerPos.z) };
+      const tpl = pickSwingTemplate(toolJob.kind, t);
+      let legacyTool = TOOL_AXE;
+      if (toolJob.kind === 'mine' && isShovelOre(t)) legacyTool = TOOL_SHOVEL;
+      const style = (!tpl && legacyTool === TOOL_SHOVEL && toolJob.digFallback) ? 'dig' : 'extended';
+      let body, f2Used;
+      if (tpl) {
+        body = Buffer.concat(buildTemplateSwingBody(tpl, t, anchor));
+        f2Used = tpl.f2;
+      } else {
+        const cells = [cellForLanding(anchor.x, anchor.z), cellForLanding(anchor.x + 0.6, anchor.z), cellForLanding(anchor.x, anchor.z + 0.6)];
+        body = jobAttackBody(t, cells, legacyTool, style);
+        f2Used = legacyTool;
+      }
+      const r = injectCommand(125, body);
+      if (!r) { toolJob.lastError = 'no injector'; jobFinish('no-injector'); return; }
+      toolJob.lastSwingAt = now;
+      toolJob.swing = { guid: String(t.guid), rpcId: r.rpcId, at: now, style, tool: f2Used, usedTemplate: !!tpl, ack: null, ackAt: 0, evidence: false };
+      toolJob.phase = 'wait';
+      let swingModeLabel = ' (legacy)';
+      if (tpl) swingModeLabel = tpl.builtin ? ' (builtin)' : ' (learned)';
+      dlog('gather', 'job ' + toolJob.kind + ' swing ' + (t.name || t.guid) + ' f2=' + f2Used + swingModeLabel + ' rpc=' + r.rpcId);
+      return;
+    }
+    if (toolJob.phase === 'wait') {
+      const sw = toolJob.swing;
+      if (!sw) { toolJob.phase = 'swing'; toolJob.nextAt = now; return; }
+      const timedOut = now - sw.at > 1800;
+      if (sw.ack === null && !timedOut) {
+        if (!(toolJob.targetGone && sw.evidence && now - sw.at > 250)) return;
+      }
+      const ret = sw.ack;
+      const evidence = !!sw.evidence;
+      const guid = String(toolJob.target ? toolJob.target.guid : sw.guid);
+      if (toolJob.kind === 'mine' && sw.tool === TOOL_SHOVEL && sw.style === 'extended' && !sw.usedTemplate
+          && (ret !== 0 || timedOut) && !(evidence && (ret === 0 || ret === null || ret === 49502))) {
+        toolJob.digFallback = true;
+        toolJob.swing = null;
+        toolJob.phase = 'swing';
+        toolJob.nextAt = now + 450;
+        return;
+      }
+      if (ret === 145) {
+        if (semantic.staminaPoints === null || semantic.staminaPoints > 0) { semantic.staminaPoints = 0; semantic.staminaSource = 'packet'; }
+        toolJob.lastError = '力气耗尽（retcode 145）';
+        toolJob.lastRet = 145;
+        jobFinish('no-stamina');
+        return;
+      }
+      const accepted = ret === 0 || evidence === true;
+      if (accepted) {
+        toolJob.stats.hits += 1;
+        toolJob.hitsThisTarget += 1;
+        toolJob.refuseStreak = 0;
+        toolJob.lastRet = ret;
+        toolJob.lastError = null;
+        toolJob.swing = null;
+        toolJob.cooldowns.set(guid, now + (toolJob.kind === 'chop' ? 850 : 400));
+        if (toolJob.targetGone || !gatherNodes.has(guid) || toolJob.hitsThisTarget >= toolJob.maxHits) {
+          toolJob.phase = 'collect';
+          toolJob.collectUntil = now + (toolJob.kind === 'chop' ? 2600 : 1800);
+        } else {
+          toolJob.phase = 'swing';
+          toolJob.nextAt = now + toolJob.swingGapMs;
+        }
+        stateDirty = true;
+        return;
+      }
+      // Explicit refusals / unconfirmed swings
+      toolJob.stats.refused += 1;
+      toolJob.refuseStreak += 1;
+      toolJob.lastRet = ret;
+      toolJob.swing = null;
+      if (ret === 179) {
+        toolJob.stats.skippedFar += 1;
+        toolJob.lastError = toolJob.teleport ? '上报站位后仍超距（ret 179），尝试下一个站位/目标' : '目标超出服务端范围（ret 179），已跳过；请靠近目标或减小范围';
+        if (toolJob.teleport && toolJob.standIndex < toolJob.stands.length - 1) {
+          toolJob.standIndex += 1;
+          toolJob.stand = toolJob.stands[toolJob.standIndex];
+          if (jobTeleport(toolJob.stand)) toolJob.stats.teleports += 1;
+          toolJob.phase = 'swing';
+          toolJob.nextAt = now + 600;
+        } else {
+          toolJob.cooldowns.set(guid, now + 15000);
+          advanceToolTarget(now);
+        }
+        stateDirty = true;
+        return;
+      }
+      if (ret === -1 || ret === 169) {
+        // -1: tree already chopped out; 169: target currently not choppable.
+        toolJob.stats.skippedUnavailable += 1;
+        toolJob.lastError = null;
+        toolJob.cooldowns.set(guid, now + (ret === -1 ? 60 * 60000 : 10 * 60000));
+        advanceToolTarget(now);
+        stateDirty = true;
+        return;
+      }
+      if (ret === 49502) {
+        // Companion code without state evidence: back off without writing skip cache.
+        toolJob.lastError = '挥击未确认（49502 无状态证据），退避后重试';
+        toolJob.nextAt = now + 1500;
+        if (toolJob.refuseStreak >= 3) { toolJob.cooldowns.set(guid, now + 20000); advanceToolTarget(now); }
+        else toolJob.phase = 'swing';
+        stateDirty = true;
+        return;
+      }
+      toolJob.lastError = ret === null ? '挥击超时未确认' : '挥击被拒（retcode ' + ret + '）';
+      toolJob.nextAt = now + 1200;
+      if (toolJob.refuseStreak >= 3) { toolJob.cooldowns.set(guid, now + 30000); advanceToolTarget(now); }
+      else toolJob.phase = 'swing';
+      stateDirty = true;
+      return;
+    }
+    if (toolJob.phase === 'collect') {
+      const drops = jobDropCandidates();
+      if (!toolJob.pick && drops.length) {
+        if (jobSendPickup(drops[0])) return;
+      }
+      if (now >= toolJob.collectUntil && !toolJob.pick) {
+        toolJob.stats[toolJob.kind === 'chop' ? 'trees' : 'ores'] += 1;
+        advanceToolTarget(now);
+        stateDirty = true;
+      }
+      return;
+    }
+  };
+  const toolJobState = (kind) => {
+    const active = toolJob.active && toolJob.kind === kind;
+    const live = liveJobNodes(kind);
+    const last = toolLastRuns[kind];
+    let rangeM = 120;
+    if (active) rangeM = toolJob.rangeM;
+    else if (last && last.rangeM) rangeM = last.rangeM;
+    let gatherRangeM = 6.5;
+    if (active && Number.isFinite(Number(toolJob.gatherRangeM))) gatherRangeM = toolJob.gatherRangeM;
+    let teleportOn = toolJob.teleport !== false;
+    if (active) teleportOn = toolJob.teleport;
+    const px = playerPos ? playerPos.x : 0;
+    const pz = playerPos ? playerPos.z : 0;
+    const inSeek = live.filter((n) => Math.hypot(n.x - px, n.z - pz) <= rangeM).length;
+    const inGather = inRangeJobNodes(kind, gatherRangeM).length;
+    let inRange = inGather;
+    if (teleportOn) inRange = inSeek;
+    let base = newToolStats();
+    if (active) base = { ...toolJob.stats };
+    else if (last) base = { ...last.stats };
+    const tpl = pickSwingTemplate(kind, {});
+    let lastErr = null;
+    if (active) lastErr = toolJob.lastError;
+    else if (last && last.reason !== 'done') lastErr = last.lastError || null;
+    const defaultMaxHits = kind === 'chop' ? 4 : 6;
+    let maxHits = defaultMaxHits;
+    if (active) maxHits = toolJob.maxHits;
+    let onlyMeteorite = false;
+    if (active) onlyMeteorite = toolJob.onlyMeteorite === true;
+    let meteoriteLive = 0;
+    if (kind === 'mine') meteoriteLive = live.filter((n) => isShovelOre(n)).length;
+    let planned = 0;
+    if (active) planned = toolJob.targets.length;
+    else if (last) planned = last.planned;
+    let targetView = null;
+    if (active && toolJob.target) {
+      let targetTool = TOOL_AXE;
+      if (kind === 'mine' && isShovelOre(toolJob.target)) targetTool = TOOL_SHOVEL;
+      targetView = { guid: toolJob.target.guid, name: toolJob.target.name, nameZh: nameZhOf(toolJob.target.configId) || null, configId: toolJob.target.configId, tool: targetTool };
+    }
+    const common = {
+      active,
+      phase: active ? toolJob.phase : null,
+      rangeM,
+      maxHits,
+      gatherRangeM,
+      onlyMeteorite,
+      meteoriteLive,
+      inGather,
+      inSeek,
+      settleMs: active ? toolJob.settleMs : 350,
+      standoffM: active ? toolJob.standoffM : 2.0,
+      teleport: teleportOn,
+      inRange,
+      templateF2: tpl ? tpl.f2 : null,
+      templateLearned: !!(tpl && !tpl.builtin),
+      learnedSwings: learnedSwingTemplates.map((t) => ({ kind: t.kind, f2: t.f2, isShovel: t.isShovel, learnedAt: t.learnedAt })),
+      target: targetView,
+      targetsTotal: planned,
+      planned,
+      lastError: lastErr,
+      lastRun: last,
+      ...base,
+    };
+    if (kind === 'chop') {
+      common.treesLive = live.length;
+      return common;
+    }
+    common.oresLive = live.length;
+    common.ores = live.map((n) => ({ guid: n.guid, name: n.name, nameZh: nameZhOf(n.configId) || null, configId: n.configId, x: n.x, z: n.z, tool: isShovelOre(n) ? TOOL_SHOVEL : TOOL_AXE, toolLabel: isShovelOre(n) ? 'Shovel' : 'Axe/Pickaxe' }));
+    common.gains = common.gains || 0;
+    return common;
+  };
+
+  // ---- Daily rewards: Photon-style multi-source daily claim ------------
+  // Verified live on CN client (2026-12-31): Rsp retcode is field 1 (0 omitted).
+  // Built-in state/parameter-verified modules: lomi, mail, express, codex, market, chef.
+  // Remaining modules learn real request bodies passively from manual user clicks
+  // (injected packets do not pass through handle('c2s'), so there is no self-learning).
+  const dailyRspLog = [];
+  let dailyRspSeq = 0;
+  let dailyMailSeq = 0;
+  const dailyRspTracked = new Set([2953, 2903, 1710, 10218, 10210, 9215, 1239, 1243, 1237, 3938, 11454, 11462, 11466, 11469, 11471, 11606, 9856, 11164, 8704, 10006]);
+  const dailyLearnCmdSet = new Set([11453, 11461, 11465, 11468, 11605, 9855, 11163, 8703, 10005]);
+  const dailyMailMap = new Map();
+  const dailyMailCooldown = new Map();
+  let dailySeasonIds = [];
+  let activeDailyRun = null;
+  const dailyRun = { running: false, startedAt: 0, finishedAt: 0, results: {} };
+  const dailyRspWaiters = new Set();
+
+  function readPackedVarintNums(root, fieldNum) {
+    const out = [];
+    for (const e of pfields(root, fieldNum)) {
+      if (e.w === 0 && e.v !== undefined) out.push(Number(e.v));
+      else if (e.raw && e.w === 2) {
+        const b = Buffer.from(e.raw);
+        let pos = 0;
+        while (pos < b.length) { const r = readVarintBig(b, pos); if (!r) break; out.push(Number(r.value)); pos = r.pos; }
+      }
+    }
+    return out;
+  }
+  function parseCodexBlock(m) {
+    if (!m || !Array.isArray(m)) return null;
+    const sub = pfield(m, 1);
+    if (!sub || sub.w !== 0) return null;
+    const levels = new Map();
+    for (const e of pfields(m, 2)) {
+      if (!e.m) continue;
+      const lv = numOf(pfield(e.m, 1), -1);
+      if (typeof lv !== 'number' || lv < 0) continue;
+      levels.set(lv, (numOf(pfield(e.m, 4), 0) || 0) !== 0);
+    }
+    if (!levels.size) return null;
+    return { subType: Number(sub.v), levels };
+  }
+  function upsertDailyMailRecord(m, nowMs) {
+    if (!m || !Array.isArray(m)) return;
+    const idF = pfield(m, 1), atF = pfield(m, 6);
+    if (!idF || idF.w !== 0 || !atF || !atF.m) return;
+    const idBig = varintBigOf(idF);
+    if (idBig === null || idBig === undefined) return;
+    const items = pfields(atF.m, 2);
+    const idStr = idBig.toString();
+    dailyMailMap.set(idStr, { idStr, idBig, attachCount: items.length || 1, seq: ++dailyMailSeq, at: nowMs });
+  }
+  function trackDailyTraffic(direction, cmdId, body) {
+    if (direction === 'c2s') {
+      if (dailyLearnCmdSet.has(Number(cmdId))) {
+        const hex = Buffer.from(body || Buffer.alloc(0)).toString('hex');
+        if (!dailyLearnedSamples.has(Number(cmdId))) dailyLearnedSamples.set(Number(cmdId), new Set());
+        const s = dailyLearnedSamples.get(Number(cmdId));
+        s.delete(hex); s.add(hex);
+        while (s.size > 4) { const first = s.values().next().value; s.delete(first); }
+        stateDirty = true;
+        dlog('daily', 'learned sample for cmd ' + cmdId + ' (' + Buffer.from(body).length + 'B)');
+      }
+      return;
+    }
+    if (direction !== 's2c') return;
+    const nowMs = Date.now();
+    if (dailyRspTracked.has(Number(cmdId))) {
+      let root = [];
+      try { root = parseDeep(body); } catch { root = []; }
+      dailyRspSeq += 1;
+      dailyRspLog.push({ seq: dailyRspSeq, at: nowMs, cmdId: Number(cmdId), ret: numOf(pfield(root, 1), 0) || 0, root, rewardFields: pfields(root, 3).length });
+      if (dailyRspLog.length > 80) dailyRspLog.splice(0, dailyRspLog.length - 80);
+      const entry = dailyRspLog[dailyRspLog.length - 1];
+      for (const waiter of [...dailyRspWaiters]) {
+        try { waiter(entry); } catch (err) { log('[decoder] daily rsp waiter failed: ' + (err && err.message)); }
+      }
+    }
+    try {
+      if (cmdId === 9212 || cmdId === 9213) {
+        const root = parseDeep(body);
+        if (cmdId === 9212) {
+          dailyCodexCache.clear();
+          for (const f of pfields(root, 1)) { const b = parseCodexBlock(f.m); if (b) dailyCodexCache.set(b.subType, b.levels); }
+        } else {
+          const single = parseCodexBlock(root);
+          if (single) { dailyCodexCache.set(single.subType, single.levels); }
+          else for (const f of pfields(root, 1)) { const b = parseCodexBlock(f.m); if (b) dailyCodexCache.set(b.subType, b.levels); }
+        }
+      } else if (cmdId === 10210) {
+        const root = parseDeep(body);
+        const lv = numOf(pfield(root, 6), 0) || 0;
+        dailyExpressCache = { level: lv, claimed: new Set(readPackedVarintNums(root, 7)), at: nowMs };
+      } else if (cmdId === 3934) {
+        const root = parseDeep(body);
+        const outer = pfield(root, 1);
+        if (outer && outer.m) dailyChefLevelCache = numOf(pfield(outer.m, 1), 0) || 0;
+      } else if (cmdId === 1701) {
+        // handled on c2s side; nothing on s2c
+      } else if (cmdId === 1703 || cmdId === 1702) {
+        const root = parseDeep(body);
+        for (const f of pfields(root, 2)) { if (f.m) upsertDailyMailRecord(f.m, nowMs); }
+      } else if (cmdId === 1704) {
+        const root = parseDeep(body);
+        const f1 = pfield(root, 1); if (f1 && f1.m) upsertDailyMailRecord(f1.m, nowMs);
+      } else if (cmdId === 1706) {
+        // Mail deleted: drop all cached ids conservatively (refreshed on next fetch).
+        dailyMailMap.clear();
+      } else if (cmdId === 11162 || cmdId === 11165) {
+        const root = parseDeep(body);
+        const ids = new Set(dailySeasonIds);
+        for (const f of pfields(root, 2)) {
+          if (!f.m) continue;
+          const id = numOf(pfield(f.m, 1), 0) || 0;
+          if (id > 0) ids.add(id);
+        }
+        dailySeasonIds = [...ids];
+      }
+    } catch { /* ignore malformed daily state */ }
+  }
+  function waitDailyRsp(rspCmd, afterSeq, timeoutMs, run) {
+    // Fast path: already recorded response from the current run.
+    const existing = dailyRspLog.find((e) => e.cmdId === rspCmd && e.seq > afterSeq);
+    if (existing) return Promise.resolve(existing);
+    if (run && run.stop) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let settled = false;
+      const cancels = run && run.cancels ? run.cancels : null;
+      const cleanup = () => {
+        clearTimeout(timer);
+        dailyRspWaiters.delete(onRsp);
+        if (cancels) cancels.delete(cancelNow);
+      };
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const onRsp = (e) => {
+        if (e.cmdId === rspCmd && e.seq > afterSeq) finish(e);
+      };
+      const cancelNow = () => finish(null);
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      dailyRspWaiters.add(onRsp);
+      if (cancels) cancels.add(cancelNow);
+    });
+  }
+  const dailySleep = (ms, run) => {
+    if (run && run.stop) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const cancels = run && run.cancels ? run.cancels : null;
+      const cleanup = () => { clearTimeout(timer); if (cancels) cancels.delete(cancelNow); };
+      const cancelNow = () => { if (settled) return; settled = true; cleanup(); resolve(); };
+      const timer = setTimeout(() => { if (settled) return; settled = true; cleanup(); resolve(); }, ms);
+      if (cancels) cancels.add(cancelNow);
+    });
+  };
+  function sendDaily(cmdId, bodyBuf) {
+    if (!api || typeof api.injectRaw !== 'function') return null;
+    return api.injectRaw(cmdId, bodyBuf, { noRpcId: true });
+  }
+
+  async function runDailyLomi(run) {
+    let ok = 0, lastRet = null;
+    for (let i = 0; i < 30 && !run.stop; i += 1) {
+      const s0 = dailyRspSeq;
+      if (!sendDaily(2952, Buffer.alloc(0))) return { ok, note: '无注入通道' };
+      const r = await waitDailyRsp(2953, s0, 1600, run);
+      if (!r) return { ok, note: ok ? ('新领 ' + ok + ' 轮，后续响应超时') : '领取请求超时' };
+      if (r.ret !== 0) { lastRet = r.ret; break; }
+      ok += 1;
+      await dailySleep(350, run);
+    }
+    const retLabel = lastRet === null ? '-' : lastRet;
+    const noteText = ok ? ('新领 ' + ok + ' 轮足迹奖励') : ('暂无可领圈数（回码 ' + retLabel + '）');
+    return { ok, note: noteText };
+  }
+
+  async function runDailyMail(run) {
+    const seqStart = dailyMailSeq;
+    sendDaily(1701, Buffer.alloc(0));
+    await dailySleep(1100, run);
+    const nowMs = Date.now();
+    const list = [...dailyMailMap.values()].filter((m) => m.seq > seqStart && m.attachCount > 0 && (dailyMailCooldown.get(m.idStr) || 0) <= nowMs);
+    if (!list.length) return { ok: 0, note: '飞件箱暂无待领附件（可能已全部领取）' };
+    const capped = list.slice(0, 50);
+    let okMails = 0, batches = 0;
+    for (let i = 0; i < capped.length && !run.stop; i += 10) {
+      const batch = capped.slice(i, i + 10);
+      const packed = [];
+      for (const m of batch) writeVarint(packed, m.idBig);
+      const s0 = dailyRspSeq;
+      sendDaily(1709, pbBytes(1, Buffer.from(packed)));
+      const r = await waitDailyRsp(1710, s0, 2000, run);
+      batches += 1;
+      for (const m of batch) dailyMailCooldown.set(m.idStr, Date.now() + 10 * 60 * 1000);
+      if (r && r.ret === 0) {
+        okMails += batch.length;
+        for (const m of batch) dailyMailMap.delete(m.idStr);
+      }
+      await dailySleep(450, run);
+    }
+    return { ok: okMails, note: '已处理 ' + batches + ' 批飞件附件，领取 ' + okMails + '/' + capped.length + ' 个飞件' };
+  }
+
+  async function runDailyExpress(run) {
+    const s0 = dailyRspSeq;
+    if (!sendDaily(10209, Buffer.alloc(0))) return { ok: 0, note: '无注入通道' };
+    const r0 = await waitDailyRsp(10210, s0, 2000, run);
+    if (!r0) return { ok: 0, note: '获取星订单数据超时' };
+    const lv = numOf(pfield(r0.root, 6), 0) || 0;
+    const claimed = new Set(readPackedVarintNums(r0.root, 7));
+    if (lv < 2) return { ok: 0, note: '配送能力等级 ' + lv + '，暂无 2 级以上的奖励' };
+    const targets = [];
+    for (let l = 2; l <= Math.min(lv, 40); l += 1) if (!claimed.has(l)) targets.push(l);
+    if (!targets.length) return { ok: 0, note: '配送能力等级 ' + lv + '，奖励均已领取' };
+    let ok = 0;
+    for (const l of targets) {
+      if (run.stop) break;
+      const s = dailyRspSeq;
+      sendDaily(10217, pbVarint(1, l));
+      const r = await waitDailyRsp(10218, s, 1500, run);
+      if (r && r.ret === 0) { ok += 1; claimed.add(l); }
+      await dailySleep(350, run);
+    }
+    return { ok, note: '配送能力等级 ' + lv + '：新领 ' + ok + '/' + targets.length + ' 项' };
+  }
+
+  async function runDailyCodex(run) {
+    const cands = [];
+    for (const [subType, levels] of dailyCodexCache.entries()) {
+      for (const [lvl, taken] of levels.entries()) if (!taken) cands.push({ subType, lvl });
+    }
+    if (!cands.length) {
+      return { ok: 0, note: dailyCodexCache.size ? '暂无可领收藏奖励' : '未收到万象收藏状态（请先打开一次万象收藏页）' };
+    }
+    cands.sort((a, b) => a.subType - b.subType || a.lvl - b.lvl);
+    const capped = cands.slice(0, 80);
+    let ok = 0;
+    for (const c of capped) {
+      if (run.stop) break;
+      const s = dailyRspSeq;
+      sendDaily(9214, Buffer.concat([pbVarint(1, c.subType), pbVarint(2, c.lvl)]));
+      const r = await waitDailyRsp(9215, s, 1500, run);
+      if (r && r.ret === 0) {
+        ok += 1;
+        const lvMap = dailyCodexCache.get(c.subType);
+        if (lvMap) lvMap.set(c.lvl, true);
+      }
+      await dailySleep(350, run);
+    }
+    return { ok, note: '新领 ' + ok + '/' + capped.length + ' 项收藏奖励' };
+  }
+
+  async function runDailyMarket(run) {
+    const parts = [];
+    const s1 = dailyRspSeq;
+    sendDaily(1238, Buffer.alloc(0));
+    const r1 = await waitDailyRsp(1239, s1, 1500, run);
+    const ok1 = r1 && r1.ret === 0 ? 1 : 0;
+    const r1Text = r1 ? String(r1.ret) : '超时';
+    parts.push('每日交游' + (ok1 ? '已领' : '不可领(' + r1Text + ')'));
+    await dailySleep(450, run);
+    if (!run.stop) {
+      const s2 = dailyRspSeq;
+      sendDaily(1242, Buffer.alloc(0));
+      const r2 = await waitDailyRsp(1243, s2, 1500, run);
+      const ok2 = r2 && r2.ret === 0 ? 1 : 0;
+      const r2Text = r2 ? String(r2.ret) : '超时';
+      parts.push('落地签到' + (ok2 ? '已领' : '不可领(' + r2Text + ')'));
+      return { ok: ok1 + ok2, note: parts.join(' · ') };
+    }
+    return { ok: ok1, note: parts.join(' · ') };
+  }
+
+  async function runDailyChef(run) {
+    const lv = dailyChefLevelCache || 0;
+    if (lv < 1) return { ok: 0, note: '未收到烹饪能力状态' };
+    const maxL = Math.min(lv, 20);
+    let ok = 0, tried = 0;
+    for (let l = 1; l <= maxL && !run.stop; l += 1) {
+      const s = dailyRspSeq;
+      sendDaily(3937, pbVarint(1, l));
+      const r = await waitDailyRsp(3938, s, 1500, run);
+      tried += 1;
+      if (r && r.ret === 0) ok += 1;
+      await dailySleep(400, run);
+    }
+    return { ok, note: '烹饪能力等级 ' + lv + '：新领 ' + ok + '/' + tried + ' 级（其余为已领/未达成）' };
+  }
+
+  const DAILY_TEMPLATE_CMDS = {
+    act: [11453, 11461, 11465, 11468],
+    hab: [11605],
+    wheel: [9855],
+    season: [11163],
+    tree: [8703],
+    stall: [10005],
+  };
+  const DAILY_SOURCE_ORDER = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
+
+  async function runDailyTemplateModule(key, run) {
+    const cmds = DAILY_TEMPLATE_CMDS[key] || [];
+    // Special: season tracker IDs from live 11162 with field number matched by sample value
+    if (key === 'season' && cmds.length && dailySeasonIds.length) {
+      const sset = dailyLearnedSamples.get(11163);
+      if (sset && sset.size) {
+        const sampleHex = [...sset][0];
+        const sampleBuf = Buffer.from(sampleHex, 'hex');
+        const sroot = parseDeep(sampleBuf);
+        const sfields = rawFields(sampleBuf);
+        let paramF = 0;
+        for (const e of sroot) if (e.w === 0 && dailySeasonIds.includes(Number(e.v))) { paramF = e.f; break; }
+        if (!paramF) { for (const e of sroot) if (e.w === 0) { paramF = e.f; break; } }
+        if (paramF) {
+          const baseParts = sfields.filter((e) => e.f !== paramF).map((e) => Buffer.from(e.raw));
+          const ids = dailySeasonIds.slice(0, 20);
+          let ok = 0;
+          for (const tid of ids) {
+            if (run.stop) break;
+            const body = Buffer.concat([...baseParts, pbVarint(paramF, tid)]);
+            const s = dailyRspSeq;
+            sendDaily(11163, body);
+            const r = await waitDailyRsp(11164, s, 1500, run);
+            if (r && r.ret === 0) ok += 1;
+            await dailySleep(350, run);
+          }
+          return { ok, note: '按当前赛季任务列表代入 ' + ids.length + ' 个 TrackerId，成功 ' + ok + ' 项' };
+        }
+      }
+    }
+    // Generic learned-template replay (bounded, paced, server validated)
+    const samples = [];
+    for (const c of cmds) {
+      const set = dailyLearnedSamples.get(c);
+      if (set) for (const hex of set) samples.push({ cmd: c, hex });
+    }
+    if (!samples.length) return { ok: 0, note: '未学到模板（请在游戏里手动领一次该模块奖励，自动记录后即可回放）' };
+    const capped = samples.slice(0, 8);
+    let ok = 0;
+    for (const s of capped) {
+      if (run.stop) break;
+      const s0 = dailyRspSeq;
+      sendDaily(s.cmd, Buffer.from(s.hex, 'hex'));
+      const r = await waitDailyRsp(s.cmd + 1, s0, 1500, run);
+      if (r && r.ret === 0) ok += 1;
+      await dailySleep(450, run);
+    }
+    return { ok, note: '模板回放 ' + capped.length + ' 个样本，返回成功 ' + ok + ' 个（已领过的会被服务器拒掉）' };
+  }
+
+  const DAILY_BUILTIN = {
+    lomi: runDailyLomi,
+    mail: runDailyMail,
+    express: runDailyExpress,
+    codex: runDailyCodex,
+    market: runDailyMarket,
+    chef: runDailyChef,
+  };
+  const DAILY_LABELS_ZH = {
+    act: '活动中心', lomi: '络米足迹', market: '星空街市', chef: '烹饪能力等级', hab: '星球建设', wheel: '好运转盘',
+    codex: '万象收藏', mail: '飞件箱', season: '赛季每日任务', tree: '星球树', express: '星订单', stall: '摊位收款',
+  };
+  async function executeDailyClaim(keys) {
+    if (dailyRun.running) return;
+    dailyRun.running = true;
+    dailyRun.stop = false;
+    dailyRun.results = {};
+    dailyRun.startedAt = Date.now();
+    dailyRun.finishedAt = 0;
+    const run = { stop: false, cancels: new Set() };
+    activeDailyRun = run;
+    try {
+      const ordered = DAILY_SOURCE_ORDER.filter((k) => keys.includes(k));
+      for (const key of ordered) {
+        if (run.stop) { dailyRun.results[key] = { ok: 0, status: 'skip', note: '已取消' }; continue; }
+        dailyRun.results[key] = { ok: 0, status: 'running', note: '正在领取...' };
+        stateDirty = true;
+        try {
+          const fn = DAILY_BUILTIN[key] || ((r) => runDailyTemplateModule(key, r));
+          const out = await fn(run);
+          dailyRun.results[key] = { ok: out.ok || 0, status: run.stop ? 'skip' : 'done', note: out.note || '' };
+        } catch (err) {
+          dailyRun.results[key] = { ok: 0, status: 'error', note: '出错：' + (err && err.message ? err.message : String(err)) };
+        }
+        stateDirty = true;
+        if (ordered.indexOf(key) < ordered.length - 1 && !run.stop) await dailySleep(1200, run); // Photon module gap
+      }
+    } finally {
+      for (const cancel of [...run.cancels]) { try { cancel(); } catch { /* ignore */ } }
+      run.cancels.clear();
+      if (activeDailyRun === run) activeDailyRun = null;
+      dailyRun.running = false;
+      dailyRun.finishedAt = Date.now();
+      stateDirty = true;
+    }
+  }
+  function startDailyClaim(opts = {}) {
+    if (opts && opts.forgetSamples) {
+      dailyLearnedSamples.clear();
+      stateDirty = true;
+      return { ok: true, state: api.getDailyClaimState() };
+    }
+    if (dailyRun.running) return { ok: false, error: '每日领取正在运行中', state: api.getDailyClaimState() };
+    // Optional sources contract: omitted means the 6 built-in modules; an array
+    // must contain only known source keys (unknown entries are rejected, not dropped).
+    let keys;
+    if (opts.sources === undefined) keys = Object.keys(DAILY_BUILTIN);
+    else if (!Array.isArray(opts.sources)) return { ok: false, error: 'sources 必须是字符串数组', state: api.getDailyClaimState() };
+    else {
+      const unknown = opts.sources.filter((k) => typeof k !== 'string' || !DAILY_SOURCE_ORDER.includes(k));
+      if (unknown.length) return { ok: false, error: '未知的领取来源：' + unknown.map((x) => String(x)).join(', '), state: api.getDailyClaimState() };
+      keys = [...new Set(opts.sources)];
+    }
+    if (!keys.length) return { ok: false, error: '请至少勾选一个领取来源', state: api.getDailyClaimState() };
+    executeDailyClaim(keys).catch(() => { dailyRun.running = false; });
+    return { ok: true, state: api.getDailyClaimState() };
+  }
+  function stopDailyClaim() {
+    if (activeDailyRun) {
+      activeDailyRun.stop = true;
+      for (const cancel of [...activeDailyRun.cancels]) { try { cancel(); } catch { /* ignore */ } }
+      activeDailyRun.cancels.clear();
+    }
+    return api.getDailyClaimState();
+  }
+  // Shared mutable handle so stopDailyClaim always flips the active run object.
+
+  // ---- Star events: 飞流星 (insect catch) / 漂流星 (pickup) ----------------
+  // Pacing & per-target exponential backoff follow yoko008/Photon catch_star & loot_on.
+  const starEvent = {
+    catchShootingStar: false, pickDriftingStar: false, rangeM: 120,
+    pickTeleport: true,       // auto-seek teleport for drifting-star pickup (default on when enabled)
+    pickRangeM: 4,            // direct pickup radius around current reported position
+    standoffM: 2,             // stand this far from star on arrival
+    settleMs: 400,            // settle wait after position report before sending 943
+    idleRestoreMs: 4000,      // restore real position after 4s with no remaining star targets
+    teleports: 0,
+    seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+    attempts: 0, caught: 0, picked: 0, refused: 0,
+    pendCatch: new Map(), pendPick: new Map(), backOff: new Map(),
+    nextCatchAt: 0, nextPickAt: 0, lastError: null,
+  };
+  const starBuildCatchBody = (guid) => {
+    if (insectAttackTemplate) {
+      const fields = rawFields(insectAttackTemplate);
+      const parts = [];
+      let hasF1 = false, hasF3 = false;
+      for (const e of fields) {
+        if (e.f === 1) { parts.push(playerGuid !== null ? pbVarint(1, playerGuid) : e.raw); hasF1 = true; }
+        else if (e.f === 3) { parts.push(pbVarint(3, guid)); hasF3 = true; }
+        else parts.push(e.raw);
+      }
+      if (!hasF1 && playerGuid !== null) parts.unshift(pbVarint(1, playerGuid));
+      if (!hasF3) parts.push(pbVarint(3, guid));
+      return Buffer.concat(parts);
+    }
+    return Buffer.concat([
+      pbVarint(1, playerGuid), pbVarint(2, 236), pbVarint(3, guid), pbVarint(11, 1),
+      pbMessage(14, [pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)]),
+    ]);
+  };
+  const starLiveNodes = (category) => [...gatherNodes.values()].filter((n) => n.category === category);
+  const starAllowed = (guid, now) => {
+    const g = String(guid);
+    const b = starEvent.backOff.get(g);
+    if (b && b.until > now) return false;
+    if (starEvent.pendCatch.has(g) || starEvent.pendPick.has(g)) return false;
+    return true;
+  };
+  const starNoteTried = (guid, baseSec) => {
+    const g = String(guid);
+    const prev = starEvent.backOff.get(g) || { n: 0 };
+    const n = Math.min(12, (prev.n || 0) + 1);
+    const w = Math.min(30.0, baseSec * Math.pow(2, n - 1));
+    starEvent.backOff.set(g, { n, until: Date.now() + Math.round(w * 1000) });
+  };
+  function starEventOnCatchAck(ret, objGuid) {
+    if (!starEvent.pendCatch.size) return false;
+    let key = objGuid !== null && objGuid !== undefined ? String(objGuid) : null;
+    if (key && !starEvent.pendCatch.has(key)) return false;
+    if (!key) key = starEvent.pendCatch.keys().next().value;
+    starEvent.pendCatch.delete(key);
+    const now = Date.now();
+    if (ret === 0) {
+      starEvent.caught += 1;
+      gatherNodes.delete(key);
+      starEvent.backOff.set(key, { n: 1, until: now + 3000 });
+      dlog('capture', 'flying star caught guid=' + key);
+    } else if (ret === 145) {
+      starEvent.catchShootingStar = false;
+      starEvent.lastError = 'stamina is 0 (retcode 145) - flying-star catch disabled';
+      starEvent.refused += 1;
+    } else {
+      starEvent.refused += 1;
+      const b = starEvent.backOff.get(key) || { n: 1 };
+      starEvent.backOff.set(key, { n: b.n, until: Math.max(b.until || 0, now + 4000) });
+      starEvent.lastError = 'flying-star catch rejected retcode ' + ret;
+      dlog('capture', starEvent.lastError);
+    }
+    return true;
+  }
+  function starEventOnPickAck(ret, guid) {
+    if (!starEvent.pendPick.size) return false;
+    let key = guid !== null && guid !== undefined ? String(guid) : null;
+    if (key && !starEvent.pendPick.has(key)) return false;
+    if (!key) key = starEvent.pendPick.keys().next().value;
+    starEvent.pendPick.delete(key);
+    const now = Date.now();
+    if (ret === 0) {
+      starEvent.picked += 1;
+      gatherNodes.delete(key);
+      starEvent.backOff.set(key, { n: 1, until: now + 3000 });
+      dlog('gather', 'drifting star picked guid=' + key);
+    } else {
+      starEvent.refused += 1;
+      const b = starEvent.backOff.get(key) || { n: 1 };
+      starEvent.backOff.set(key, { n: b.n, until: Math.max(b.until || 0, now + 4000) });
+      starEvent.lastError = 'drifting-star pickup rejected retcode ' + ret;
+    }
+    return true;
+  }
+  function starEventOnRemoveBody(body) {
+    if (!starEvent.pendCatch.size && !starEvent.pendPick.size) return;
+    try {
+      const root = parseDeep(body);
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          const now = Date.now();
+          if (starEvent.pendCatch.delete(guid)) {
+            starEvent.caught += 1;
+            starEvent.backOff.set(guid, { n: 1, until: now + 3000 });
+          }
+          if (starEvent.pendPick.delete(guid)) {
+            starEvent.picked += 1;
+            starEvent.backOff.set(guid, { n: 1, until: now + 3000 });
+          }
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  function starByDistanceTo(list, pos) {
+    return list.slice().sort((a, b) => {
+      const da = Math.hypot(Number(a.x) - Number(pos.x), Number(a.z) - Number(pos.z));
+      const db = Math.hypot(Number(b.x) - Number(pos.x), Number(b.z) - Number(pos.z));
+      return da - db;
+    });
+  }
+
+  // ---- Shell & coral beachcombing + optional pliers sea-catch (Photon Tag 48) ---
+  // Shell/coral entities (42014-42016 贝壳, 42017-42018 珊瑚枝, type 22) are ALWAYS
+  // collected by PICKUP (cmd 943, f1=target f3=playerGuid).
+  // Optional "赶海钳模式" (catchSea) additionally hunts the coastal creatures
+  // (shore kind / entityType 26, config 43xxx: crabs/shrimp/urchins/lobsters...) that
+  // spawn around the shore after gathering: cmd 125 f2=520 (pliers) via the verified
+  // petit-pro build_catch layout. 125 catches and 943 pickups share one seek state
+  // machine and one pending map; cmd field distinguishes which stat gets credited.
+
+  function shellGatherTargetType(configId) {
+    const id = Number(configId);
+    if (CORAL_BRANCH_IDS.has(id)) return 'coral';
+    if (SHELL_GATHER_IDS.has(id)) return 'shell';
+    return null;
+  }
+
+  function shellGatherSeaNodes(now) {
+    const out = [];
+    if (!shellGather.catchSea) return out;
+    if (semantic.staminaPoints !== null && semantic.staminaPoints <= 0) return out;
+    for (const c of creatures.values()) {
+      if (c.kind !== 'shore' && Number(c.type) !== 26) continue;
+      if (c.x === null || c.x === undefined || c.z === null || c.z === undefined) continue;
+      out.push({
+        guid: String(c.guid),
+        configId: c.configId,
+        name: c.nameZh || c.name || String(c.configId),
+        x: c.x, y: c.y, z: c.z,
+        action: 'sea',
+      });
+    }
+    return out;
+  }
+
+  function shellGatherNodes() {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      const t = shellGatherTargetType(n.configId);
+      if (!t) continue;
+      if (n.droppedByPlayer) continue;
+      if (t === 'shell' && !shellGather.includeShells) continue;
+      if (t === 'coral' && !shellGather.includeCorals) continue;
+      if (n.x === null || n.z === null) continue;
+      out.push({
+        guid: String(n.guid),
+        configId: n.configId,
+        name: n.name,
+        x: n.x, y: n.y, z: n.z,
+        action: 'pick',
+      });
+    }
+    return out;
+  }
+
+  function shellGatherResetSeek() {
+    const s = shellGather.seek;
+    s.phase = 'idle';
+    s.targetGuid = null;
+    s.stand = null;
+    s.originPos = null;
+    s.serverPos = null;
+    s.nextAt = 0;
+    s.idleSince = 0;
+    s.lastMoveAt = lastMoveReportAt;
+  }
+
+  function shellGatherResetForScene() {
+    shellGatherResetSeek();
+    shellGather.pendPick.clear();
+    shellGather.backOff.clear();
+    shellGather.seekCd.clear();
+    shellGather.nextAt = 0;
+  }
+
+  function shellGatherReportPos(pos) {
+    if (!playerGuid || !pos) return false;
+    let y = Number(pos.y) || 0;
+    if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+    return !!r;
+  }
+
+  function shellGatherRestoreOrigin() {
+    const origin = shellGather.seek.originPos;
+    const wasAway = shellGather.seek.phase !== 'idle';
+    shellGatherResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = shellGatherReportPos(origin);
+    if (ok) dlog('gather', 'shell/coral gather restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  }
+
+  function shellGatherNoteBackOff(guid, baseMs, now) {
+    const key = String(guid);
+    const prev = shellGather.backOff.get(key);
+    const n = prev && prev.until + 2000 > now ? prev.n + 1 : 1;
+    const wait = Math.min(30000, baseMs * Math.pow(2, n - 1));
+    shellGather.backOff.set(key, { n, until: now + wait });
+  }
+
+  function shellGatherAllowed(guid, now) {
+    const key = String(guid);
+    if (shellGather.pendPick.has(key)) return false;
+    const b = shellGather.backOff.get(key);
+    if (b && b.until > now) return false;
+    return true;
+  }
+
+  function shellGatherBuildPliersBody(targetGuid) {
+    const aux = Buffer.concat([pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)]);
+    return Buffer.concat([
+      pbVarint(1, playerGuid),
+      pbVarint(2, 520),
+      pbVarint(3, BigInt(targetGuid)),
+      pbVarint(11, 1),
+      pbBytes(14, aux),
+    ]);
+  }
+
+  function shellGatherSendOne(cand, now) {
+    if (!playerGuid) return false;
+    const key = String(cand.guid);
+    const cmd = cand.action === 'sea' ? 125 : 943;
+    const body = cmd === 125
+      ? shellGatherBuildPliersBody(key)
+      : Buffer.concat([pbVarint(1, BigInt(key)), pbVarint(3, playerGuid)]);
+    const r = injectCommand(cmd, body);
+    if (!r) { shellGather.lastError = 'no injector for shell/coral gather'; return false; }
+    shellGather.pendPick.set(key, { at: now, cmd, rpcId: r.rpcId === undefined ? null : r.rpcId, confirmed: false });
+    shellGatherNoteBackOff(key, 1400, now);
+    shellGather.attempts += 1;
+    if (cmd === 125) {
+      shellGather.seaAttempts += 1;
+      dlog('gather', 'sea creature pliers 125 tool=520 guid=' + key);
+    } else {
+      dlog('gather', 'shell/coral pickup 943 guid=' + key);
+    }
+    return true;
+  }
+
+  function shellGatherBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * shellGather.standoffM) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * shellGather.standoffM) * 100) / 100,
+    };
+    let origin = shellGather.seek.originPos;
+    if (!origin || shellGather.seek.phase === 'idle') {
+      origin = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    }
+    const targetY = Number(target.y);
+    const reportTarget = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!shellGatherReportPos(reportTarget)) { shellGather.lastError = 'no injector for shell/coral teleport'; return false; }
+    const seek = shellGather.seek;
+    seek.phase = 'settle';
+    seek.originPos = origin;
+    seek.stand = stand;
+    seek.serverPos = stand;
+    seek.targetGuid = String(target.guid);
+    seek.nextAt = now + shellGather.settleMs;
+    seek.idleSince = 0;
+    seek.lastMoveAt = lastMoveReportAt;
+    shellGather.teleports += 1;
+    shellGather.nextAt = now + shellGather.settleMs;
+    shellGather.seekCd.set(String(target.guid), now + 4000);
+    dlog('gather', 'shell/coral auto_seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    return true;
+  }
+
+  function shellGatherSendBatch990(picks, now) {
+    // Exact client BatchPickUpEntityReq layout: f1 = packed repeated varint guids only
+    // (captured live e.g. 0a0c b18703 b58703 bd8703 b98703 for 4 target guids).
+    const slice = picks.slice(0, 16);
+    const packed = [];
+    for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
+    const body = pbBytes(1, Buffer.from(packed));
+    const r = injectCommand(990, body);
+    if (!r) { shellGather.lastError = 'no injector for batch pickup 990'; return 0; }
+    const rpc = r.rpcId === undefined ? null : r.rpcId;
+    for (const n of slice) {
+      const key = String(n.guid);
+      shellGather.pendPick.set(key, { at: now, cmd: 990, rpcId: rpc, confirmed: false });
+      shellGatherNoteBackOff(key, 1400, now);
+    }
+    shellGather.attempts += slice.length;
+    shellGather.batch990Sent += 1;
+    dlog('gather', 'shell/coral batch pickup 990 guids=' + slice.length);
+    return slice.length;
+  }
+
+  function shellGatherSendBatch(list, now) {
+    let sent = 0;
+    if (shellGather.batch990) {
+      const picks = list.filter((n) => n.action === 'pick');
+      if (picks.length) sent += shellGatherSendBatch990(picks, now);
+    }
+    let singleSent = 0;
+    for (const n of list) {
+      if (n.action !== 'pick' || !shellGather.batch990) {
+        if (singleSent >= shellGather.batchMax) continue;
+        if (shellGatherSendOne(n, now)) { sent += 1; singleSent += 1; }
+      }
+    }
+    if (sent > 0) shellGather.nextAt = now + shellGather.intervalMs;
+    else shellGather.nextAt = now + 250;
+  }
+
+  function shellGatherStep(now, range) {
+    const seek = shellGather.seek;
+    const cands = shellGatherNodes().concat(shellGatherSeaNodes(now)).filter((n) => shellGatherAllowed(n.guid, now));
+    const byDistTo = (pos) => (a, b) => {
+      const d = Math.hypot(Number(a.x) - pos.x, Number(a.z) - pos.z) - Math.hypot(Number(b.x) - pos.x, Number(b.z) - pos.z);
+      if (Math.abs(d) > 1e-6) return d;
+      // Tie-break: mobile sea creatures before static shells at equal distance.
+      if (a.action !== b.action) return a.action === 'sea' ? -1 : 1;
+      return String(a.guid).localeCompare(String(b.guid));
+    };
+    const rp = { x: Number(playerPos.x), z: Number(playerPos.z) };
+    const dist2d = (n, p) => Math.hypot(Number(n.x) - Number(p.x), Number(n.z) - Number(p.z));
+
+    if (!shellGather.teleport) {
+      const near = cands.filter((n) => dist2d(n, rp) <= shellGather.gatherRangeM).sort(byDistTo(rp));
+      shellGatherSendBatch(near, now);
+      return;
+    }
+
+    if (seek.phase === 'settle' && now >= seek.nextAt) {
+      seek.phase = 'anchored';
+      seek.targetGuid = null;
+      seek.idleSince = 0;
+    }
+    if (seek.phase === 'anchored') {
+      const sp = seek.serverPos || rp;
+      const near = cands.filter((n) => dist2d(n, sp) <= shellGather.gatherRangeM).sort(byDistTo(sp));
+      if (near.length) {
+        shellGatherSendBatch(near, now);
+        seek.idleSince = 0;
+        return;
+      }
+      const far = cands.filter((n) => {
+        if (dist2d(n, rp) > range) return false;
+        return (shellGather.seekCd.get(String(n.guid)) || 0) <= now;
+      });
+      if (far.length) {
+        far.sort(byDistTo(sp));
+        shellGatherBeginSeek(far[0], now);
+        return;
+      }
+      if (!seek.idleSince) seek.idleSince = now;
+      if (now - seek.idleSince >= shellGather.idleRestoreMs) shellGatherRestoreOrigin();
+      shellGather.nextAt = now + 250;
+      return;
+    }
+
+    const nearReal = cands.filter((n) => dist2d(n, rp) <= shellGather.gatherRangeM).sort(byDistTo(rp));
+    if (nearReal.length) {
+      shellGatherSendBatch(nearReal, now);
+      return;
+    }
+    const farReal = cands.filter((n) => {
+      if (dist2d(n, rp) > range) return false;
+      return (shellGather.seekCd.get(String(n.guid)) || 0) <= now;
+    });
+    if (farReal.length) {
+      farReal.sort(byDistTo(rp));
+      shellGatherBeginSeek(farReal[0], now);
+      return;
+    }
+    shellGather.nextAt = now + 300;
+  }
+
+  function shellGatherOnPickAck(ret, guid) {
+    let key = guid !== null && guid !== undefined ? String(guid) : null;
+    if (key) {
+      const entry = shellGather.pendPick.get(key);
+      if (!entry || entry.cmd !== 943) return false;
+    } else {
+      for (const [k, e] of shellGather.pendPick.entries()) {
+        if (e.cmd === 943) { key = k; break; }
+      }
+      if (!key) return false;
+    }
+    const prevEntry = shellGather.pendPick.get(key);
+    shellGather.pendPick.delete(key);
+    const now = Date.now();
+    if (prevEntry && prevEntry.confirmed) {
+      gatherNodes.delete(key);
+      shellGather.backOff.set(key, { n: 1, until: now + 3000 });
+      return true;
+    }
+    shellGather.lastRet = ret;
+    if (ret === 0) {
+      shellGather.picked += 1;
+      shellGather.lastError = null;
+      gatherNodes.delete(key);
+      shellGather.backOff.set(key, { n: 1, until: now + 3000 });
+    } else {
+      shellGather.refused += 1;
+      shellGatherNoteBackOff(key, 1800, now);
+      shellGather.lastError = '贝壳/珊瑚拾取被拒（retcode ' + ret + '）';
+    }
+    stateDirty = true;
+    return true;
+  }
+
+  function shellGatherOnAttackAck(ret, objGuid, rpcId) {
+    if (!shellGather.pendPick.size) return false;
+    let key = null;
+    if (objGuid !== null && objGuid !== undefined) {
+      // Explicit target guid always wins; never fall back to another in-flight target.
+      const cand = String(objGuid);
+      const e = shellGather.pendPick.get(cand);
+      if (!e || e.cmd !== 125) return false;
+      key = cand;
+    } else if (rpcId !== null && rpcId !== undefined) {
+      for (const [k, e] of shellGather.pendPick.entries()) {
+        if (e.cmd === 125 && e.rpcId !== null && Number(e.rpcId) === Number(rpcId)) { key = k; break; }
+      }
+    }
+    if (!key) return false;
+    const prevEntry = shellGather.pendPick.get(key);
+    shellGather.pendPick.delete(key);
+    const now = Date.now();
+    shellGather.lastRet = ret;
+    if (prevEntry && prevEntry.confirmed) {
+      if (ret !== 145) shellGather.lastError = null;
+    } else if (ret === 145) {
+      if (semantic.staminaPoints === null || semantic.staminaPoints > 0) semantic.staminaPoints = 0;
+      semantic.staminaSource = 'packet';
+      shellGather.refused += 1;
+      shellGather.lastError = '赶海钳力气耗尽（145），抓海岸生物已暂停；贝壳/珊瑚拾取继续';
+      shellGather.backOff.set(key, { n: 1, until: now + 8000 });
+    } else if (ret === 0) {
+      shellGather.seaCaught += 1;
+      shellGather.lastError = null;
+      shellGather.backOff.set(key, { n: 1, until: now + 1500 });
+    } else {
+      shellGather.refused += 1;
+      shellGatherNoteBackOff(key, 2000, now);
+      shellGather.lastError = '海岸生物抓取被拒（retcode ' + ret + '）';
+    }
+    stateDirty = true;
+    return true;
+  }
+
+  function shellGatherOnRemoveBody(body) {
+    if (!shellGather.pendPick.size && !shellGather.backOff.size) return;
+    try {
+      const root = parseDeep(body);
+      const now = Date.now();
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          const p = shellGather.pendPick.get(guid);
+          if (p && !p.confirmed) {
+            p.confirmed = true;
+            p.at = now;
+            if (p.cmd === 125) shellGather.seaCaught += 1;
+            else { shellGather.picked += 1; gatherNodes.delete(guid); }
+            shellGather.lastRet = 0;
+            shellGather.lastError = null;
+          }
+          shellGather.backOff.set(guid, { n: 1, until: now + (p ? 2000 : 15000) });
+        }
+      }
+      stateDirty = true;
+    } catch { /* malformed 5017 */ }
+  }
+
+  const shellGatherTick = () => {
+    const now = Date.now();
+    for (const [g, p] of shellGather.pendPick) {
+      const limitMs = p.confirmed ? 1500 : 1800;
+      if (now - p.at > limitMs) {
+        shellGather.pendPick.delete(g);
+        if (!p.confirmed) {
+          shellGather.timeouts += 1;
+          shellGatherNoteBackOff(g, 2500, now);
+        }
+      }
+    }
+    for (const [g, b] of shellGather.backOff) if (b.until < now - 60000) shellGather.backOff.delete(g);
+    if (shellGather.seek.phase !== 'idle' && lastMoveReportAt > (shellGather.seek.lastMoveAt || 0)) shellGatherResetSeek();
+    if (sceneLoadBusy(now)) {
+      shellGatherResetSeek();
+      return;
+    }
+    if (!shellGather.enabled || toolJob.active || autoRefresh.phase !== 'idle') {
+      if (shellGather.seek.phase !== 'idle') shellGatherRestoreOrigin();
+      return;
+    }
+    if (!playerGuid || typeof onInject !== 'function') return;
+    if (!playerPos || playerPos.x === null || playerPos.z === null) return;
+    if (now < shellGather.nextAt) return;
+    if (lootPickup.seek.phase !== 'idle') return;
+    const range = Number(shellGather.rangeM) > 0 ? Number(shellGather.rangeM) : 120;
+    shellGatherStep(now, range);
+  };
+
+  const shellGatherState = () => {
+    let shellsLive = 0, coralsLive = 0, seaLive = 0;
+    for (const n of gatherNodes.values()) {
+      if (n.droppedByPlayer) continue;
+      const t = shellGatherTargetType(n.configId);
+      if (t === 'shell') shellsLive += 1;
+      if (t === 'coral') coralsLive += 1;
+    }
+    for (const c of creatures.values()) {
+      if (c.kind === 'shore' || Number(c.type) === 26) seaLive += 1;
+    }
+    const seek = shellGather.seek;
+    let target = null;
+    if (seek.targetGuid !== null) {
+      const n = gatherNodes.get(seek.targetGuid) || creatures.get(seek.targetGuid);
+      target = { guid: seek.targetGuid, configId: n ? n.configId : null, name: n ? (n.nameZh || n.name) : null };
+    }
+    const seaPaused = shellGather.catchSea && semantic.staminaPoints !== null && semantic.staminaPoints <= 0;
+    return {
+      enabled: shellGather.enabled,
+      includeShells: shellGather.includeShells,
+      includeCorals: shellGather.includeCorals,
+      teleport: shellGather.teleport,
+      catchSea: shellGather.catchSea,
+      batch990: shellGather.batch990,
+      batch990Sent: shellGather.batch990Sent,
+      seaPaused,
+      seaLive,
+      rangeM: shellGather.rangeM,
+      standoffM: shellGather.standoffM,
+      gatherRangeM: shellGather.gatherRangeM,
+      settleMs: shellGather.settleMs,
+      teleports: shellGather.teleports,
+      attempts: shellGather.attempts,
+      picked: shellGather.picked,
+      seaAttempts: shellGather.seaAttempts,
+      seaCaught: shellGather.seaCaught,
+      refused: shellGather.refused,
+      timeouts: shellGather.timeouts,
+      inFlightPick: shellGather.pendPick.size,
+      seekPhase: seek.phase,
+      teleported: seek.phase !== 'idle',
+      shellsLive, coralsLive,
+      target,
+      lastError: shellGather.lastError,
+      lastRet: shellGather.lastRet,
+    };
+  };
+
+  const setShellGather = (opts = {}) => {
+    if (typeof opts.enabled === 'boolean') shellGather.enabled = opts.enabled;
+    if (typeof opts.includeShells === 'boolean') shellGather.includeShells = opts.includeShells;
+    if (typeof opts.includeCorals === 'boolean') shellGather.includeCorals = opts.includeCorals;
+    if (typeof opts.teleport === 'boolean') shellGather.teleport = opts.teleport;
+    if (typeof opts.catchSea === 'boolean') shellGather.catchSea = opts.catchSea;
+    if (typeof opts.batch990 === 'boolean') shellGather.batch990 = opts.batch990;
+    if (Number.isFinite(Number(opts.rangeM))) shellGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
+    if (Number.isFinite(Number(opts.standoffM))) shellGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));
+    if (Number.isFinite(Number(opts.gatherRangeM))) shellGather.gatherRangeM = Math.max(2, Math.min(10, Number(opts.gatherRangeM)));
+    if (Number.isFinite(Number(opts.settleMs))) shellGather.settleMs = Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs))));
+    shellGather.nextAt = 0;
+    if (!shellGather.enabled || !shellGather.teleport) shellGatherRestoreOrigin();
+    if (shellGather.enabled) shellGather.lastError = null;
+    stateDirty = true;
+    return shellGatherState();
+  };
+  // ---- Mushroom (type 69) + weed (type 3) gather via client 992 -> 943 sequence -
+  // Mushroom world entities: 50130 香菇 / 50131 金针菇 / 50132 平菇 / 50138 杏鲍菇 /
+  // 50139 鸡枞菌 (entityType 69) and weed plants 杂草 50000 / 杂草株 50107-50110 /
+  // 普通杂草 50111-50124 / 50263-50266 (entityType 3 only, no ground item drops).
+  // Weeds cost 0 stamina (verified live 11:11:06 on guid 45033 -> item 50000 59->60).
+  // 竹笋 30268 来自砍/摇竹子，不纳入目标。
+  // Replicates the live CN client sequence captured at 10:33:33 on guid 45109:
+  //   cmd 992 { f1=target, f2=31, f3=964550612, f4=playerGuid, f5=6148914691236517205 }
+  //   then ~300ms later cmd 943 { f1=target, f3=playerGuid }; server confirms via 5017
+  //   removal + 1631 bag item gain (50131) ~40ms later (944 is not reliably sent).
+
+  function mushroomBuild992Body(targetGuid) {
+    return Buffer.concat([
+      pbVarint(1, BigInt(targetGuid)),
+      pbVarint(2, 31),
+      pbVarint(3, 964550612),
+      pbVarint(4, playerGuid),
+      pbVarint(5, 6148914691236517205n),
+    ]);
+  }
+
+  function mushroomBuild943Body(targetGuid) {
+    return Buffer.concat([pbVarint(1, BigInt(targetGuid)), pbVarint(3, playerGuid)]);
+  }
+
+  function mushroomGatherNodes() {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (n.droppedByPlayer) continue;
+      if (n.x === null || n.z === null) continue;
+      const cfg = Number(n.configId);
+      if (mushroomGather.includeMushrooms && MUSHROOM_GATHER_IDS.has(cfg)) { out.push(n); continue; }
+      if (mushroomGather.includeWeeds && Number(n.type) === 3 && WEED_GATHER_IDS.has(cfg)) out.push(n);
+    }
+    return out;
+  }
+
+  function mushroomResetSeek() {
+    const s = mushroomGather.seek;
+    s.phase = 'idle';
+    s.targetGuid = null;
+    s.stand = null;
+    s.originPos = null;
+    s.serverPos = null;
+    s.nextAt = 0;
+    s.idleSince = 0;
+    s.lastMoveAt = lastMoveReportAt;
+  }
+
+  function mushroomGatherResetForScene() {
+    mushroomResetSeek();
+    mushroomGather.pend.clear();
+    mushroomGather.backOff.clear();
+    mushroomGather.seekCd.clear();
+    mushroomGather.nextAt = 0;
+  }
+
+  function mushroomReportPos(pos) {
+    if (!playerGuid || !pos) return false;
+    let y = Number(pos.y) || 0;
+    if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+    return !!r;
+  }
+
+  function mushroomRestoreOrigin() {
+    const origin = mushroomGather.seek.originPos;
+    const wasAway = mushroomGather.seek.phase !== 'idle';
+    mushroomResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = mushroomReportPos(origin);
+    if (ok) dlog('gather', 'mushroom gather restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  }
+
+  function mushroomNoteBackOff(guid, baseMs, now) {
+    const key = String(guid);
+    const prev = mushroomGather.backOff.get(key);
+    const n = prev && prev.until + 2000 > now ? prev.n + 1 : 1;
+    const wait = Math.min(30000, baseMs * Math.pow(2, n - 1));
+    mushroomGather.backOff.set(key, { n, until: now + wait });
+  }
+
+  function mushroomAllowed(guid, now) {
+    const key = String(guid);
+    if (mushroomGather.pend.has(key)) return false;
+    const b = mushroomGather.backOff.get(key);
+    if (b && b.until > now) return false;
+    return true;
+  }
+
+  function mushroomSendOne(node, now) {
+    if (!playerGuid) return false;
+    const key = String(node.guid);
+    const cmd = mushroomGather.use992Prefix ? 992 : 943;
+    const body = mushroomGather.use992Prefix ? mushroomBuild992Body(key) : mushroomBuild943Body(key);
+    const r = injectCommand(cmd, body);
+    if (!r) { mushroomGather.lastError = 'no injector for mushroom gather'; return false; }
+    mushroomGather.pend.set(key, { stage: cmd === 992 ? '992' : '943', at: now, confirmed: false, configId: node.configId });
+    mushroomGather.attempts += 1;
+    mushroomNoteBackOff(key, 1400, now);
+    dlog('gather', (mushroomGather.use992Prefix ? 'mushroom 992 interact guid=' : 'mushroom 943 pickup guid=') + key);
+    return true;
+  }
+
+  function mushroomSendBatch(list, now) {
+    let sent = 0;
+    for (const n of list) {
+      if (sent >= mushroomGather.batchMax) break;
+      if (mushroomSendOne(n, now)) sent += 1;
+    }
+    if (sent > 0) mushroomGather.nextAt = now + mushroomGather.intervalMs;
+    else mushroomGather.nextAt = now + 250;
+  }
+
+  function mushroomBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * mushroomGather.standoffM) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * mushroomGather.standoffM) * 100) / 100,
+    };
+    let origin = mushroomGather.seek.originPos;
+    if (!origin || mushroomGather.seek.phase === 'idle') {
+      origin = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    }
+    const targetY = Number(target.y);
+    const reportTarget = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!mushroomReportPos(reportTarget)) { mushroomGather.lastError = 'no injector for mushroom teleport'; return false; }
+    const seek = mushroomGather.seek;
+    seek.phase = 'settle';
+    seek.originPos = origin;
+    seek.stand = stand;
+    seek.serverPos = stand;
+    seek.targetGuid = String(target.guid);
+    seek.nextAt = now + mushroomGather.settleMs;
+    seek.idleSince = 0;
+    seek.lastMoveAt = lastMoveReportAt;
+    mushroomGather.teleports += 1;
+    mushroomGather.nextAt = now + mushroomGather.settleMs;
+    mushroomGather.seekCd.set(String(target.guid), now + 4000);
+    dlog('gather', 'mushroom auto_seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    return true;
+  }
+
+  function mushroomAdvancePend(now) {
+    for (const [key, p] of mushroomGather.pend.entries()) {
+      if (p.stage === '992') {
+        if (now - p.at >= mushroomGather.interactDelayMs) {
+          const r = injectCommand(943, mushroomBuild943Body(key));
+          if (!r) {
+            mushroomGather.pend.delete(key);
+            mushroomGather.lastError = 'no injector for mushroom 943';
+            mushroomNoteBackOff(key, 3000, now);
+          } else {
+            p.stage = '943';
+            p.at = now;
+            dlog('gather', 'mushroom follow-up 943 guid=' + key);
+          }
+        }
+      } else if (p.stage === '943') {
+        const limitMs = p.confirmed ? 2500 : 2000;
+        if (now - p.at > limitMs) {
+          mushroomGather.pend.delete(key);
+          if (!p.confirmed) {
+            mushroomGather.timeouts += 1;
+            mushroomNoteBackOff(key, 2500, now);
+          }
+        }
+      }
+    }
+  }
+
+  function mushroomStep(now, range) {
+    const seek = mushroomGather.seek;
+    const cands = mushroomGatherNodes().filter((n) => mushroomAllowed(n.guid, now));
+    const byDistTo = (pos) => (a, b) => Math.hypot(Number(a.x) - pos.x, Number(a.z) - pos.z) - Math.hypot(Number(b.x) - pos.x, Number(b.z) - pos.z);
+    const rp = { x: Number(playerPos.x), z: Number(playerPos.z) };
+    const dist2d = (n, p) => Math.hypot(Number(n.x) - Number(p.x), Number(n.z) - Number(p.z));
+
+    if (!mushroomGather.teleport) {
+      const near = cands.filter((n) => dist2d(n, rp) <= mushroomGather.gatherRangeM).sort(byDistTo(rp));
+      mushroomSendBatch(near, now);
+      return;
+    }
+
+    if (seek.phase === 'settle' && now >= seek.nextAt) {
+      seek.phase = 'anchored';
+      seek.targetGuid = null;
+      seek.idleSince = 0;
+    }
+    if (seek.phase === 'anchored') {
+      const sp = seek.serverPos || rp;
+      const near = cands.filter((n) => dist2d(n, sp) <= mushroomGather.gatherRangeM).sort(byDistTo(sp));
+      if (near.length) {
+        mushroomSendBatch(near, now);
+        seek.idleSince = 0;
+        return;
+      }
+      const far = cands.filter((n) => {
+        if (dist2d(n, rp) > range) return false;
+        return (mushroomGather.seekCd.get(String(n.guid)) || 0) <= now;
+      });
+      if (far.length) {
+        // Chain by nearest-to-current-stand (local sweep) instead of jumping back across real origin.
+        far.sort(byDistTo(sp));
+        mushroomBeginSeek(far[0], now);
+        return;
+      }
+      if (!seek.idleSince) seek.idleSince = now;
+      if (now - seek.idleSince >= mushroomGather.idleRestoreMs) mushroomRestoreOrigin();
+      mushroomGather.nextAt = now + 250;
+      return;
+    }
+
+    const nearReal = cands.filter((n) => dist2d(n, rp) <= mushroomGather.gatherRangeM).sort(byDistTo(rp));
+    if (nearReal.length) {
+      mushroomSendBatch(nearReal, now);
+      return;
+    }
+    const farReal = cands.filter((n) => {
+      if (dist2d(n, rp) > range) return false;
+      return (mushroomGather.seekCd.get(String(n.guid)) || 0) <= now;
+    });
+    if (farReal.length) {
+      farReal.sort(byDistTo(rp));
+      mushroomBeginSeek(farReal[0], now);
+      return;
+    }
+    mushroomGather.nextAt = now + 300;
+  }
+
+  function mushroomCreditConfirmed(p) {
+    if (MUSHROOM_GATHER_IDS.has(Number(p.configId))) mushroomGather.mushroomPicked += 1;
+    else mushroomGather.weedPicked += 1;
+    mushroomGather.lastRet = 0;
+    mushroomGather.lastError = null;
+  }
+
+  function mushroomGatherOnPickAck(ret, guid) {
+    if (!mushroomGather.pend.size) return false;
+    let key = guid !== null && guid !== undefined ? String(guid) : null;
+    if (key) {
+      const entry = mushroomGather.pend.get(key);
+      if (!entry || entry.stage !== '943') return false;
+    } else {
+      for (const [k, e] of mushroomGather.pend.entries()) {
+        if (e.stage === '943') { key = k; break; }
+      }
+      if (!key) return false;
+    }
+    const prevEntry = mushroomGather.pend.get(key);
+    mushroomGather.pend.delete(key);
+    const now = Date.now();
+    if (prevEntry && prevEntry.confirmed) {
+      mushroomGather.backOff.set(key, { n: 1, until: now + 3000 });
+      return true;
+    }
+    mushroomGather.lastRet = ret;
+    if (ret === 0) {
+      mushroomCreditConfirmed(prevEntry || {});
+      gatherNodes.delete(key);
+      mushroomGather.backOff.set(key, { n: 1, until: now + 3000 });
+    } else {
+      mushroomGather.refused += 1;
+      mushroomNoteBackOff(key, 1800, now);
+      mushroomGather.lastError = '蘑菇/杂草拾取被拒（retcode ' + ret + '）';
+    }
+    stateDirty = true;
+    return true;
+  }
+
+  function mushroomGatherOnRemoveBody(body) {
+    if (!mushroomGather.pend.size && !mushroomGather.backOff.size) return;
+    try {
+      const root = parseDeep(body);
+      const now = Date.now();
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          const p = mushroomGather.pend.get(guid);
+          if (p && !p.confirmed) {
+            p.confirmed = true;
+            p.at = now;
+            mushroomCreditConfirmed(p);
+          }
+          mushroomGather.backOff.set(guid, { n: 1, until: now + (p ? 5000 : 15000) });
+        }
+      }
+      stateDirty = true;
+    } catch { /* malformed 5017 */ }
+  }
+
+  const mushroomGatherTick = () => {
+    const now = Date.now();
+    mushroomAdvancePend(now);
+    for (const [g, b] of mushroomGather.backOff) if (b.until < now - 60000) mushroomGather.backOff.delete(g);
+    if (mushroomGather.seek.phase !== 'idle' && lastMoveReportAt > (mushroomGather.seek.lastMoveAt || 0)) mushroomResetSeek();
+    if (sceneLoadBusy(now)) {
+      mushroomResetSeek();
+      return;
+    }
+    if (!mushroomGather.enabled || toolJob.active || autoRefresh.phase !== 'idle') {
+      if (mushroomGather.seek.phase !== 'idle') mushroomRestoreOrigin();
+      return;
+    }
+    // Yield position-reporting teleports while shell/coral seek holds an anchor.
+    if (shellGather.seek.phase !== 'idle') return;
+    if (!playerGuid || typeof onInject !== 'function') return;
+    if (!playerPos || playerPos.x === null || playerPos.z === null) return;
+    if (now < mushroomGather.nextAt) return;
+    if (lootPickup.seek.phase !== 'idle') return;
+    const range = Number(mushroomGather.rangeM) > 0 ? Number(mushroomGather.rangeM) : 120;
+    mushroomStep(now, range);
+  };
+
+  const mushroomGatherState = () => {
+    let mushroomsLive = 0, weedsLive = 0;
+    for (const n of gatherNodes.values()) {
+      if (n.droppedByPlayer) continue;
+      const cfg = Number(n.configId);
+      if (MUSHROOM_GATHER_IDS.has(cfg)) mushroomsLive += 1;
+      if (Number(n.type) === 3 && WEED_GATHER_IDS.has(cfg)) weedsLive += 1;
+    }
+    const seek = mushroomGather.seek;
+    let target = null;
+    if (seek.targetGuid !== null) {
+      const n = gatherNodes.get(seek.targetGuid);
+      target = { guid: seek.targetGuid, configId: n ? n.configId : null, name: n ? n.name : null };
+    }
+    return {
+      enabled: mushroomGather.enabled,
+      includeMushrooms: mushroomGather.includeMushrooms,
+      includeWeeds: mushroomGather.includeWeeds,
+      teleport: mushroomGather.teleport,
+      use992Prefix: mushroomGather.use992Prefix,
+      rangeM: mushroomGather.rangeM,
+      standoffM: mushroomGather.standoffM,
+      gatherRangeM: mushroomGather.gatherRangeM,
+      settleMs: mushroomGather.settleMs,
+      interactDelayMs: mushroomGather.interactDelayMs,
+      teleports: mushroomGather.teleports,
+      attempts: mushroomGather.attempts,
+      mushroomPicked: mushroomGather.mushroomPicked,
+      weedPicked: mushroomGather.weedPicked,
+      picked: mushroomGather.mushroomPicked + mushroomGather.weedPicked,
+      refused: mushroomGather.refused,
+      timeouts: mushroomGather.timeouts,
+      inFlightPick: mushroomGather.pend.size,
+      seekPhase: seek.phase,
+      teleported: seek.phase !== 'idle',
+      mushroomsLive, weedsLive,
+      target,
+      lastError: mushroomGather.lastError,
+      lastRet: mushroomGather.lastRet,
+    };
+  };
+
+  const setMushroomGather = (opts = {}) => {
+    if (typeof opts.enabled === 'boolean') mushroomGather.enabled = opts.enabled;
+    if (typeof opts.includeMushrooms === 'boolean') mushroomGather.includeMushrooms = opts.includeMushrooms;
+    if (typeof opts.includeWeeds === 'boolean') mushroomGather.includeWeeds = opts.includeWeeds;
+    if (typeof opts.teleport === 'boolean') mushroomGather.teleport = opts.teleport;
+    if (typeof opts.use992Prefix === 'boolean') mushroomGather.use992Prefix = opts.use992Prefix;
+    if (Number.isFinite(Number(opts.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
+    if (Number.isFinite(Number(opts.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));
+    if (Number.isFinite(Number(opts.gatherRangeM))) mushroomGather.gatherRangeM = Math.max(2, Math.min(10, Number(opts.gatherRangeM)));
+    if (Number.isFinite(Number(opts.settleMs))) mushroomGather.settleMs = Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs))));
+    mushroomGather.nextAt = 0;
+    if (!mushroomGather.enabled || !mushroomGather.teleport) mushroomRestoreOrigin();
+    if (mushroomGather.enabled) mushroomGather.lastError = null;
+    stateDirty = true;
+    return mushroomGatherState();
+  };
+  // ---- Global drop / loot pickup loop modeled on Photon loot_on + auto_seek ----
+  // Photon runs loot independently of chopping: every 0.30s pick up to 3 nearest
+  // drops in loot_range (6.5m) via 943 with per-target 1.3s exponential backoff
+  // (no serial single-pick lock), while auto_seek seeks Drop at standoff 1.4m.
+
+  function lootMatchFilter(n) {
+    const q = String(lootPickup.filterText || '').trim().toLowerCase();
+    if (!q) return true;
+    const hay = ((nameZhOf(n.configId) || '') + ' ' + (n.name || '')).toLowerCase();
+    const parts = q.split(/[,，;；\s]+/).filter((s) => s.length > 0);
+    for (const w of parts) if (hay.includes(w)) return true;
+    return false;
+  }
+
+  function lootCandidates(now) {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (n.category !== 'drop') continue;
+      if (n.droppedByPlayer && lootPickup.ignoreDropped) continue;
+      if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
+      if (toolJob.active && toolJob.pick && String(toolJob.pick.guid) === String(n.guid)) continue;
+      if (!lootAllowed(n.guid, now)) continue;
+      if (!lootMatchFilter(n)) continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function lootResetSeek() {
+    const s = lootPickup.seek;
+    s.phase = 'idle';
+    s.targetGuid = null;
+    s.stand = null;
+    s.originPos = null;
+    s.serverPos = null;
+    s.nextAt = 0;
+    s.idleSince = 0;
+    s.lastMoveAt = lastMoveReportAt;
+  }
+
+  function lootPickupResetForScene() {
+    lootResetSeek();
+    lootPickup.pend.clear();
+    lootPickup.backOff.clear();
+    lootPickup.seekCd.clear();
+    lootPickup.nextAt = 0;
+  }
+
+  function lootReportPos(pos) {
+    if (!playerGuid || !pos) return false;
+    let y = Number(pos.y) || 0;
+    if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+    return !!r;
+  }
+
+  function lootRestoreOrigin() {
+    const origin = lootPickup.seek.originPos;
+    const wasAway = lootPickup.seek.phase !== 'idle';
+    lootResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = lootReportPos(origin);
+    if (ok) dlog('gather', 'loot pickup restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  }
+
+  function lootNoteBackOff(guid, baseMs, now) {
+    const key = String(guid);
+    const prev = lootPickup.backOff.get(key);
+    const n = prev && prev.until + 2000 > now ? prev.n + 1 : 1;
+    const wait = Math.min(30000, baseMs * Math.pow(2, n - 1));
+    lootPickup.backOff.set(key, { n, until: now + wait });
+  }
+
+  function lootAllowed(guid, now) {
+    const key = String(guid);
+    if (lootPickup.pend.has(key)) return false;
+    const b = lootPickup.backOff.get(key);
+    if (b && b.until > now) return false;
+    return true;
+  }
+
+  function lootSendOne(node, now) {
+    if (!playerGuid) return false;
+    const key = String(node.guid);
+    const body = Buffer.concat([pbVarint(1, BigInt(key)), pbVarint(3, playerGuid)]);
+    const r = injectCommand(943, body);
+    if (!r) { lootPickup.lastError = 'no injector for loot pickup'; return false; }
+    lootPickup.pend.set(key, { at: now, confirmed: false });
+    lootNoteBackOff(key, 1300, now);
+    lootPickup.attempts += 1;
+    dlog('gather', 'loot 943 pickup guid=' + key + ' item=' + node.configId);
+    return true;
+  }
+
+  function lootSendBatch(list, now) {
+    let sent = 0;
+    for (const n of list) {
+      if (sent >= lootPickup.batchMax) break;
+      if (lootSendOne(n, now)) sent += 1;
+    }
+    if (sent > 0) lootPickup.nextAt = now + lootPickup.intervalMs;
+    else lootPickup.nextAt = now + 250;
+  }
+
+  function lootBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * lootPickup.standoffM) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * lootPickup.standoffM) * 100) / 100,
+    };
+    let origin = lootPickup.seek.originPos;
+    if (!origin || lootPickup.seek.phase === 'idle') {
+      origin = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    }
+    const targetY = Number(target.y);
+    const reportTarget = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!lootReportPos(reportTarget)) { lootPickup.lastError = 'no injector for loot teleport'; return false; }
+    const seek = lootPickup.seek;
+    seek.phase = 'settle';
+    seek.originPos = origin;
+    seek.stand = stand;
+    seek.serverPos = stand;
+    seek.targetGuid = String(target.guid);
+    seek.nextAt = now + lootPickup.settleMs;
+    seek.idleSince = 0;
+    seek.lastMoveAt = lastMoveReportAt;
+    lootPickup.teleports += 1;
+    lootPickup.nextAt = now + lootPickup.settleMs;
+    lootPickup.seekCd.set(String(target.guid), now + 4000);
+    dlog('gather', 'loot auto_seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    return true;
+  }
+
+  function lootInPlaceNear(refPos, now) {
+    const rp = { x: Number(refPos.x), z: Number(refPos.z) };
+    const near = lootCandidates(now).filter((n) => Math.hypot(Number(n.x) - rp.x, Number(n.z) - rp.z) <= lootPickup.gatherRangeM);
+    near.sort((a, b) => Math.hypot(Number(a.x) - rp.x, Number(a.z) - rp.z) - Math.hypot(Number(b.x) - rp.x, Number(b.z) - rp.z));
+    lootSendBatch(near, now);
+  }
+
+  function lootStep(now, range) {
+    const seek = lootPickup.seek;
+    const rp = { x: Number(playerPos.x), z: Number(playerPos.z) };
+    const dist2d = (n, p) => Math.hypot(Number(n.x) - Number(p.x), Number(n.z) - Number(p.z));
+    const cands = lootCandidates(now).filter((n) => dist2d(n, rp) <= range);
+    const byDistTo = (pos) => (a, b) => Math.hypot(Number(a.x) - pos.x, Number(a.z) - pos.z) - Math.hypot(Number(b.x) - pos.x, Number(b.z) - pos.z);
+
+    if (!lootPickup.teleport) {
+      const near = cands.filter((n) => dist2d(n, rp) <= lootPickup.gatherRangeM).sort(byDistTo(rp));
+      lootSendBatch(near, now);
+      return;
+    }
+    if (seek.phase === 'settle' && now >= seek.nextAt) {
+      seek.phase = 'anchored';
+      seek.targetGuid = null;
+      seek.idleSince = 0;
+    }
+    if (seek.phase === 'anchored') {
+      const sp = seek.serverPos || rp;
+      const near = cands.filter((n) => dist2d(n, sp) <= lootPickup.gatherRangeM).sort(byDistTo(sp));
+      if (near.length) {
+        lootSendBatch(near, now);
+        seek.idleSince = 0;
+        return;
+      }
+      const far = cands.filter((n) => (lootPickup.seekCd.get(String(n.guid)) || 0) <= now);
+      if (far.length) {
+        far.sort(byDistTo(sp));
+        lootBeginSeek(far[0], now);
+        return;
+      }
+      if (!seek.idleSince) seek.idleSince = now;
+      if (now - seek.idleSince >= lootPickup.idleRestoreMs) lootRestoreOrigin();
+      lootPickup.nextAt = now + 250;
+      return;
+    }
+    const nearReal = cands.filter((n) => dist2d(n, rp) <= lootPickup.gatherRangeM).sort(byDistTo(rp));
+    if (nearReal.length) {
+      lootSendBatch(nearReal, now);
+      return;
+    }
+    const farReal = cands.filter((n) => (lootPickup.seekCd.get(String(n.guid)) || 0) <= now);
+    if (farReal.length) {
+      farReal.sort(byDistTo(rp));
+      lootBeginSeek(farReal[0], now);
+      return;
+    }
+    lootPickup.nextAt = now + 300;
+  }
+
+  function lootPickupOnPickAck(ret, guid) {
+    if (!lootPickup.pend.size) return false;
+    let key = guid !== null && guid !== undefined ? String(guid) : null;
+    if (key && !lootPickup.pend.has(key)) return false;
+    if (!key) key = lootPickup.pend.keys().next().value;
+    const prev = lootPickup.pend.get(key);
+    lootPickup.pend.delete(key);
+    const now = Date.now();
+    if (prev && prev.confirmed) {
+      gatherNodes.delete(key);
+      lootPickup.backOff.set(key, { n: 1, until: now + 3000 });
+      return true;
+    }
+    lootPickup.lastRet = ret;
+    if (ret === 0) {
+      lootPickup.picked += 1;
+      lootPickup.lastError = null;
+      gatherNodes.delete(key);
+      lootPickup.backOff.set(key, { n: 1, until: now + 2000 });
+    } else {
+      lootPickup.refused += 1;
+      lootNoteBackOff(key, 1500, now);
+      lootPickup.lastError = '掉落拾取被拒（retcode ' + ret + '）';
+    }
+    stateDirty = true;
+    return true;
+  }
+
+  function lootPickupOnRemoveBody(body) {
+    if (!lootPickup.pend.size && !lootPickup.backOff.size) return;
+    try {
+      const root = parseDeep(body);
+      const now = Date.now();
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          const p = lootPickup.pend.get(guid);
+          if (p && !p.confirmed) {
+            p.confirmed = true;
+            p.at = now;
+            lootPickup.picked += 1;
+            lootPickup.lastRet = 0;
+            lootPickup.lastError = null;
+          }
+          lootPickup.backOff.set(guid, { n: 1, until: now + (p ? 2000 : 15000) });
+        }
+      }
+      stateDirty = true;
+    } catch { /* malformed 5017 */ }
+  }
+
+  const lootPickupTick = () => {
+    const now = Date.now();
+    for (const [g, p] of lootPickup.pend) {
+      const limitMs = p.confirmed ? 1500 : 1800;
+      if (now - p.at > limitMs) {
+        lootPickup.pend.delete(g);
+        if (!p.confirmed) {
+          lootPickup.timeouts += 1;
+          lootNoteBackOff(g, 2500, now);
+        }
+      }
+    }
+    for (const [g, b] of lootPickup.backOff) if (b.until < now - 60000) lootPickup.backOff.delete(g);
+    if (!playerGuid || typeof onInject !== 'function') return;
+    if (!playerPos || playerPos.x === null || playerPos.z === null) return;
+    if (toolJob.active) {
+      if (lootPickup.seek.phase !== 'idle') lootResetSeek();
+      if (lootPickup.enabled && now >= lootPickup.nextAt && autoRefresh.phase === 'idle' && !sceneLoadBusy(now)) {
+        lootInPlaceNear(toolJob.serverPos || playerPos, now);
+      }
+      return;
+    }
+    if (lootPickup.seek.phase !== 'idle' && lastMoveReportAt > (lootPickup.seek.lastMoveAt || 0)) lootResetSeek();
+    if (sceneLoadBusy(now)) {
+      lootResetSeek();
+      return;
+    }
+    if (!lootPickup.enabled || autoRefresh.phase !== 'idle') {
+      if (lootPickup.seek.phase !== 'idle') lootRestoreOrigin();
+      return;
+    }
+    if (shellGather.seek.phase !== 'idle' || mushroomGather.seek.phase !== 'idle') {
+      if (lootPickup.seek.phase !== 'idle') lootResetSeek();
+      if (now >= lootPickup.nextAt) lootInPlaceNear(playerPos, now);
+      return;
+    }
+    if (now < lootPickup.nextAt) return;
+    const range = Number(lootPickup.rangeM) > 0 ? Number(lootPickup.rangeM) : 120;
+    lootStep(now, range);
+  };
+
+  const lootPickupState = () => {
+    let dropsLive = 0;
+    for (const n of gatherNodes.values()) if (n.category === 'drop') dropsLive += 1;
+    const seek = lootPickup.seek;
+    let target = null;
+    if (seek.targetGuid !== null) {
+      const n = gatherNodes.get(seek.targetGuid);
+      target = { guid: seek.targetGuid, configId: n ? n.configId : null, name: n ? n.name : null };
+    }
+    return {
+      enabled: lootPickup.enabled,
+      teleport: lootPickup.teleport,
+      ignoreDropped: lootPickup.ignoreDropped,
+      rangeM: lootPickup.rangeM,
+      gatherRangeM: lootPickup.gatherRangeM,
+      standoffM: lootPickup.standoffM,
+      intervalMs: lootPickup.intervalMs,
+      batchMax: lootPickup.batchMax,
+      filterText: lootPickup.filterText,
+      teleports: lootPickup.teleports,
+      attempts: lootPickup.attempts,
+      picked: lootPickup.picked,
+      refused: lootPickup.refused,
+      timeouts: lootPickup.timeouts,
+      inFlightPick: lootPickup.pend.size,
+      seekPhase: seek.phase,
+      teleported: seek.phase !== 'idle',
+      dropsLive,
+      target,
+      lastError: lootPickup.lastError,
+      lastRet: lootPickup.lastRet,
+    };
+  };
+
+  const setLootPickup = (opts = {}) => {
+    if (typeof opts.enabled === 'boolean') lootPickup.enabled = opts.enabled;
+    if (typeof opts.teleport === 'boolean') lootPickup.teleport = opts.teleport;
+    if (typeof opts.ignoreDropped === 'boolean') lootPickup.ignoreDropped = opts.ignoreDropped;
+    if (typeof opts.filterText === 'string') lootPickup.filterText = opts.filterText.slice(0, 200);
+    if (Number.isFinite(Number(opts.rangeM))) lootPickup.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
+    if (Number.isFinite(Number(opts.gatherRangeM))) lootPickup.gatherRangeM = Math.max(2, Math.min(15, Number(opts.gatherRangeM)));
+    if (Number.isFinite(Number(opts.settleMs))) lootPickup.settleMs = Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs))));
+    lootPickup.nextAt = 0;
+    if (!lootPickup.enabled || !lootPickup.teleport) lootRestoreOrigin();
+    if (lootPickup.enabled) lootPickup.lastError = null;
+    stateDirty = true;
+    return lootPickupState();
+  };
+  // ---- Multiplayer guard: auto-disable all automation when others join island ---
+  // Inspired by Photon pause_nearby_player (fy) with 全岛 default radiusM=0. Pure
+  // network detection via 8967 bindings / 5004 enter / 10337 action uids and 5005 leave.
+
+  function multiGuardList(now) {
+    const out = [];
+    for (const p of otherPlayers.values()) {
+      if (now - p.lastSeen > 30000) continue;
+      if (playerUid !== null && Number(p.uid) === Number(playerUid)) continue;
+      let dist = null;
+      const ent = p.entityId !== null && p.entityId !== undefined ? entities.get(String(p.entityId)) : null;
+      const ex = ent ? ent.x : null, ez = ent ? ent.z : null;
+      if (typeof ex === 'number' && typeof ez === 'number' && playerPos && typeof playerPos.x === 'number') {
+        dist = Math.round(Math.hypot(ex - playerPos.x, ez - playerPos.z) * 10) / 10;
+      }
+      if (multiGuard.radiusM > 0) {
+        if (dist === null || dist > multiGuard.radiusM) continue;
+      }
+      out.push({ uid: String(p.uid), name: p.name || null, distance: dist });
+    }
+    out.sort((a, b) => String(a.uid).localeCompare(String(b.uid)));
+    return out;
+  }
+
+  function multiGuardSig(list) {
+    return list.map((p) => String(p.uid)).sort().join(',');
+  }
+
+  function multiGuardTouchPlayer(uidVal, nameVal, entityIdStr, immediate) {
+    if (uidVal === null || uidVal === undefined) return;
+    if (playerUid !== null && Number(uidVal) === Number(playerUid)) return;
+    const key = String(uidVal);
+    const prev = otherPlayers.get(key);
+    const isNew = !prev;
+    otherPlayers.set(key, {
+      uid: key,
+      name: nameVal || (prev ? prev.name : '') || '',
+      lastSeen: Date.now(),
+      entityId: entityIdStr || (prev ? prev.entityId : null) || null,
+    });
+    if (isNew) dlog('guard', 'other player detected uid=' + key + (nameVal ? ' name=' + nameVal : ''));
+    if (multiGuard.enabled && (isNew || immediate)) multiGuardEvaluate(Date.now());
+  }
+
+  function multiGuardSetFlags(targetTrue, labels, prevOut) {
+    const pairs = [
+      ['autoCapture', '自动捕捉', (v) => { autoCapture.enabled = v; }, autoCapture.enabled],
+      ['autoGather', '自动采集', (v) => { autoGather.enabled = v; }, autoGather.enabled],
+      ['autoWater', '自动浇水', (v) => { autoWater.enabled = v; }, autoWater.enabled],
+      ['autoEat', '自动进食', (v) => { autoEat.enabled = v; }, autoEat.enabled],
+      ['autoCook', '自动烹饪', (v) => { autoCook.enabled = v; }, autoCook.enabled],
+      ['autoSellPeriodic', '定时出售', (v) => { autoSellPeriodic.enabled = v; }, autoSellPeriodic.enabled],
+      ['autoRefresh', '自动刷新场景', (v) => { autoRefresh.enabled = v; }, autoRefresh.enabled],
+      ['starCatch', '捕捉飞流星', (v) => { starEvent.catchShootingStar = v; }, starEvent.catchShootingStar],
+      ['starPick', '拾取漂流星', (v) => { starEvent.pickDriftingStar = v; }, starEvent.pickDriftingStar],
+      ['shell', '贝壳与珊瑚采集', (v) => { shellGather.enabled = v; }, shellGather.enabled],
+      ['mushroom', '蘑菇与杂草采集', (v) => { mushroomGather.enabled = v; }, mushroomGather.enabled],
+      ['loot', '杂项掉落拾取', (v) => { lootPickup.enabled = v; }, lootPickup.enabled],
+    ];
+    for (const [key, label, setter, curVal] of pairs) {
+      if (prevOut && typeof curVal === 'boolean') prevOut[key] = curVal;
+      setter(targetTrue === null ? curVal : targetTrue);
+      if (targetTrue === false && curVal === true) labels.push(label);
+    }
+  }
+
+  function multiGuardTrip(list) {
+    const now = Date.now();
+    const prev = {};
+    const labels = [];
+    multiGuardSetFlags(false, labels, prev);
+    // Positions: stop chop/mine job (restores job pos), restore all seek anchors.
+    if (toolJob.active) {
+      prev.toolJobWasActive = true;
+      labels.unshift(toolJob.kind === 'mine' ? '自动挖矿任务(已中止)' : '自动砍树任务(已中止)');
+      jobFinish('multiplayer-guard');
+    }
+    starRestoreOrigin();
+    shellGatherRestoreOrigin();
+    mushroomRestoreOrigin();
+    lootRestoreOrigin();
+    autoGather.pending = null;
+    multiGuard.prevFlags = prev;
+    multiGuard.stoppedLabels = labels;
+    multiGuard.tripped = true;
+    multiGuard.trippedAt = now;
+    multiGuard.lastTriggerAt = now;
+    multiGuard.triggerCount += 1;
+    multiGuard.overrideSig = '';
+    stateDirty = true;
+    pushEvent('guard', '多人同岛保护触发：检测到 ' + list.length + ' 名其他玩家，已关闭全部自动化');
+    dlog('guard', 'multi-guard tripped: players=' + list.map((p) => p.uid).join(',') + ' disabled=' + labels.join('/'), undefined, 'warn');
+  }
+
+  function multiGuardEvaluate(now) {
+    multiGuard.nextScanAt = now + 500;
+    for (const [k, p] of otherPlayers) if (now - p.lastSeen > 30000) otherPlayers.delete(k);
+    const list = multiGuardList(now);
+    const sig = multiGuardSig(list);
+    if (list.length === 0) {
+      multiGuard.overrideSig = '';
+      return;
+    }
+    if (multiGuard.enabled && !multiGuard.tripped && multiGuard.overrideSig !== sig) {
+      multiGuardTrip(list);
+    }
+  }
+
+  const multiGuardTick = () => {
+    const now = Date.now();
+    if (now < multiGuard.nextScanAt) return;
+    multiGuardEvaluate(now);
+  };
+
+  const multiGuardState = () => {
+    const now = Date.now();
+    const list = multiGuardList(now).filter((p) => otherPlayers.has(String(p.uid)));
+    const count = list.length;
+    let prevCount = 0;
+    if (multiGuard.prevFlags) for (const k of Object.keys(multiGuard.prevFlags)) if (multiGuard.prevFlags[k] === true) prevCount += 1;
+    return {
+      enabled: multiGuard.enabled,
+      radiusM: multiGuard.radiusM,
+      tripped: multiGuard.tripped,
+      trippedAt: multiGuard.trippedAt,
+      lastTriggerAt: multiGuard.lastTriggerAt,
+      triggerCount: multiGuard.triggerCount,
+      otherPlayersCount: count,
+      players: list.slice(0, 5),
+      overrideActive: !multiGuard.tripped && multiGuard.overrideSig !== '' && count > 0,
+      stoppedLabels: multiGuard.stoppedLabels.slice(),
+      canRestorePrev: !!multiGuard.prevFlags && prevCount > 0,
+    };
+  };
+
+  const setMultiGuard = (opts = {}) => {
+    if (opts.stopNow === true) {
+      multiGuardTrip(multiGuardList(Date.now()));
+      return { ok: true, state: multiGuardState() };
+    }
+    if (opts.enabled === false) {
+      multiGuard.enabled = false;
+      multiGuard.overrideSig = '';
+    }
+    if (opts.enabled === true) {
+      multiGuard.enabled = true;
+      multiGuard.overrideSig = '';
+      multiGuardEvaluate(Date.now());
+    }
+    if (Number.isFinite(Number(opts.radiusM))) {
+      multiGuard.radiusM = Math.max(0, Math.min(200, Number(opts.radiusM)));
+    }
+    if (opts.resume === true) {
+      if (opts.confirmRisk !== true) {
+        return { ok: false, needRiskConfirm: true, error: '再开启自动化前必须确认多人同岛风险' };
+      }
+      const list = multiGuardList(Date.now());
+      multiGuard.tripped = false;
+      multiGuard.overrideSig = multiGuardSig(list);
+      const restorePrev = opts.restorePrev !== false;
+      if (restorePrev && multiGuard.prevFlags) {
+        const pf = multiGuard.prevFlags;
+        autoCapture.enabled = pf.autoCapture === true;
+        autoGather.enabled = pf.autoGather === true;
+        autoWater.enabled = pf.autoWater === true;
+        autoEat.enabled = pf.autoEat === true;
+        autoCook.enabled = pf.autoCook === true;
+        autoSellPeriodic.enabled = pf.autoSellPeriodic === true;
+        autoRefresh.enabled = pf.autoRefresh === true;
+        starEvent.catchShootingStar = pf.starCatch === true;
+        starEvent.pickDriftingStar = pf.starPick === true;
+        shellGather.enabled = pf.shell === true;
+        mushroomGather.enabled = pf.mushroom === true;
+        lootPickup.enabled = pf.loot === true;
+      }
+      multiGuard.prevFlags = null;
+      stateDirty = true;
+      return { ok: true, state: multiGuardState() };
+    }
+    stateDirty = true;
+    return { ok: true, state: multiGuardState() };
+  };
+  function starResetSeek() {
+    starEvent.seek.phase = 'idle';
+    starEvent.seek.targetGuid = null;
+    starEvent.seek.stand = null;
+    starEvent.seek.originPos = null;
+    starEvent.seek.serverPos = null;
+    starEvent.seek.nextAt = 0;
+    starEvent.seek.idleSince = 0;
+    starEvent.seek.lastMoveAt = lastMoveReportAt;
+  }
+
+  function starReportPos(pos) {
+    if (!playerGuid || !pos) return false;
+    let y = 0;
+    if (playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    const r = injectCommand(150, jobPosBody(pos.x, y, pos.z));
+    return !!r;
+  }
+
+  function starRestoreOrigin() {
+    const origin = starEvent.seek.originPos;
+    const wasAway = starEvent.seek.phase !== 'idle';
+    starResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = starReportPos(origin);
+    if (ok) {
+      const x = Number(origin.x), z = Number(origin.z);
+      dlog('gather', 'star pickup restored real player pos (' + x.toFixed(2) + ', ' + z.toFixed(2) + ')');
+    }
+    return ok;
+  }
+
+  function starPickOne(node, now) {
+    if (!playerGuid) return false;
+    const body = Buffer.concat([pbVarint(1, BigInt(node.guid)), pbVarint(3, playerGuid)]);
+    const r = injectCommand(943, body);
+    if (!r) { starEvent.lastError = 'no injector for star pickup'; return false; }
+    starEvent.pendPick.set(String(node.guid), now);
+    starNoteTried(node.guid, 1.3);
+    starEvent.nextPickAt = now + 300;
+    dlog('gather', 'sent drifting-star pickup guid=' + node.guid);
+    return true;
+  }
+
+  function starBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * starEvent.standoffM) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * starEvent.standoffM) * 100) / 100,
+    };
+    let origin = starEvent.seek.originPos;
+    if (!origin || starEvent.seek.phase === 'idle') {
+      origin = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    }
+    if (!starReportPos(stand)) { starEvent.lastError = 'no injector for star teleport'; return false; }
+    starEvent.seek.phase = 'settle';
+    starEvent.seek.originPos = origin;
+    starEvent.seek.stand = stand;
+    starEvent.seek.serverPos = stand;
+    starEvent.seek.targetGuid = String(target.guid);
+    starEvent.seek.nextAt = now + starEvent.settleMs;
+    starEvent.seek.idleSince = 0;
+    starEvent.seek.lastMoveAt = lastMoveReportAt;
+    starEvent.teleports += 1;
+    starEvent.nextPickAt = Math.max(starEvent.nextPickAt, now + starEvent.settleMs);
+    dlog('gather', 'star drift auto-seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    return true;
+  }
+
+  // Pickup state machine (opt-in via pickDriftingStar; pickTeleport defaults on):
+  // idle -> pick nearby (<= pickRangeM) or TP to far star stand -> settle -> pick one per 300ms
+  // -> chain next star within range of real playerPos -> restore origin after idleRestoreMs.
+  // Manual client PlayMoveReq after TP cancels anchor without restoring stale origin.
+  function starDriftPickupStep(now, range) {
+    const seek = starEvent.seek;
+    if (!playerGuid) return;
+    if (!starEvent.pickTeleport) {
+      const cands = starLiveNodes('drifting-star')
+        .filter((n) => starAllowed(n.guid, now) && n.x !== null && n.z !== null
+          && (!playerPos || Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= range))
+        .sort((a, b) => distanceToCreature(a) - distanceToCreature(b)).slice(0, 3);
+      for (const t of cands) starPickOne(t, now);
+      return;
+    }
+    if (!playerPos || playerPos.x === null || playerPos.z === null) return;
+
+    if (seek.phase === 'settle') {
+      if (now < seek.nextAt) return;
+      const target = seek.targetGuid !== null ? gatherNodes.get(seek.targetGuid) : null;
+      seek.phase = 'anchored';
+      seek.targetGuid = null;
+      if (target && starAllowed(target.guid, now) && target.x !== null && target.z !== null) {
+        const d = Math.hypot(Number(target.x) - Number(seek.serverPos.x), Number(target.z) - Number(seek.serverPos.z));
+        if (d <= starEvent.pickRangeM + 0.5) { starPickOne(target, now); return; }
+      }
+    }
+
+    if (seek.phase === 'anchored') {
+      const near = starLiveNodes('drifting-star').filter((n) => starAllowed(n.guid, now) && n.x !== null && n.z !== null
+        && Math.hypot(Number(n.x) - Number(seek.serverPos.x), Number(n.z) - Number(seek.serverPos.z)) <= starEvent.pickRangeM);
+      if (near.length) {
+        starPickOne(starByDistanceTo(near, seek.serverPos)[0], now);
+        seek.idleSince = 0;
+        return;
+      }
+      const far = starLiveNodes('drifting-star').filter((n) => starAllowed(n.guid, now) && n.x !== null && n.z !== null
+        && Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= range);
+      if (far.length) { starBeginSeek(starByDistanceTo(far, seek.serverPos || playerPos)[0], now); return; }
+      if (!seek.idleSince) { seek.idleSince = now; return; }
+      if (now - seek.idleSince >= starEvent.idleRestoreMs) starRestoreOrigin();
+      return;
+    }
+
+    const nearReal = starLiveNodes('drifting-star').filter((n) => starAllowed(n.guid, now) && n.x !== null && n.z !== null
+      && Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= starEvent.pickRangeM);
+    if (nearReal.length) { starPickOne(starByDistanceTo(nearReal, playerPos)[0], now); return; }
+    const far = starLiveNodes('drifting-star').filter((n) => starAllowed(n.guid, now) && n.x !== null && n.z !== null
+      && Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= range);
+    if (far.length) starBeginSeek(starByDistanceTo(far, playerPos)[0], now);
+  }
+
+  const starEventTick = () => {
+    const now = Date.now();
+    for (const [g, at] of starEvent.pendCatch) if (now - at > 1800) starEvent.pendCatch.delete(g);
+    for (const [g, at] of starEvent.pendPick) if (now - at > 1800) starEvent.pendPick.delete(g);
+    for (const [g, b] of starEvent.backOff) if (b.until < now - 60000) starEvent.backOff.delete(g);
+
+    // Real client movement after our teleport: player took control, drop anchor without restoring stale origin.
+    if (starEvent.seek.phase !== 'idle' && lastMoveReportAt > (starEvent.seek.lastMoveAt || 0)) starResetSeek();
+    if (sceneLoadBusy(now)) {
+      // Scene loading relocates the player anyway; drop seek state without injecting 150.
+      starResetSeek();
+      return;
+    }
+    // Pause drifting-star pickup while chop/mining job owns movement; restore star origin once.
+    if (!starEvent.pickDriftingStar || toolJob.active || !starEvent.pickTeleport) {
+      if (starEvent.seek.phase !== 'idle') starRestoreOrigin();
+    }
+    if (typeof onInject !== 'function') return;
+
+    const range = Number(starEvent.rangeM) > 0 ? Number(starEvent.rangeM) : 120;
+    const inRange = (n) => {
+      if (playerPos && n.x !== null && n.z !== null) return Math.hypot(n.x - playerPos.x, n.z - playerPos.z) <= range;
+      return true;
+    };
+    const sorted = (cat) => starLiveNodes(cat).filter((n) => starAllowed(n.guid, now) && inRange(n)).sort((a, b) => distanceToCreature(a) - distanceToCreature(b));
+    if (starEvent.catchShootingStar && now >= starEvent.nextCatchAt && playerGuid !== null) {
+      starEvent.nextCatchAt = now + 450;
+      for (const t of sorted('shooting-star').slice(0, 2)) {
+        const r = injectCommand(125, starBuildCatchBody(t.guid));
+        if (r) {
+          starEvent.attempts += 1;
+          starEvent.pendCatch.set(String(t.guid), now);
+          starNoteTried(t.guid, 1.4);
+          dlog('capture', 'sent flying-star catch guid=' + t.guid + ' tool=236');
+        }
+      }
+    }
+    if (starEvent.pickDriftingStar && !toolJob.active && now >= starEvent.nextPickAt) {
+      starDriftPickupStep(now, range);
+    }
+  };
+  const starEventState = () => ({
+    catchShootingStar: starEvent.catchShootingStar,
+    pickDriftingStar: starEvent.pickDriftingStar,
+    rangeM: starEvent.rangeM,
+    pickTeleport: starEvent.pickTeleport === true,
+    pickRangeM: starEvent.pickRangeM,
+    teleports: starEvent.teleports || 0,
+    seekPhase: starEvent.seek.phase,
+    teleported: starEvent.seek.phase !== 'idle',
+    attempts: starEvent.attempts, caught: starEvent.caught, picked: starEvent.picked, refused: starEvent.refused,
+    inFlightCatch: starEvent.pendCatch.size, inFlightPick: starEvent.pendPick.size,
+    lastError: starEvent.lastError,
+    flyingStarsLive: starLiveNodes('shooting-star').length,
+    driftingStarsLive: starLiveNodes('drifting-star').length,
+    hasInsectTemplate: !!insectAttackTemplate,
+  });
+  const setStarEvents = ({ catchShootingStar, pickDriftingStar, rangeM, pickTeleport, pickRangeM } = {}) => {
+    if (typeof catchShootingStar === 'boolean') starEvent.catchShootingStar = catchShootingStar;
+    if (typeof pickDriftingStar === 'boolean') starEvent.pickDriftingStar = pickDriftingStar;
+    if (typeof pickTeleport === 'boolean') starEvent.pickTeleport = pickTeleport;
+    if (Number.isFinite(Number(rangeM))) starEvent.rangeM = Math.max(1, Math.min(500, Number(rangeM)));
+    if (Number.isFinite(Number(pickRangeM))) starEvent.pickRangeM = Math.max(2, Math.min(15, Number(pickRangeM)));
+    starEvent.nextCatchAt = 0; starEvent.nextPickAt = 0;
+    if (!starEvent.pickDriftingStar || !starEvent.pickTeleport) starRestoreOrigin();
+    if (starEvent.catchShootingStar || starEvent.pickDriftingStar) starEvent.lastError = null;
+    return starEventState();
+  };
+
   const autoTimer = setInterval(() => {
     try {
       if (stealthHide && Date.now() - stealthHideAt > 6000) {
@@ -6064,6 +9764,12 @@ export function createDecoder(options = {}) {
     } catch { /* ignore */ }
     try { autoCaptureTick(); } catch (error) { autoCapture.lastError = error.message; }
     try { autoGatherTick(); } catch (error) { autoGather.lastError = error.message; }
+    try { toolJobTick(); } catch (error) { if (toolJob.active) toolJob.lastError = error.message; }
+    try { starEventTick(); } catch (error) { starEvent.lastError = error.message; }
+    try { shellGatherTick(); } catch (error) { shellGather.lastError = error.message; }
+    try { mushroomGatherTick(); } catch (error) { mushroomGather.lastError = error.message; }
+    try { lootPickupTick(); } catch (error) { lootPickup.lastError = error.message; }
+    try { multiGuardTick(); } catch (error) { multiGuard.lastError = error.message; }
     try { autoWaterTick(); } catch (error) { autoWater.lastError = error.message; }
     try { autoEatTick(); } catch (error) { autoEat.lastError = error.message; }
     try { autoCookTick(); } catch (error) { autoCook.lastError = error.message; }
@@ -6091,6 +9797,17 @@ export function createDecoder(options = {}) {
       counters.staminaPoints = semantic.staminaPoints;
       counters.staminaLimit = semantic.staminaLimit;
       counters.staminaSource = semantic.staminaSource;
+      const rg = resolveCurrentRegion();
+      counters.region = rg.label;
+      counters.regionId = rg.id;
+      counters.regionTimeZone = rg.timeZone || '';
+      counters.server = serverHost ? `${serverHost}:${serverPort ?? ''}` : null;
+      counters.derivedK0 = derivedK0;
+      counters.keySource = keySource;
+      counters.keyLength = key ? key.length : 0;
+      counters.evidenceWriteErrors = evidenceWriteErrors;
+      counters.manualKeyLock = manualKeyLock;
+      counters.hasBootstrapKey = !!bootstrapKey;
       const { flows, ...rest } = counters; // relay owns `flows`
       return rest;
     },
@@ -6099,8 +9816,14 @@ export function createDecoder(options = {}) {
     get creatures() { return creatures; },
     get events() { return eventLog; },
     get autoCaptureState() {
+      let currentTarget = null;
+      if (autoCapture.pending && autoCapture.currentTarget) {
+        currentTarget = { ...autoCapture.currentTarget, nameZh: nameZhOf(autoCapture.currentTarget.configId) || autoCapture.currentTarget.nameZh || null };
+      }
       return {
         enabled: autoCapture.enabled,
+        skipCommon: autoCapture.skipCommon === true,
+        skipOneStar: autoCapture.skipCommon === true, // legacy alias of skipCommon
         intervalMs: autoCapture.intervalMs,
         paceMs: autoCapture.paceMs || 0,
         governorMs: autoCapture.governorMs,
@@ -6110,10 +9833,7 @@ export function createDecoder(options = {}) {
         maxDepth: autoCapture.maxDepth,
         priority: autoCapture.priority || 'nearest',
         configLimit: autoCapture.configLimit,
-        effectiveDepth: autoCapture.configLimit !== null && autoCapture.configLimit !== undefined
-          && Number.isFinite(Number(autoCapture.configLimit)) && Number(autoCapture.configLimit) > 0
-          ? Math.max(1, Math.min(autoCapture.depth, autoCapture.maxDepth, Math.floor(Number(autoCapture.configLimit))))
-          : autoCapture.depth,
+        effectiveDepth: effectiveDepthOf(autoCapture),
         backoffMs: Math.max(0, autoCapture.nextAt - Date.now()),
         governBackoffMs: cmdBackoffLeft(125, Date.now()),
         inFlight: autoCapture.pendings.size,
@@ -6121,7 +9841,7 @@ export function createDecoder(options = {}) {
         captured: autoCapture.captured,
         failed: autoCapture.failed,
         attempts: autoCapture.attempts,
-        currentTarget: autoCapture.pending ? autoCapture.currentTarget : null,
+        currentTarget,
         lastError: autoCapture.lastError,
         hasTemplate: !!attackTemplate,
         rateGovernor: rateGovernorView(),
@@ -6130,12 +9850,17 @@ export function createDecoder(options = {}) {
     get autoEatState() {
       const foodCfg = autoEat.food && autoEat.food.configId !== undefined && autoEat.food.configId !== null
         ? Number(autoEat.food.configId) : null;
-      let knownFoods = 0;
+      const foods = foodsInBag();
+      let knownFoods = foods.length;
+      let preferredFoods = 0;
       if (foodCfg !== null) {
-        for (const it of itemBag.values()) if (it.configId === foodCfg && it.count > 0) knownFoods += 1;
+        for (const it of foods) if (Number(it.configId) === foodCfg) preferredFoods += 1;
       }
       return {
         enabled: autoEat.enabled,
+        threshold: autoEat.threshold,
+        failCount: autoEat.failCount || 0,
+        offUntil: autoEat.offUntil || 0,
         fed: autoEat.fed,
         attempts: autoEat.attempts,
         food: autoEat.food,
@@ -6147,6 +9872,8 @@ export function createDecoder(options = {}) {
         hasTemplate: eatCmd !== null,
         eatCmd,
         knownFoods,
+        preferredFoods,
+        hasQuickFood: (() => { const slot0 = quickFoodSlots.get(0); return !!(slot0 && slot0.guid); })(),
         bagItems: itemBag.size,
         quickFoodSlots: quickFoodSlots.size,
         backoffMs: Math.max(cmdBackoffLeft(1619, Date.now()), cmdBackoffLeft(3932, Date.now())),
@@ -6185,7 +9912,7 @@ export function createDecoder(options = {}) {
         const have = availByCfg.get(c) || 0;
         if (have < need) {
           const info = ingredientInfo(c);
-          missingIngredients.push({ configId: c, name: info ? info.name : String(c), need, have });
+          missingIngredients.push({ configId: c, name: info ? info.name : String(c), nameZh: (info && info.nameZh) || nameZhOf(c) || null, need, have });
         }
       }
       return {
@@ -6309,6 +10036,8 @@ export function createDecoder(options = {}) {
       }
       const cur = autoSell.current;
       const last = autoSell.last;
+      let curPrice = null;
+      if (cur && cur.price !== undefined && cur.price !== null) curPrice = cur.price;
       return {
         running: autoSell.running,
         pending: !!autoSell.pending,
@@ -6317,11 +10046,12 @@ export function createDecoder(options = {}) {
           guid: cur.guid,
           configId: cur.configId,
           name: cur.name,
+          nameZh: nameZhOf(cur.configId) || null,
           total: cur.total,
           sold: cur.sold,
           remaining: Math.max(0, cur.remaining),
           npcConfigId: cur.npcConfigId,
-          price: cur.price !== undefined && cur.price !== null ? cur.price : null,
+          price: curPrice,
           priceSource: cur.priceSource || null,
           estimatedGold: cur.estimatedGold || 0,
         } : null,
@@ -6350,13 +10080,15 @@ export function createDecoder(options = {}) {
         periodicLastError: autoSellPeriodic.lastError,
         learnedNpcConfigId: autoSell.learnedNpcConfigId,
         learnedNpcName: autoSell.learnedNpcConfigId ? sellNpcLabel(autoSell.learnedNpcConfigId) : null,
+        learnedNpcNameZh: autoSell.learnedNpcConfigId ? nameZhOf(autoSell.learnedNpcConfigId) : null,
         sceneNpcs: [...sellNpcs.entries()].map(([npcId, prices]) => ({
           npcConfigId: npcId,
           name: sellNpcLabel(npcId),
+          nameZh: nameZhOf(npcId) || null,
           itemCount: prices ? prices.size : 0,
         })),
         hasNpc: sellNpcs.size > 0 || (autoSell.learnedNpcConfigId !== null && autoSell.learnedNpcConfigId !== undefined),
-        last,
+        last: last ? { ...last, nameZh: nameZhOf(last.configId) || last.nameZh || null } : null,
         lastDetail: last ? (last.detail || last.name || null) : null,
         lastError: autoSell.lastError,
         lastAt: autoSell.lastAt,
@@ -6424,18 +10156,10 @@ export function createDecoder(options = {}) {
         debugInfo.enabled = enabled;
         if (changed) {
           if (enabled) dlog('debug', 'debug mode enabled');
-          else { debugInfo.logs.length = 0; debugInfo.decisions = {
-            autoCapture: { at: 0, reason: 'idle', detail: '' },
-            autoEat: { at: 0, reason: 'idle', detail: '' },
-            autoCook: { at: 0, reason: 'idle', detail: '' },
-            autoSell: { at: 0, reason: 'idle', detail: '' },
-            rapidSync: { at: 0, reason: 'idle', detail: '' },
-            autoRefresh: { at: 0, reason: 'idle', detail: '' },
-          };
-          protocolDrift.clear();
-          shadowStats.checks = 0;
-          shadowStats.mismatches = 0;
-          shadowStats.lastMismatch = null;
+          // Keep recorded logs/decisions when turning debug mode OFF; only
+          // the explicit Clear logs action wipes them.
+          else if (DEBUG_LOG_FILE) {
+            try { fs.appendFileSync(DEBUG_LOG_FILE, new Date().toISOString() + ' --- debug mode off; logs retained ---\n', 'utf8'); } catch { /* debug log write is best-effort */ }
           }
         }
       }
@@ -6444,6 +10168,11 @@ export function createDecoder(options = {}) {
         debugInfo.logs.length = 0;
         debugInfo.dropped = 0;
         debugInfo.seq = 0;
+        protocolDrift.clear();
+        shadowStats.checks = 0;
+        shadowStats.mismatches = 0;
+        shadowStats.lastMismatch = null;
+        if (DEBUG_LOG_FILE) { try { fs.writeFileSync(DEBUG_LOG_FILE, '', 'utf8'); } catch { /* ignore */ } }
       }
       stateDirty = true;
       return api.debugState;
@@ -6451,6 +10180,11 @@ export function createDecoder(options = {}) {
     clearDebugLogs() {
       debugInfo.logs.length = 0;
       debugInfo.dropped = 0;
+      protocolDrift.clear();
+      shadowStats.checks = 0;
+      shadowStats.mismatches = 0;
+      shadowStats.lastMismatch = null;
+      if (DEBUG_LOG_FILE) { try { fs.writeFileSync(DEBUG_LOG_FILE, '', 'utf8'); } catch { /* ignore */ } }
       return api.debugState;
     },
     onRelayEvent(msg, data) {
@@ -6491,8 +10225,54 @@ export function createDecoder(options = {}) {
       const ok = triggerRapidSync(Date.now());
       return { ...api.rapidSyncState, error: ok ? null : rapidSync.lastError };
     },
-    setAutoCapture({ enabled, intervalMs, governorMs, depth, priority } = {}) {
+    setStarEvents,
+    get starEventsState() { return starEventState(); },
+    setShellGather,
+    get shellGatherState() { return shellGatherState(); },
+    setMushroomGather,
+    get mushroomGatherState() { return mushroomGatherState(); },
+    setLootPickup,
+    get lootPickupState() { return lootPickupState(); },
+    setMultiGuard,
+    get multiGuardState() { return multiGuardState(); },
+    startDailyClaim: (opts) => startDailyClaim(opts || {}),
+    stopDailyClaim: () => stopDailyClaim(),
+    getDailyClaimState: () => {
+      const sources = DAILY_SOURCE_ORDER.map((k) => {
+        const learnedSamples = (DAILY_TEMPLATE_CMDS[k] || []).reduce((n, c) => n + (dailyLearnedSamples.get(c) ? dailyLearnedSamples.get(c).size : 0), 0);
+        return {
+          key: k, label: DAILY_LABELS_ZH[k] || k, builtin: !!DAILY_BUILTIN[k], learnedSamples,
+          ready: !!DAILY_BUILTIN[k] || learnedSamples > 0,
+          result: dailyRun.results[k] || null,
+        };
+      });
+      const currentKey = Object.keys(dailyRun.results).find((k) => dailyRun.results[k] && dailyRun.results[k].status === 'running') || '';
+      return {
+        running: dailyRun.running,
+        current: currentKey,
+        currentLabel: DAILY_LABELS_ZH[currentKey] || '',
+        startedAt: dailyRun.startedAt,
+        finishedAt: dailyRun.finishedAt,
+        sources,
+        stateSummary: {
+          codexSubTypes: dailyCodexCache.size,
+          chefLevel: dailyChefLevelCache || null,
+          expressLevel: dailyExpressCache ? dailyExpressCache.level : null,
+          mailCached: dailyMailMap.size,
+          seasonTrackers: dailySeasonIds.length,
+        },
+      };
+    },
+    startChopJob: (opts) => startToolJob('chop', opts || {}),
+    stopChopJob: () => stopToolJob('chop'),
+    startMiningJob: (opts) => startToolJob('mine', opts || {}),
+    stopMiningJob: () => stopToolJob('mine'),
+    get autoChopState() { return toolJobState('chop'); },
+    get autoMiningState() { return toolJobState('mine'); },
+    setAutoCapture({ enabled, intervalMs, governorMs, depth, skipCommon, skipOneStar, priority } = {}) {
       if (typeof enabled === 'boolean') autoCapture.enabled = enabled;
+      if (typeof skipCommon === 'boolean') { autoCapture.skipCommon = skipCommon; stateDirty = true; }
+      else if (typeof skipOneStar === 'boolean') { autoCapture.skipCommon = skipOneStar; stateDirty = true; }
       if (Number.isFinite(Number(intervalMs))) {
         autoCapture.intervalMs = Math.max(10, Math.min(15000, Math.round(Number(intervalMs))));
       }
@@ -6517,7 +10297,7 @@ export function createDecoder(options = {}) {
         totalCaught: collection.totalCaught,
         shinyCount: collection.shinyCount,
         fishKingCount: collection.fishKingCount,
-        bestRarity: collection.bestRarity,
+        bestRarity: bestSpeciesRarityOf(collection.species),
         speciesCount: collection.species.size,
         species: [...collection.species],
       };
@@ -6528,6 +10308,10 @@ export function createDecoder(options = {}) {
     getRateGovernor() {
       return rateGovernorView();
     },
+    /**
+     * Decode a protocol body for diagnostics (hex/base64/Buffer). Never throws on bad
+     * wire data: failures are reported in error, unknown lists unknown field numbers.
+     */
     decodeBody(cmdId, input) {
       const id = Number(cmdId);
       const msg = messageForCmd(id);
@@ -6540,6 +10324,9 @@ export function createDecoder(options = {}) {
         else buf = Buffer.from(s, 'base64');
       }
       if (!buf) buf = Buffer.alloc(0);
+      if (buf.length > 65536) {
+        return { cmdId: id, cmdName: cmdName(id), message: msg, compressed: false, summary: null, decoded: null, fields: [], unknown: [], error: 'body exceeds 64KB limit' };
+      }
       const compressed = buf.length >= 4 && buf.subarray(0, 4).toString('ascii') === 'ZSTD';
       let shadow = null;
       let summary = null;
@@ -6553,6 +10340,9 @@ export function createDecoder(options = {}) {
           }
         } catch (e) { error = e.message; }
       }
+      let rawFieldsOut = [];
+      if (shadow) rawFieldsOut = shadow.fields;
+      else { try { rawFieldsOut = decodeMessage(buf) || []; } catch { rawFieldsOut = []; } }
       return {
         cmdId: id,
         cmdName: cmdName(id),
@@ -6560,17 +10350,12 @@ export function createDecoder(options = {}) {
         compressed,
         summary,
         decoded: shadow ? shadow.value : null,
-        fields: shadow ? shadow.fields : decodeMessage(buf),
+        fields: rawFieldsOut,
         unknown: shadow ? shadow.unknown : [],
         error,
       };
     },
-    injectBodyCmd(cmdId, input) {
-      const msg = messageForCmd(Number(cmdId));
-      let buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input || ''), 'base64');
-      const check = msg ? validateInjectedBody(Number(cmdId), buf) : { ok: true };
-      return { ok: check.ok, cmdId: Number(cmdId), message: msg, reason: check.reason || null };
-    },
+
     fastTravelTo(pointId) {
       const key = Number(pointId);
       const rec = fastTravel.points.get(key);
@@ -6757,9 +10542,14 @@ export function createDecoder(options = {}) {
         lastError: autoWater.lastError,
       };
     },
-    setAutoEat({ enabled } = {}) {
+    setAutoEat({ enabled, threshold } = {}) {
+      if (Number.isFinite(Number(threshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(threshold)));
       if (typeof enabled === 'boolean') autoEat.enabled = enabled;
-      if (autoEat.enabled) { autoEat.nextAt = 0; autoEat.lastError = null; }
+      if (autoEat.enabled) {
+        autoEat.nextAt = 0; autoEat.lastError = null;
+        autoEat.offUntil = 0; autoEat.failCount = 0;
+        autoEat.pendingUntil = 0; autoEat.pendingGuid = null;
+      }
       return api.autoEatState;
     },
     setAutoCook({ enabled, intervalMs, forget } = {}) {
@@ -6867,19 +10657,27 @@ export function createDecoder(options = {}) {
     getCaptureLog() {
       return captureLog.slice();
     },
+    /** Persist state-cache.json immediately (also used by tests and graceful stop). */
+    flush() { saveState(); return true; },
+    captureOnce,
     getCreatures() {
-      return [...creatures.values()].map((c) => ({
-        guid: c.guid, configId: c.configId, type: c.type, kind: c.kind, name: c.name,
-        x: c.x, y: c.y, z: c.z, yaw: c.yaw, plane: c.plane,
-        rarity: creatureInfo(c.configId)?.rarity ?? null,
-        isFishKing: c.isFishKing === true,
-        colorId: c.colorId || 0,
-        outConfigId: c.outConfigId ?? null,
-        outDataMap: c.outDataMap || {},
-        dropItem: c.dropItem || null,
-        isAllowedPickup: c.isAllowedPickup === true,
-        distance: Number.isFinite(distanceToCreature(c)) ? distanceToCreature(c) : null,
-      }));
+      return [...creatures.values()].map((c) => {
+        const info = creatureInfo(c.configId);
+        return {
+          guid: c.guid, configId: c.configId, type: c.type, kind: c.kind, name: c.name, nameZh: (info && info.nameZh) || nameZhOf(c.configId) || null,
+          rarity: info && info.rarity ? Number(info.rarity) : null,
+          sizeScale: c.sizeScale ?? null,
+          sizeStar: sizeStarFromScale(c.sizeScale),
+          x: c.x, y: c.y, z: c.z, yaw: c.yaw, plane: c.plane,
+          isFishKing: c.isFishKing === true,
+          colorId: c.colorId || 0,
+          outConfigId: c.outConfigId ?? null,
+          outDataMap: c.outDataMap || {},
+          dropItem: c.dropItem || null,
+          isAllowedPickup: c.isAllowedPickup === true,
+          distance: Number.isFinite(distanceToCreature(c)) ? distanceToCreature(c) : null,
+        };
+      });
     },
     getRadar({ radius = 60 } = {}) {
       let px = playerPos ? playerPos.x : null;
@@ -6895,7 +10693,7 @@ export function createDecoder(options = {}) {
         if (c.x === null || c.z === null) continue;
         seenIds.add(c.guid);
         points.push({
-          id: c.guid, x: c.x, y: c.y, z: c.z, kind: c.kind, name: c.name,
+          id: c.guid, x: c.x, y: c.y, z: c.z, kind: c.kind, name: c.name, nameZh: nameZhOf(c.configId) || null,
           configId: c.configId, creature: true,
         });
       }
@@ -6908,8 +10706,15 @@ export function createDecoder(options = {}) {
       return { radius, player: px === null ? null : { x: px, z: pz }, points };
     },
     get playerState() { return { uid: playerUid, name: playerName, pos: playerPos, entityId: playerEntityId, guid: playerGuid ? playerGuid.toString() : null }; },
-    setKey(nextKey) {
+    get regionState() {
+      const rg = resolveCurrentRegion();
+      return { ...rg, serverHost, serverPort };
+    },
+    setKey(nextKey, source) {
+      // Guard: while manual key lock is active, only explicit 'manual' updates apply.
+      if (manualKeyLock && source !== 'manual') return false;
       key = nextKey && nextKey.length ? Buffer.from(nextKey) : null;
+      keySource = key ? (source || 'manual') : 'none';
       // New game connection (or relaunch): do not touch scene traffic until we
       // see real in-world traffic from this session.
       liveInWorld = false;
@@ -6923,7 +10728,11 @@ export function createDecoder(options = {}) {
         autoRefresh.phase = 'idle';
         autoRefresh.emptySince = 0;
       }
+      stateDirty = true;
+      return true;
     },
+    get keyState() { return { source: keySource, length: key ? key.length : 0, manual: manualKeyLock }; },
+    setManualKeyLock(v) { manualKeyLock = v === true; stateDirty = true; return api.keyState; },
     xorOut(buf) { return key ? xorKeystream(buf, key) : buf; },
     applySceneBody(body) { try { applySceneData(body); return creatures.size; } catch (error) { log(`[decoder] applySceneBody failed: ${error.message}`); return -1; } },
     nextClientSn() { return streams.c2s.nextSn; },

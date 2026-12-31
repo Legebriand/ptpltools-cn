@@ -6,5 +6,6 @@
     "gameProcess":  "PetitPlanet",
     "relayPort":  9443,
     "locale":  "en",
-    "discordUserId":  ""
+    "discordUserId":  "",
+    "region":  ""
 }

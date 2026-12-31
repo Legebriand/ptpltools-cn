@@ -19,6 +19,21 @@ function loadMap(name) {
 const CREATURES = loadMap('creature-catalog.json');
 const FOODS = loadMap('food-catalog.json');
 const INGREDIENTS = loadMap('ingredient-catalog.json');
+const ZH_NAMES = loadMap('zh-names.json');
+
+// Attach official Simplified Chinese display names alongside the original
+// English `name` fields (internal tag/regex matching still uses `name`).
+for (const table of [CREATURES, FOODS, INGREDIENTS]) {
+  for (const [id, entry] of Object.entries(table)) {
+    if (entry && typeof entry === 'object') entry.nameZh = ZH_NAMES[id] || entry.nameZh || null;
+  }
+}
+
+export function nameZhOf(configId) {
+  if (configId === null || configId === undefined) return null;
+  return ZH_NAMES[String(configId)] || null;
+}
+
 const FOODS_BY_RECIPE_ID = new Map();
 for (const [configId, info] of Object.entries(FOODS)) {
   if (info && info.cookRecipeId !== undefined && info.cookRecipeId !== null) {
@@ -45,7 +60,7 @@ export function foodCatalogList() {
   return Object.entries(FOODS)
     .map(([configId, info]) => ({ configId: Number(configId), ...info }))
     .filter((f) => Number.isFinite(f.configId))
-    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    .sort((a, b) => String(a.nameZh || a.name || '').localeCompare(String(b.nameZh || b.name || ''), 'zh-CN'));
 }
 
 export function ingredientInfo(configId) {

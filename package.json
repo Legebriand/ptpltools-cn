@@ -4,5 +4,9 @@
   "type": "module",
   "engines": {
     "node": ">=22.15.0"
+  },
+  "scripts": {
+    "verify": "node scripts/verify-core-guidelines.mjs",
+    "test": "node --test test/"
   }
 }

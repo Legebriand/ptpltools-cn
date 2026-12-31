@@ -23,6 +23,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import dgram from 'node:dgram';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDecoder } from './decoder.js';
 import { parseSegments, CMD_PUSH, SEG_HEADER_SIZE } from './kcp.js';
@@ -59,6 +60,7 @@ const HELP = `
                        否则 relay 自己发给游戏服务器的包会被本地代理再次拦截
   --http-port <port>   本机地图/状态页端口，默认 8787；0 关闭
   --dump <file>        把所有转发的 UDP 负载记录为 JSONL（分析用）
+  --region <id>        游戏区服：america | europe | asia | tw-hk-mo | china（标签/自动检测提示）
   --verbose, -v        打印每一帧解码详情
   --no-decoder         不解析 KCP/帧/协议
   -h, --help
@@ -70,6 +72,59 @@ function parsePort(value, label) {
   return port;
 }
 
+const KEY_MODE_FILE = path.join(HEREDIR, '..', 'key-mode.json');
+
+export function readManualKeyMode() {
+  try {
+    const j = JSON.parse(fs.readFileSync(KEY_MODE_FILE, 'utf8'));
+    if (j && j.manual === true) return true;
+  } catch { /* fall back to config */ }
+  try {
+    const cfg = loadConfig(CONFIG_PATH);
+    return String(cfg.keyMode || 'auto').toLowerCase() === 'manual';
+  } catch { return false; }
+}
+
+function writeManualKeyMode(manual) {
+  try { fs.writeFileSync(KEY_MODE_FILE, JSON.stringify({ manual: manual === true }) + '\n', 'utf8'); } catch { /* best effort */ }
+}
+
+// Accepts raw .bin, hex text, base64 text, or read-key JSON ({ "key1": "<base64>" }).
+function checkedKeyLength(b) {
+  if (!b || b.length < 16 || b.length > 65536) {
+    throw new Error('密钥长度无效：' + (b ? b.length : 0) + ' 字节（要求 16 到 65536 字节）');
+  }
+  return b;
+}
+
+export function parseKeyBytes(raw) {
+  // Domain contract: returns a validated key Buffer of 16..65536 bytes or throws.
+  const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw || '');
+  if (!bytes.length) throw new Error('密钥数据为空');
+  const text = bytes.toString('utf8').trim();
+  if (text.startsWith('{')) {
+    let parsedJson = null;
+    try { parsedJson = JSON.parse(text); } catch { /* not JSON */ }
+    if (parsedJson && typeof parsedJson.key1 === 'string') {
+      return checkedKeyLength(Buffer.from(parsedJson.key1.trim(), 'base64'));
+    }
+  }
+  const chars = Array.from(text);
+  const hasNonTextByte = chars.some((c) => {
+    const code = c.charCodeAt(0);
+    return code !== 32 && code !== 9 && code !== 10 && code !== 13 && (code < 32 || code > 126);
+  });
+  if (hasNonTextByte) return checkedKeyLength(bytes);
+  const noWs = chars.filter((c) => c.charCodeAt(0) > 32).join('');
+  const hexPart = noWs.split('0x').join('').split('0X').join('');
+  const allHex = hexPart.length >= 32 && hexPart.length % 2 === 0 && Array.from(hexPart).every((c) => '0123456789abcdefABCDEF'.includes(c));
+  if (allHex) return checkedKeyLength(Buffer.from(hexPart, 'hex'));
+  const b64Body = noWs.replace(/=+$/, '');
+  if (b64Body.length >= 32 && /^[A-Za-z0-9+/]+$/.test(b64Body)) {
+    return checkedKeyLength(Buffer.from(noWs, 'base64'));
+  }
+  return checkedKeyLength(bytes);
+}
 function loadConfig(file) {
   try {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -292,6 +347,13 @@ export function createRelay(args) {
         onInject: enqueueInjection,
         stateFile: args.stateFile,
         keyFile: args.keyFile,
+        region: args.region || null,
+        onKeyDerived: (sessionKey) => {
+          try {
+            fs.writeFileSync(path.join(HEREDIR, '..', 'keys-key1.bin'), sessionKey);
+            console.log('[relay] stored traffic-derived session key K0 (' + sessionKey.length + 'B)');
+          } catch { /* ignore */ }
+        },
       }));
 
   let session = null;
@@ -601,6 +663,23 @@ export function createRelay(args) {
   const control = {
     counters,
     setAutoCapture: (opts) => (decoder?.setAutoCapture ? decoder.setAutoCapture(opts) : null),
+    captureOnce: (guid) => (decoder?.captureOnce ? decoder.captureOnce(guid) : { ok: false, error: 'decoder not ready' }),
+    setStarEvents: (opts) => (decoder?.setStarEvents ? decoder.setStarEvents(opts) : null),
+    get starEventsState() { return decoder?.starEventsState || null; },
+    setShellGather: (opts) => (decoder?.setShellGather ? decoder.setShellGather(opts) : null),
+    get shellGatherState() { return decoder?.shellGatherState || null; },
+    setMushroomGather: (opts) => (decoder?.setMushroomGather ? decoder.setMushroomGather(opts) : null),
+    get mushroomGatherState() { return decoder?.mushroomGatherState || null; },
+    setLootPickup: (opts) => (decoder?.setLootPickup ? decoder.setLootPickup(opts) : null),
+    get lootPickupState() { return decoder?.lootPickupState || null; },
+    setMultiGuard: (opts) => (decoder?.setMultiGuard ? decoder.setMultiGuard(opts) : null),
+    get multiGuardState() { return decoder?.multiGuardState || null; },
+    startChopJob: (opts) => (decoder?.startChopJob ? decoder.startChopJob(opts) : { ok: false, error: 'decoder not ready' }),
+    stopChopJob: () => (decoder?.stopChopJob ? decoder.stopChopJob() : { ok: false, error: 'decoder not ready' }),
+    startMiningJob: (opts) => (decoder?.startMiningJob ? decoder.startMiningJob(opts) : { ok: false, error: 'decoder not ready' }),
+    stopMiningJob: () => (decoder?.stopMiningJob ? decoder.stopMiningJob() : { ok: false, error: 'decoder not ready' }),
+    get autoChopState() { return decoder?.autoChopState || null; },
+    get autoMiningState() { return decoder?.autoMiningState || null; },
     setAutoGather: (opts) => (decoder?.setAutoGather ? decoder.setAutoGather(opts) : null),
     get autoGatherState() { return decoder?.autoGatherState || null; },
     setAutoWater: (opts) => (decoder?.setAutoWater ? decoder.setAutoWater(opts) : null),
@@ -621,6 +700,44 @@ export function createRelay(args) {
     get fastTravelState() { return decoder?.fastTravelState || { points: [] }; },
     triggerRapidSyncNow: () => (decoder?.triggerRapidSyncNow ? decoder.triggerRapidSyncNow() : null),
     inject: enqueueInjection,
+    reloadKey: () => {
+      try {
+        const file = path.join(HEREDIR, '..', 'keys-key1.bin');
+        const buf = fs.readFileSync(file);
+        if (!buf.length) return { ok: false, error: 'server/keys-key1.bin 是空的' };
+        if (decoder?.setManualKeyLock) { /* reload explicit by user: apply even when locked */ }
+        const applied = decoder?.setKey ? decoder.setKey(buf, 'manual') : false;
+        if (!applied && decoder?.setManualKeyLock) {
+          decoder.setManualKeyLock(true);
+          writeManualKeyMode(true);
+          decoder.setKey(buf, 'manual');
+        }
+        const ks = decoder?.keyState || { length: buf.length };
+        return { ok: true, length: buf.length, message: '已从 keys-key1.bin 重新载入密钥（' + buf.length + ' 字节）', manual: ks.manual };
+      } catch (error) {
+        return { ok: false, error: '读取 server/keys-key1.bin 失败：' + error.message };
+      }
+    },
+    importKey: (rawBuf) => {
+      try {
+        const keyBuf = parseKeyBytes(rawBuf);
+        if (!keyBuf || keyBuf.length < 16) return { ok: false, error: '解析出的密钥长度无效（' + (keyBuf ? keyBuf.length : 0) + ' 字节）' };
+        const file = path.join(HEREDIR, '..', 'keys-key1.bin');
+        fs.writeFileSync(file, keyBuf);
+        writeManualKeyMode(true);
+        if (decoder?.setManualKeyLock) decoder.setManualKeyLock(true);
+        if (decoder?.setKey) decoder.setKey(keyBuf, 'manual');
+        const sha = crypto.createHash('sha256').update(keyBuf).digest('hex').slice(0, 16);
+        return { ok: true, length: keyBuf.length, sha256: sha, manual: true, message: '已导入密钥 ' + keyBuf.length + ' 字节并开启手动锁定（sha256 ' + sha + '…），无需重启即时生效' };
+      } catch (error) {
+        return { ok: false, error: '密钥导入失败：' + error.message };
+      }
+    },
+    setManualKeyMode: (enabled) => {
+      writeManualKeyMode(enabled === true);
+      if (decoder?.setManualKeyLock) decoder.setManualKeyLock(enabled === true);
+      return { ok: true, manual: enabled === true, message: enabled ? '已开启手动密钥锁定（禁止自动推导/代理推送覆盖）' : '已关闭手动锁定，恢复自动流量推导 K0' };
+    },
     setDebug: (opts) => (decoder?.setDebug ? decoder.setDebug(opts) : null),
     clearDebugLogs: () => (decoder?.clearDebugLogs ? decoder.clearDebugLogs() : null),
   };
@@ -685,6 +802,7 @@ async function main() {
     tlsKey: null,
     flowIdleMs: FLOW_IDLE_MS,
     udpBindPort: UDP_BIND_PORT_DEFAULT,
+    region: config.region || null,
     httpPort: 8787,
     httpHost: DEFAULT_HOST,
     dump: null,
@@ -712,6 +830,7 @@ async function main() {
     else if (arg === '--http-port') args.httpPort = Number(next());
     else if (arg === '--http-host') args.httpHost = next();
     else if (arg === '--dump') args.dump = path.resolve(next());
+    else if (arg === '--region') args.region = next();
     else if (arg === '--verbose' || arg === '-v') args.verbose = true;
     else if (arg === '--no-decoder') args.decoder = false;
     else if (arg === '-h' || arg === '--help') args.help = true;
