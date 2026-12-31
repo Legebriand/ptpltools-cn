@@ -24,6 +24,8 @@ import { parseDeep, pfield, pfields, numOf, readTransform, readVarintBig, varint
 import { buildFrame, buildHead, pbVarint, pbMessage, pbBytes, writeVarint } from './proto-build.js';
 import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf } from './catalog.js';
 import { detectRegion, getRegion, defaultRegion } from './regions.js';
+import { DailyStats } from './daily-stats.js';
+import { findOfficialCookRecipe, officialRecipeList, planCookByFlow, applianceLabel } from './cook-flow.js';
 import {
   messageForCmd, shortMessageName, summarizeSchema, decodeSchema, validateMessageBody,
   isGloballyEscapedRetcode, isEscapeRetcode,
@@ -302,7 +304,7 @@ function isValidCaptureTemplate(fields) {
 const SEMANTIC_CMDS = new Set([
   5001, 5004, 5005, 5015, 5017, 5018, 10327, 10328, 920, 150, 8967, 10337, 108, 4329, 4314, 4318,
   4589, 4590, 125, 124, 22, 34, 364, 1670, 3403, 1631, 3931, 178, 317, 366,
-  3901, 3902, 909,
+  3901, 3902, 909, 1634,
 ]);
 
 function emptySemantic() {
@@ -349,7 +351,11 @@ function emptyAutoCapture() {
     acks: [],             // FIFO [{ guid, configId, name, rpcId, at }] accepted, reward pending
     lastAcked: null,      // most recent acked attack (status)
     capturedGuids: new Set(),
-    priority: 'nearest',  // nearest | fishking | rarest | unseen
+    priority: 'nearest',  // nearest | fishking | shiny | rarest | unseen
+    skipShiny: false,     // skip shiny/radiant colorId>0 creatures
+    onlyShiny: false,     // only target shiny/radiant creatures
+    autoToolMatch: true,  // matching tool f2 & per-kind f14 aux in 125 without manual template
+    autoEquipTool: false, // also inject cmd 122 to switch tool when kind differs
     configLimit: null,    // cmd 22 callLimitMap[125], used as a conservative depth cap
   };
 }
@@ -430,6 +436,9 @@ function emptyAutoCook() {
     pendingAt: 0,
     pendingUntil: 0,
     pending: null,
+    keepRareSpecies: false,
+    keepStar3: false,
+    keepConfigIds: [],
   };
 }
 
@@ -708,6 +717,7 @@ export function createDecoder(options = {}) {
     lastError: null,
     attempts: 0,
     completed: 0,
+    maxCookable: null,
   };
   const cookStoves = new Map(); // guid -> { guid, configId, name, x, z } seen in the scene
   const AUTO_UNSTUCK_DELAY_MS = 500;
@@ -730,6 +740,13 @@ export function createDecoder(options = {}) {
   // each operation carries an Item record where f1=configId, f2=itemGUID, f4=count (0/omitted = removed).
   // f8=isTakeOn, f14=starLevel, f16=sellPrice, f20=colorVariantId (0 = normal, >0 = shiny/radiant).
   const itemBag = new Map(); // guid string -> { guid, configId, count, at, colorVariantId, starLevel, sellPrice, isTakeOn }
+  let bagFullSnapshot = false;
+  const cookBadGuids = new Map(); // guid -> expiry ms; stale stacks rejected with cook 601/609/15032
+  let captureToolKind = null; // tool kind currently held (learned from c2s 122/125 or injected 122)
+  const DAILY_STATS_FILE = options.dailyStatsFile === undefined
+    ? path.join(HEREDIR, '..', 'daily-stats.json')
+    : options.dailyStatsFile;
+  const dailyStats = new DailyStats(DAILY_STATS_FILE);
   const bagItemIsShiny = (it) => !!(it && Number(it.colorVariantId) > 0);
   // Auto sell: sell every sellable bag stack via PlaySellReq (c2s 178) in
   // batches of at most 99 units. Shiny/radiant variants are NEVER sold.
@@ -1236,8 +1253,8 @@ export function createDecoder(options = {}) {
     const type = numOf(pfield(m, 2));
     const configId = numOf(pfield(m, 3));
     if (guid === null || configId === null) return;
-    const cfg = resolveEntityCfg(configId, type);
-    if (!cfg || !COOK_STOVE_RE.test(cfg.name || '')) return;
+    const cfg = resolveEntityCfg(configId, type) || (Number(configId) === 10261 ? { name: '烹饪台' } : null);
+    if (!cfg || (Number(configId) !== 10261 && !COOK_STOVE_RE.test(cfg.name || ''))) return;
     const pos = readLocation(pfield(m, 4));
     cookStoves.set(guid.toString(), {
       guid: guid.toString(),
@@ -1923,6 +1940,14 @@ export function createDecoder(options = {}) {
     clearCapturePending(pend.guid);
     if (autoCapture.lastAcked && autoCapture.lastAcked.guid === pend.guid) autoCapture.lastAcked = null;
     autoCapture.captured += 1;
+    dailyStats.recordCatch({
+      configId: pend.configId,
+      name: shownName,
+      rarity: info && info.rarity ? Number(info.rarity) : 1,
+      shiny,
+      isFishKing,
+      kind: dailyKindFor(pend.configId),
+    });
     autoCapture.cleanSinceBackoff += 1;
     autoCapture.successStreak += 1;
     // Clean streak: walk the governor back down toward the floor and, after a
@@ -2097,6 +2122,62 @@ export function createDecoder(options = {}) {
         try { rapidSyncTick(); } catch (error) { rapidSync.lastError = error.message; }
       }
     }
+  };
+
+  // s2c 1634 PlayerAllBagsNotify: { repeated f1 bagInfoList PlayerBagInfo, f2 bagManagerType }.
+  // PlayerBagInfo.f2 itemManager (ItemManager): repeated f1 itemList Item, f3 gridCapacity.
+  // bagManagerType 1 = full bag snapshot; 2 = capacity-only follow-up (NEVER clear rows).
+  const trackFullBagSnapshot = (body) => {
+    let decBuf = body;
+    try {
+      if (body && body.length >= 4 && body.subarray(0, 4).toString('latin1') === 'ZSTD') decBuf = zlib.zstdDecompressSync(body.subarray(4));
+    } catch { return false; }
+    if (!decBuf || !decBuf.length) return false;
+    const root = parseDeep(decBuf);
+    const managerType = numOf(pfield(root, 2));
+    if (managerType !== 1) return false;
+    const now = Date.now();
+    const nextBag = new Map();
+    for (const bagE of pfields(root, 1)) {
+      if (!bagE.m) continue;
+      const imE = pfield(bagE.m, 2);
+      if (!imE || !imE.m) continue;
+      for (const itE of pfields(imE.m, 1)) {
+        if (!itE.m) continue;
+        const cfg = numOf(pfield(itE.m, 1));
+        const g5 = varintBigOf(pfield(itE.m, 5));
+        const g2 = varintBigOf(pfield(itE.m, 2));
+        const guidBig = (g5 !== null && g5 > 0n) ? g5 : g2;
+        const cnt = numOf(pfield(itE.m, 4), 0);
+        if (cfg === null || guidBig === null || guidBig <= 0n || cnt <= 0) continue;
+        const guid = guidBig.toString();
+        const prev = itemBag.get(guid);
+        const cv = numOf(pfield(itE.m, 20), 0) || 0;
+        const sp = numOf(pfield(itE.m, 16));
+        let sellPrice = prev && prev.sellPrice !== undefined ? prev.sellPrice : null;
+        if (sp !== null && sp !== undefined) sellPrice = Number(sp);
+        nextBag.set(guid, {
+          guid, configId: cfg, count: cnt, at: now,
+          uid: playerUid !== null ? playerUid : (prev && prev.uid !== undefined ? prev.uid : null),
+          colorVariantId: Number(cv) || 0,
+          starLevel: numOf(pfield(itE.m, 14), 0) || 0,
+          sellPrice,
+          isTakeOn: (numOf(pfield(itE.m, 8), 0) || 0) !== 0,
+        });
+      }
+    }
+    for (const guid of itemBag.keys()) if (!nextBag.has(guid)) removedBagGuids.add(guid);
+    itemBag.clear();
+    for (const [guid, rec] of nextBag) {
+      itemBag.set(guid, rec);
+      removedBagGuids.delete(guid);
+      badFoodUntil.delete(guid);
+    }
+    bagFullSnapshot = true;
+    syncCookIngredientConfigs();
+    stateDirty = true;
+    dlog('bag', '1634 full bag snapshot applied items=' + nextBag.size);
+    return true;
   };
 
   // ---- auto cook protocol learning -----------------------------------
@@ -2663,8 +2744,9 @@ export function createDecoder(options = {}) {
     if (anywherePending && parsed.req.recipeId === anywherePending.recipeId
         && parsed.req.stoveGuid === anywherePending.stoveGuid) {
       if (parsed.retcode !== 0) {
+        markStaleCookGuids(anywherePending.pairs, parsed.retcode);
         cookAnywhere.pending = null;
-        cookAnywhere.lastError = `cook rejected retcode ${parsed.retcode}`;
+        cookAnywhere.lastError = `cook rejected retcode ${parsed.retcode}` + ([601, 609, 15032].includes(Number(parsed.retcode)) ? '（已剔除失效食材堆叠，可直接重排重试）' : '');
         cookAnywhere.last = {
           ok: false,
           recipeId: anywherePending.recipeId,
@@ -2719,6 +2801,7 @@ export function createDecoder(options = {}) {
     const pend = autoCook.pending;
     if (pend && parsed.req.recipeId === pend.recipeId && parsed.req.stoveGuid === pend.stoveGuid) {
       if (parsed.retcode !== 0) {
+        markStaleCookGuids(pend.pairs, parsed.retcode);
         finishAutoCookAttempt(now, false, `cook rejected retcode ${parsed.retcode}`);
       } else {
         finishAutoCookAttempt(now, true, 'server response', true);
@@ -3036,6 +3119,15 @@ export function createDecoder(options = {}) {
     }
     if (direction === 'c2s') {
       if (cmd === 10327 || cmd === 150 || cmd === 125) liveInWorld = true;
+      if (cmd === 125) dailyStats.recordAttack(1);
+      if (cmd === 122 || cmd === 125) {
+        try {
+          const toolBody = parseDeep(frame.body);
+          const tcfg = numOf(pfield(toolBody, 2));
+          const tk = toolKindForToolConfig(tcfg);
+          if (tk) captureToolKind = tk;
+        } catch { /* ignore malformed tool body */ }
+      }
       // Real client scene enter/transport/interaction request: let the game's
       // own 5001 + handshake through untouched and stop stealth for it.
       if (cmd === 902 || cmd === 910 || cmd === 961 || cmd === 966 || cmd === 983
@@ -3230,6 +3322,10 @@ export function createDecoder(options = {}) {
     }
     if (cmd === 1631 && direction === 's2c') {
       trackBagItems(frame.body);
+      return;
+    }
+    if (cmd === 1634 && direction === 's2c') {
+      trackFullBagSnapshot(frame.body);
       return;
     }
     if (cmd === 366 && direction === 's2c') {
@@ -3794,31 +3890,43 @@ export function createDecoder(options = {}) {
           }
         } else {
           clearCapturePending(pend124.guid);
-          autoCapture.failed += 1;
           autoCapture.successStreak = 0;
-          attempted.set(String(pend124.guid), Date.now());
           if (ret124 === 145) {
-            // 145 = stamina is 0 (verified live by yoko008/petit-pro). Stop
-            // Auto capture instead of hammering the server with empty attempts;
-            // marking stamina 0 also lets Auto eat take over if enabled.
+            attempted.delete(String(pend124.guid));
+            autoCapture.failed += 1;
             if (semantic.staminaPoints === null || semantic.staminaPoints > 0) {
               semantic.staminaPoints = 0;
               semantic.staminaSource = 'packet';
             }
-            autoCapture.enabled = false;
-            autoCapture.nextAt = 0;
-            autoCapture.lastError = 'stamina is 0 (retcode 145) - Auto capture disabled';
-            dlog('capture', `attack rejected (124 ret 145, stamina is 0) for ${pend124.name || pend124.guid}; Auto capture disabled`, { retcode: 145, guid: pend124.guid, rpcId: pend124.rpcId });
-            pushEvent('capture', `stamina is 0 (ret 145) - Auto capture disabled`);
-            pushCaptureLog({ ok: false, status: 'stamina-empty', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 145 (stamina is 0) - Auto capture disabled' });
+            if (autoEat.enabled) {
+              autoCapture.nextAt = Date.now() + 4000;
+              autoCapture.lastError = 'stamina is 0 (retcode 145) - auto eat replenishing, capture resumes after refill';
+              dlog('capture', '124 ret 145 stamina 0: pausing capture briefly for auto eat to refill', { retcode: 145, guid: pend124.guid });
+              pushEvent('capture', 'stamina is 0 (ret 145) - waiting for auto eat refill');
+            } else {
+              autoCapture.enabled = false;
+              autoCapture.nextAt = 0;
+              autoCapture.lastError = 'stamina is 0 (retcode 145) - Auto capture disabled';
+              dlog('capture', 'attack rejected (124 ret 145, stamina is 0) for ' + (pend124.name || pend124.guid) + '; Auto capture disabled', { retcode: 145, guid: pend124.guid, rpcId: pend124.rpcId });
+              pushEvent('capture', 'stamina is 0 (ret 145) - Auto capture disabled');
+            }
+            pushCaptureLog({ ok: false, status: 'stamina-empty', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 145 (stamina is 0)' });
+          } else if (ret124 === 146) {
+            attempted.delete(String(pend124.guid));
+            autoCapture.nextAt = Date.now() + 1200;
+            autoCapture.lastError = 'retcode 146 scene/tutorial busy - retry shortly';
+            dlog('capture', '124 ret 146 busy: retry shortly for ' + (pend124.name || pend124.guid));
+            pushCaptureLog({ ok: false, status: 'retry-later', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode 146 (scene busy, auto retry)' });
           } else {
+            autoCapture.failed += 1;
+            attempted.set(String(pend124.guid), Date.now());
             if (ret124 === 43) {
               autoCapture.governorMs = Math.min(autoCapture.maxGapMs, Math.max(240, Math.round(autoCapture.governorMs * 1.8)));
               autoCapture.paceMs = autoCapture.governorMs;
             }
-            dlog('capture', `attack rejected (124 ret ${ret124}) for ${pend124.name || pend124.guid}`, { retcode: ret124, guid: pend124.guid, rpcId: pend124.rpcId });
-            pushEvent('capture', `attack rejected (ret ${ret124}) for ${pend124.name || pend124.guid}`);
-            pushCaptureLog({ ok: false, status: 'rejected', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: `attack rejected retcode ${ret124}` });
+            dlog('capture', 'attack rejected (124 ret ' + ret124 + ') for ' + (pend124.name || pend124.guid), { retcode: ret124, guid: pend124.guid, rpcId: pend124.rpcId });
+            pushEvent('capture', 'attack rejected (ret ' + ret124 + ') for ' + (pend124.name || pend124.guid));
+            pushCaptureLog({ ok: false, status: 'rejected', name: pend124.name || ('#' + pend124.guid), guid: pend124.guid, configId: pend124.configId, rpcId: pend124.rpcId, detail: 'attack rejected retcode ' + ret124 });
           }
         }
       }
@@ -3950,7 +4058,65 @@ export function createDecoder(options = {}) {
 
   // Build a cmd 125 (MapPlayAttackReq) body for `creature`, reusing the field
   // layout of the last real request (only objGUID changes).
+  const fieldEntryValue = (fieldsArr, fno) => {
+    for (const e of fieldsArr || []) if (e && e.f === fno) return numOf(e) || null;
+    return null;
+  };
+  const toolKindForToolConfig = (cfg) => {
+    const n = Number(cfg);
+    if (n === 160) return 'fish';
+    if (n === 236) return 'insect';
+    if (n === 520) return 'shore';
+    return null;
+  };
+  const captureToolSpec = (c) => {
+    const k = String((c && c.kind) || '').toLowerCase();
+    const t = Number(c && c.type);
+    if (k === 'insect' || t === 66) return { kind: 'insect', toolCfg: 236, aux: [889, 441, 1] };
+    if (k === 'shore' || k === 'beach' || t === 26) return { kind: 'shore', toolCfg: 520, aux: [888, 400, 1] };
+    if (k === 'fish' || t === 7 || t === 50 || t === 85) return { kind: 'fish', toolCfg: 160, aux: [888, 400, 1] };
+    return { kind: null, toolCfg: null, aux: [888, 400, 1] };
+  };
+  const isDecoNonCatchable = (c) => {
+    const cfg = Number(c && c.configId);
+    return cfg === 50284 || (cfg >= 81010000 && cfg <= 81019999);
+  };
+  const shinyRankVal = (c) => (Number(c && c.colorId) > 0 ? 1 : 0);
+  function dailyKindFor(configId) {
+    const n = Number(configId);
+    if (n >= 41000 && n < 42000) return 'fish';
+    if (n >= 43000 && n < 44000) return 'shore';
+    if (n >= 44000 && n < 45000) return 'insect';
+    return 'other';
+  }
+  const markStaleCookGuids = (pairs, retcode) => {
+    const code = Number(retcode);
+    if (![601, 609, 15032].includes(code)) return false;
+    const until = Date.now() + 60000;
+    let marked = 0;
+    for (const p of pairs || []) {
+      const g = String(p.guid || '');
+      if (g) { cookBadGuids.set(g, until); marked += 1; }
+    }
+    if (marked) dlog('cook', 'retcode ' + code + ': excluded ' + marked + ' stale ingredient guid(s) for 60s', undefined, 'warn');
+    return marked > 0;
+  };
+
   const buildAttackBody = (creature) => {
+    if (autoCapture.autoToolMatch) {
+      const spec = captureToolSpec(creature);
+      const tplTool = attackTemplate ? fieldEntryValue(attackTemplate, 2) : null;
+      const toolCfg = spec.toolCfg !== null ? spec.toolCfg : (tplTool || 192);
+      const bodyParts = [];
+      if (playerGuid !== null) bodyParts.push(pbVarint(1, playerGuid));
+      bodyParts.push(pbVarint(2, toolCfg));
+      bodyParts.push(pbVarint(3, creature.guid));
+      bodyParts.push(pbVarint(11, 1));
+      bodyParts.push(pbMessage(14, [pbVarint(1, spec.aux[0]), pbVarint(2, spec.aux[1]), pbVarint(3, spec.aux[2])]));
+      const body = Buffer.concat(bodyParts);
+      const check = validateInjectedBody(125, body);
+      if (check.ok || !attackTemplate) return body;
+    }
     const tpl = attackTemplate;
     const parts = [];
     const extra = { f2: 192, f11: 1 };
@@ -3993,7 +4159,10 @@ export function createDecoder(options = {}) {
   };
 
   const sendCaptureRequest = (creature) => {
-    if (!isValidCaptureTemplate(attackTemplate)) {
+    const matchMode = autoCapture.autoToolMatch === true;
+    const spec = matchMode ? captureToolSpec(creature) : null;
+    const hasUsableTool = matchMode && spec && spec.toolCfg !== null;
+    if (!hasUsableTool && !isValidCaptureTemplate(attackTemplate)) {
       const msg = 'no valid capture template (catch one creature manually)';
       if (autoCapture.lastError !== msg) {
         autoCapture.lastError = msg;
@@ -4006,10 +4175,23 @@ export function createDecoder(options = {}) {
       autoCapture.lastError = 'no injector';
       return false;
     }
+    if (matchMode && autoCapture.autoEquipTool && spec.toolCfg !== null && spec.kind && spec.kind !== captureToolKind) {
+      const eqBody = pbVarint(2, spec.toolCfg);
+      const eqRes = injectCommand(122, eqBody);
+      if (eqRes) {
+        captureToolKind = spec.kind;
+        autoCapture.nextAt = Date.now() + 350;
+        stateDirty = true;
+        dlog('capture', 'auto equip tool cmd=122 toolConfig=' + spec.toolCfg + ' for kind=' + spec.kind);
+        pushEvent('capture', 'switch tool cmd=122 tool=' + spec.toolCfg + ' for ' + spec.kind);
+      }
+      return false;
+    }
     const body = buildAttackBody(creature);
     const res = injectCommand(125, body);
     if (!res) { autoCapture.lastError = 'no injector'; return false; }
     const rpcId = res.rpcId;
+    dailyStats.recordAttack(1);
     autoCapture.attempts += 1;
     const pend = {
       guid: creature.guid, configId: creature.configId, name: creature.name,
@@ -4049,7 +4231,7 @@ export function createDecoder(options = {}) {
     const now = Date.now();
     if (sceneLoadBusy(now)) return { ok: false, error: 'scene is loading, try again in a moment' };
     if (autoCapture.pendings.has(key)) return { ok: false, error: 'capture already in flight for this creature' };
-    if (!isValidCaptureTemplate(attackTemplate)) return { ok: false, error: 'no valid capture template (catch one creature manually first)' };
+    if (!autoCapture.autoToolMatch && !isValidCaptureTemplate(attackTemplate)) return { ok: false, error: 'no valid capture template (catch one creature manually first)' };
     if (!opts.force && now - lastManualCaptureAt < 500) {
       return { ok: false, error: 'capture cooldown (500ms)', retryInMs: 500 - (now - lastManualCaptureAt) };
     }
@@ -4106,8 +4288,11 @@ export function createDecoder(options = {}) {
     if (now < autoCapture.nextAt) { ddecision('autoCapture', 'governor cooldown', `${autoCapture.nextAt - now}ms left`); return; }
     const all = [...creatures.values()];
     const positionsReady = all.filter((c) => c.kind !== 'shell' && c.x !== null && c.z !== null
+      && !isDecoNonCatchable(c)
       && !autoCapture.pendings.has(String(c.guid))
-      && !(autoCapture.skipCommon && creatureRarity(c) === 1));
+      && !(autoCapture.skipCommon && creatureRarity(c) === 1)
+      && !(autoCapture.skipShiny && shinyRankVal(c) > 0)
+      && (!autoCapture.onlyShiny || shinyRankVal(c) > 0));
     const candidates = positionsReady;
     if (!candidates.length) {
       ddecision('autoCapture', 'no capturable creatures', `total=${all.length} positioned=${positionsReady.length}`);
@@ -4116,7 +4301,10 @@ export function createDecoder(options = {}) {
     const priority = autoCapture.priority || 'nearest';
     const rarityNum = (c) => Number(creatureInfo(c.configId)?.rarity) || 0;
     candidates.sort((a, b) => {
-      if (priority === 'fishking') {
+      if (priority === 'shiny') {
+        const d = shinyRankVal(b) - shinyRankVal(a);
+        if (d) return d;
+      } else if (priority === 'fishking') {
         const d = (b.isFishKing ? 1 : 0) - (a.isFishKing ? 1 : 0);
         if (d) return d;
       } else if (priority === 'rarest') {
@@ -4256,7 +4444,41 @@ export function createDecoder(options = {}) {
     return total;
   };
 
+  const activeCookExcludedGuids = () => {
+    const now = Date.now();
+    for (const [g, exp] of cookBadGuids) if (exp <= now) cookBadGuids.delete(g);
+    return [...cookBadGuids.keys()];
+  };
+  const cookFlowStacks = (keepOpts = {}) => {
+    const out = [];
+    for (const it of itemBag.values()) {
+      if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+      const protectRare = keepOpts.keepRareSpecies !== undefined ? keepOpts.keepRareSpecies : autoCook.keepRareSpecies;
+      const protectStar3 = keepOpts.keepStar3 !== undefined ? keepOpts.keepStar3 : autoCook.keepStar3;
+      if (protectRare) {
+        const cr = creatureInfo(it.configId);
+        if (cr && Number(cr.rarity) >= 2) continue;
+      }
+      if (protectStar3 && Number(it.starLevel) >= 3) continue;
+      out.push({ guid: it.guid, configId: it.configId, count: it.count, starLevel: it.starLevel || 0, sellPrice: it.sellPrice, uid: it.uid });
+    }
+    return out;
+  };
+  const pickCookFlowSelection = (recipe, quantity, keepOpts = {}) => {
+    const r = planCookByFlow({
+      recipe, quantity, stacks: cookFlowStacks(keepOpts),
+      excludeGuids: activeCookExcludedGuids(),
+      excludeConfigIds: keepOpts.keepConfigIds !== undefined ? keepOpts.keepConfigIds : (autoCook.keepConfigIds || []),
+    });
+    if (!r.ok) return { ok: false, error: r.error, maxCookable: r.maxCookable || 0 };
+    return { ok: true, groups: r.groups, pairs: r.pairs, maxCookable: r.maxCookable };
+  };
   const pickCookIngredients = () => {
+    const offRecipe = autoCook.recipeId !== null ? findOfficialCookRecipe({ recipeId: autoCook.recipeId }) : null;
+    if (offRecipe) {
+      const q = Math.max(1, Math.min(5, (autoCook.groups && autoCook.groups.length) || 1));
+      return pickCookFlowSelection(offRecipe, q);
+    }
     const allocated = new Map(); // live bag guid -> count already reserved this request
     const sourceGroups = autoCook.mode === 'batch'
       ? (autoCook.groups.length ? autoCook.groups : [autoCook.ingredients])
@@ -4703,44 +4925,52 @@ export function createDecoder(options = {}) {
 
   const sendCookAnywhere = (opts = {}) => {
     const now = Date.now();
-    const quantity = Number(opts.quantity);
-    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 50) {
+    const rawQty = opts.quantity !== undefined ? Number(opts.quantity) : 1;
+    if (!Number.isInteger(rawQty) || rawQty < 1 || rawQty > 50) {
       return { ok: false, error: 'quantity must be an integer between 1 and 50' };
     }
+    const ridOpt = opts.recipeId !== undefined && opts.recipeId !== null && opts.recipeId !== '' ? Number(opts.recipeId) : null;
     const foodCfgRaw = opts.foodConfigId !== undefined ? opts.foodConfigId : opts.foodId;
-    const foodCfg = Number(foodCfgRaw);
-    if (!Number.isFinite(foodCfg)) return { ok: false, error: 'pick a food first' };
-    const food = foodInfo(foodCfg);
-    if (!food) return { ok: false, error: 'unknown food recipe' };
+    const foodCfgNum = Number(foodCfgRaw);
+    let fcArg = null;
+    if (Number.isFinite(foodCfgNum)) fcArg = foodCfgNum;
+    const offRecipe = opts.useFlow !== false ? findOfficialCookRecipe({ recipeId: ridOpt, foodConfigId: fcArg }) : null;
+    if (offRecipe && rawQty > 5) return { ok: false, error: '官方批量烹饪单包最多 5 份（协议上限）' };
+    if (!offRecipe) {
+      if (!Number.isFinite(foodCfgNum) || !foodInfo(foodCfgNum)) return { ok: false, error: 'pick a food first' };
+    }
     if (cookAnywhere.pending) return { ok: false, error: 'already cooking' };
-    const recipeId = (autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
-      && Number(autoCook.outputConfigId) === foodCfg && autoCook.recipeId)
-      ? Number(autoCook.recipeId)
-      : Number(opts.recipeId || food.cookRecipeId || (foodCfg + 100000));
+    let foodCfg = Number.isFinite(foodCfgNum) ? foodCfgNum : 0;
+    let recipeId = ridOpt;
+    let food = foodCfg ? foodInfo(foodCfg) : null;
+    if (offRecipe) {
+      recipeId = Number(offRecipe.id);
+      foodCfg = Number(offRecipe.dishId) || foodCfg;
+    } else {
+      if (!food) return { ok: false, error: 'unknown food recipe' };
+      recipeId = Number.isInteger(recipeId) && recipeId > 0 ? recipeId : Number(food.cookRecipeId || (foodCfg + 100000));
+    }
     if (!Number.isInteger(recipeId) || recipeId <= 0) return { ok: false, error: 'recipe id unknown' };
-    const selection = selectCookIngredients(food, quantity, recipeId);
-    if (!selection.ok) return { ok: false, error: selection.error };
+    const keepOpts = {};
+    if (typeof opts.keepRareSpecies === 'boolean') keepOpts.keepRareSpecies = opts.keepRareSpecies;
+    if (typeof opts.keepStar3 === 'boolean') keepOpts.keepStar3 = opts.keepStar3;
+    if (Array.isArray(opts.keepConfigIds)) keepOpts.keepConfigIds = opts.keepConfigIds.map(Number).filter(Number.isFinite);
+    let selection;
+    if (offRecipe) selection = pickCookFlowSelection(offRecipe, rawQty, keepOpts);
+    else selection = selectCookIngredients(food, rawQty, recipeId);
+    if (!selection.ok) return { ok: false, error: selection.error, maxCookable: selection.maxCookable };
     if (typeof onInject !== 'function') return { ok: false, error: 'no injector' };
-    const stoveGuid = findCookStoveGuid();
-    if (!stoveGuid) return { ok: false, error: 'no stove found; cook one dish manually once so the tool learns your stove' };
+    const stoveGuid = opts.stoveGuid !== undefined && opts.stoveGuid !== null ? String(opts.stoveGuid) : findCookStoveGuid();
+    if (!stoveGuid) return { ok: false, error: '未在场景内找到烹饪台（10261），请先进入烹饪台所在场景' };
     let stoveBig = 0n;
     try { stoveBig = BigInt(stoveGuid); } catch { return { ok: false, error: 'invalid stove guid' }; }
     if (stoveBig <= 0n) return { ok: false, error: 'invalid stove guid' };
     const parts = [pbVarint(1, stoveBig)];
-    if (autoCook.wireStyle === 'direct') {
-      for (const p of selection.pairs) {
-        parts.push(pbMessage(2, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
-      }
-    } else {
-      for (const group of selection.groups) {
-        const groupParts = group.map((p) => pbMessage(1, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
-        if (groupParts.length) parts.push(pbMessage(2, groupParts));
-      }
+    for (const group of selection.groups) {
+      const groupParts = group.map((p) => pbMessage(1, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
+      if (groupParts.length) parts.push(pbMessage(2, groupParts));
     }
     parts.push(pbVarint(3, recipeId));
-    if (autoCook.isFreeMode || autoCook.hadFreeModeField) {
-      parts.push(pbVarint(4, autoCook.isFreeMode ? 1 : 0));
-    }
     const body = Buffer.concat(parts);
     const res = injectCommand(3935, body);
     if (!res) return { ok: false, error: 'no injector' };
@@ -4750,10 +4980,11 @@ export function createDecoder(options = {}) {
       before[p.guid] = it ? it.count : 0;
     }
     cookAnywhere.attempts += 1;
+    cookAnywhere.maxCookable = selection.maxCookable !== undefined ? selection.maxCookable : rawQty;
     cookAnywhere.pending = {
       recipeId,
       foodConfigId: foodCfg,
-      quantity,
+      quantity: selection.groups.length,
       stoveGuid,
       pairs: selection.pairs,
       groups: selection.groups,
@@ -4763,13 +4994,11 @@ export function createDecoder(options = {}) {
       until: now + 8000,
     };
     cookAnywhere.lastError = null;
-    dlog('cook', `cook anywhere sent cmd=3935 rpc=${res.rpcId} recipe=${recipeId} food=${foodCfg} qty=${quantity} stove=${stoveGuid} groups=${selection.groups.length}`, {
-      recipeId, foodConfigId: foodCfg, quantity, stoveGuid,
-      pairs: selection.pairs, groups: selection.groups,
-    });
-    pushEvent('cook', `cook anywhere sent ${food.name} x${quantity}`);
+    const dishLabel = (food && (food.nameZh || food.name)) || (offRecipe && offRecipe.name) || String(foodCfg);
+    dlog('cook', 'cook anywhere sent cmd=3935 rpc=' + res.rpcId + ' recipe=' + recipeId + ' food=' + foodCfg + ' qty=' + selection.groups.length + ' stove=' + stoveGuid);
+    pushEvent('cook', 'cook anywhere sent ' + dishLabel + ' x' + selection.groups.length);
     stateDirty = true;
-    return { ok: true, cookAnywhere: api.cookAnywhereState };
+    return { ok: true, maxCookable: cookAnywhere.maxCookable, recipeId, dishId: foodCfg, cookAnywhere: api.cookAnywhereState };
   };
 
   const scheduleAutoUnstuck = (reason) => {
@@ -6340,6 +6569,9 @@ export function createDecoder(options = {}) {
           learnedAt: autoCook.learnedAt,
           learnedFrom: autoCook.learnedFrom,
           lastResult: autoCook.lastResult,
+          keepRareSpecies: autoCook.keepRareSpecies,
+          keepStar3: autoCook.keepStar3,
+          keepConfigIds: autoCook.keepConfigIds,
         },
         autoRefreshEnabled: autoRefresh.enabled,
         autoRefreshMode: autoRefresh.mode,
@@ -6425,6 +6657,10 @@ export function createDecoder(options = {}) {
           governorMs: autoCapture.governorMs,
           depth: autoCapture.depth,
           priority: autoCapture.priority,
+          skipShiny: autoCapture.skipShiny,
+          onlyShiny: autoCapture.onlyShiny,
+          autoToolMatch: autoCapture.autoToolMatch,
+          autoEquipTool: autoCapture.autoEquipTool,
         },
         captureLog: captureLog.slice(-100),
         captureCollection: {
@@ -6629,6 +6865,9 @@ export function createDecoder(options = {}) {
             && Number.isFinite(Number(c.stovePos.x)) && Number.isFinite(Number(c.stovePos.z))) {
           autoCook.stovePos = { x: Number(c.stovePos.x), y: Number(c.stovePos.y) || 0, z: Number(c.stovePos.z) };
         }
+        autoCook.keepRareSpecies = c.keepRareSpecies === true;
+        autoCook.keepStar3 = c.keepStar3 === true;
+        if (Array.isArray(c.keepConfigIds)) autoCook.keepConfigIds = c.keepConfigIds.map(Number).filter((n) => Number.isFinite(n) && n > 0);
         autoCook.isFreeMode = c.isFreeMode === true;
         autoCook.hadFreeModeField = c.hadFreeModeField === true;
         autoCook.mode = c.mode === 'single' ? 'single' : 'batch';
@@ -6852,7 +7091,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           autoCapture.governorMs = Math.max(autoCapture.minGapMs, Math.min(autoCapture.maxGapMs, Number(gv.governorMs)));
         }
         if (Number.isFinite(Number(gv.depth))) autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Number(gv.depth)));
-        if (['nearest', 'fishking', 'rarest', 'unseen'].includes(gv.priority)) autoCapture.priority = gv.priority;
+        if (['nearest', 'fishking', 'shiny', 'rarest', 'unseen'].includes(gv.priority)) autoCapture.priority = gv.priority;
+        if (typeof gv.skipShiny === 'boolean') autoCapture.skipShiny = gv.skipShiny;
+        if (typeof gv.onlyShiny === 'boolean') autoCapture.onlyShiny = gv.onlyShiny;
+        if (typeof gv.autoToolMatch === 'boolean') autoCapture.autoToolMatch = gv.autoToolMatch;
+        if (typeof gv.autoEquipTool === 'boolean') autoCapture.autoEquipTool = gv.autoEquipTool;
       }
       if (Array.isArray(data.captureLog)) {
         for (const r of data.captureLog.slice(-100)) {
@@ -9822,6 +10065,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       counters.evidenceWriteErrors = evidenceWriteErrors;
       counters.manualKeyLock = manualKeyLock;
       counters.hasBootstrapKey = !!bootstrapKey;
+      counters.bagFull = bagFullSnapshot;
       const { flows, ...rest } = counters; // relay owns `flows`
       return rest;
     },
@@ -9846,6 +10090,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         depth: autoCapture.depth,
         maxDepth: autoCapture.maxDepth,
         priority: autoCapture.priority || 'nearest',
+        skipShiny: autoCapture.skipShiny === true,
+        onlyShiny: autoCapture.onlyShiny === true,
+        autoToolMatch: autoCapture.autoToolMatch !== false,
+        autoEquipTool: autoCapture.autoEquipTool === true,
         configLimit: autoCapture.configLimit,
         effectiveDepth: effectiveDepthOf(autoCapture),
         backoffMs: Math.max(0, autoCapture.nextAt - Date.now()),
@@ -9976,6 +10224,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         missingIngredients,
         backoffMs: Math.max(cmdBackoffLeft(autoCook.cmd, Date.now()), cmdBackoffLeft(3935, Date.now()), cmdBackoffLeft(3926, Date.now())),
         bagItems: itemBag.size,
+        bagFull: bagFullSnapshot,
+        keepRareSpecies: autoCook.keepRareSpecies === true,
+        keepStar3: autoCook.keepStar3 === true,
+        keepConfigIds: [...(autoCook.keepConfigIds || [])],
         rateGovernor: rateGovernorView(),
       };
     },
@@ -10011,6 +10263,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         completed: cookAnywhere.completed,
         last,
         lastFoodInfo: last ? foodInfo(last.resultFoodConfigId ?? last.foodConfigId) : null,
+        maxCookable: cookAnywhere.maxCookable,
         lastError: cookAnywhere.lastError,
         hasStove: !!findCookStoveGuid(),
         stoveCount: cookStoves.size,
@@ -10031,6 +10284,29 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       };
     },
     cookAnywhere: (opts) => sendCookAnywhere(opts),
+    getBagItems: () => [...itemBag.values()].map((it) => ({ ...it })),
+    getDailyStats: (date) => dailyStats.summary(date),
+    getDailyStatsSummary: () => dailyStats.summary(),
+    getCookRecipes: () => officialRecipeList(),
+    previewCookPlan(opts = {}) {
+      const recipe = findOfficialCookRecipe({ recipeId: opts.recipeId, foodConfigId: opts.foodConfigId });
+      if (!recipe) return { ok: false, error: '该配方暂无官方槽位表' };
+      const q = opts.quantity ? Number(opts.quantity) : 1;
+      const keepOpts = {};
+      if (typeof opts.keepRareSpecies === 'boolean') keepOpts.keepRareSpecies = opts.keepRareSpecies;
+      if (typeof opts.keepStar3 === 'boolean') keepOpts.keepStar3 = opts.keepStar3;
+      if (Array.isArray(opts.keepConfigIds)) keepOpts.keepConfigIds = opts.keepConfigIds.map(Number).filter(Number.isFinite);
+      const plan = pickCookFlowSelection(recipe, Math.max(1, Math.min(5, q || 1)), keepOpts);
+      return {
+        ok: true, recipeId: recipe.id, dishId: recipe.dishId, name: recipe.name,
+        appliance: recipe.appliance, applianceZh: applianceLabel(recipe.appliance),
+        slotLabels: recipe.slots.map((s) => s.label),
+        maxCookable: plan.ok ? plan.maxCookable : (plan.maxCookable || 0),
+        canCookRequested: plan.ok,
+        portionsAvailable: plan.ok ? plan.groups.length : 0,
+        message: plan.ok ? null : plan.error,
+      };
+    },
     get autoSellState() {
       const now = Date.now();
       const p = autoSell.pending;
@@ -10283,8 +10559,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     stopMiningJob: () => stopToolJob('mine'),
     get autoChopState() { return toolJobState('chop'); },
     get autoMiningState() { return toolJobState('mine'); },
-    setAutoCapture({ enabled, intervalMs, governorMs, depth, skipCommon, skipOneStar, priority } = {}) {
+    setAutoCapture({ enabled, intervalMs, governorMs, depth, skipCommon, skipOneStar, priority, skipShiny, onlyShiny, autoToolMatch, autoEquipTool } = {}) {
       if (typeof enabled === 'boolean') autoCapture.enabled = enabled;
+      if (typeof skipShiny === 'boolean') { autoCapture.skipShiny = skipShiny; stateDirty = true; }
+      if (typeof onlyShiny === 'boolean') { autoCapture.onlyShiny = onlyShiny; stateDirty = true; }
+      if (typeof autoToolMatch === 'boolean') { autoCapture.autoToolMatch = autoToolMatch; stateDirty = true; }
+      if (typeof autoEquipTool === 'boolean') { autoCapture.autoEquipTool = autoEquipTool; stateDirty = true; }
       if (typeof skipCommon === 'boolean') { autoCapture.skipCommon = skipCommon; stateDirty = true; }
       else if (typeof skipOneStar === 'boolean') { autoCapture.skipCommon = skipOneStar; stateDirty = true; }
       if (Number.isFinite(Number(intervalMs))) {
@@ -10296,7 +10576,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (Number.isFinite(Number(depth))) {
         autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Math.round(Number(depth))));
       }
-      if (typeof priority === 'string' && ['nearest', 'fishking', 'rarest', 'unseen'].includes(priority)) {
+      if (typeof priority === 'string' && ['nearest', 'fishking', 'shiny', 'rarest', 'unseen'].includes(priority)) {
         autoCapture.priority = priority;
         stateDirty = true;
       }
@@ -10566,7 +10846,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
       return api.autoEatState;
     },
-    setAutoCook({ enabled, intervalMs, forget } = {}) {
+    setAutoCook({ enabled, intervalMs, forget, keepRareSpecies, keepStar3, keepConfigIds } = {}) {
+      if (typeof keepRareSpecies === 'boolean') { autoCook.keepRareSpecies = keepRareSpecies; stateDirty = true; }
+      if (typeof keepStar3 === 'boolean') { autoCook.keepStar3 = keepStar3; stateDirty = true; }
+      if (Array.isArray(keepConfigIds)) { autoCook.keepConfigIds = keepConfigIds.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, 200); stateDirty = true; }
       if (forget === true) {
         autoCook.cmd = null;
         autoCook.mode = 'batch';

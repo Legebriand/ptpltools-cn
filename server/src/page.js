@@ -463,6 +463,7 @@ const PAGE = `<!doctype html>
     .brand h1 { font-size: 18px; }
     .grid { grid-template-columns: 1fr 1fr; }
   }
+.cap-shiny-badge { background: #fae8ff; color: #c026d3; border: 1px solid #f5d0fe; }
 </style>
 <body>
 <header class='topbar'>
@@ -533,6 +534,7 @@ const PAGE = `<!doctype html>
             <select id='autoPriority'>
               <option value='nearest'>距离最近</option>
               <option value='fishking'>优先金边鱼影</option>
+              <option value='shiny'>优先焕彩</option>
               <option value='rarest'>稀有度优先</option>
               <option value='unseen'>新物种优先</option>
             </select>
@@ -541,7 +543,19 @@ const PAGE = `<!doctype html>
             <input type='checkbox' id='autoSkipCommon'> <span>跳过普通品质</span>
           </label>
         </div>
+        <div class='row' style='flex-wrap:wrap;gap:12px'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:5px'><input type='checkbox' id='autoSkipShiny'> <span>不抓焕彩(保留)</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:5px'><input type='checkbox' id='autoOnlyShiny'> <span>只抓焕彩</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:5px'><input type='checkbox' id='autoToolMatch' checked> <span>匹配工具参数(免模板)</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:5px'><input type='checkbox' id='autoEquipTool'> <span>自动切工具(122)</span></label>
+        </div>
         <div class='sub' id='autoCaptureState'>已关闭</div>
+        <div class='row' style='flex-wrap:wrap;gap:10px;align-items:center;margin-top:6px'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='soundShinyEnabled'> <span>焕彩出现时响铃</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='soundKingEnabled'> <span>金边/金品质响铃</span></label>
+          <button class='btn cream' id='soundTestBtn' type='button'>试听</button>
+        </div>
+        <div class='sub' id='soundAlertState'>提示音默认关闭（首次快照只登记不响）</div>
       </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -788,6 +802,29 @@ const PAGE = `<!doctype html>
           <button class='btn' id='autoCookForget'>清除已学菜谱</button>
         </div>
         <div class='sub' id='autoCookState'>已关闭</div>
+        <div style='margin-top:10px;padding-top:8px;border-top:1px dashed #cdb992'>
+          <div class='sub' style='margin-bottom:6px'><strong>官方配方快捷烹饪</strong>（最小费用最大流凑料 · 单包最多 5 份 · 自动保护焕彩食材）</div>
+          <div class='row' style='flex-wrap:wrap;gap:8px'>
+            <label class='field' style='min-width:220px;flex:1'>官方菜谱
+              <select id='cookOfficialRecipe'></select>
+            </label>
+            <label class='field'>份数(1-5)
+              <input type='number' id='cookOfficialQty' min='1' max='5' step='1' value='1' style='width:64px'>
+            </label>
+          </div>
+          <div class='row' style='flex-wrap:wrap;gap:10px;margin-top:4px'>
+            <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='cookKeepRare'> <span>保护紫/金物种</span></label>
+            <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='cookKeepStar3'> <span>保护3★食材</span></label>
+            <label class='field' style='flex-direction:row;align-items:center;gap:4px'>保留ID
+              <input type='text' id='cookKeepIds' placeholder='如 41008,41062' style='width:120px'>
+            </label>
+          </div>
+          <div class='row' style='gap:8px;margin-top:6px'>
+            <button class='btn cream' id='cookPreviewBtn' type='button'>算可做份数</button>
+            <button class='btn primary' id='cookNowBtn' type='button'>立即做一锅</button>
+          </div>
+          <div class='sub' id='cookOfficialState' style='margin-top:4px'>官方配方加载中…</div>
+        </div>
         <div class='row' style='justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed #cdb992'>
           <strong>自动进食</strong>
           <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
@@ -800,6 +837,23 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
       </div>
+    </section>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-creature.webp' alt=''>
+        <h2>每日捕获统计</h2>
+        <span class='sub' id='dailyStatDateText'>本地持久保存</span>
+      </div>
+      <div class='sub'>记录雷达确认的捕获与 125 攻击次数，跨重启按天保留（存于本地 server/daily-stats.json，不上传）。</div>
+      <div class='sub' id='dailyStatToday' style='margin-top:8px'>今日：加载中…</div>
+      <div class='sub' id='dailyStatTotal' style='margin-top:4px'>累计：-</div>
+      <div class='row' style='gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap'>
+        <input type='date' id='dailyStatDate'>
+        <button class='btn cream' id='dailyStatQueryBtn' type='button'>查询日期</button>
+      </div>
+      <div class='sub' id='dailyStatSelected' style='margin-top:6px'>-</div>
+      <div class='sub' id='dailyStatSpecies' style='margin-top:6px'></div>
+      <div class='sub' id='dailyStatRecent' style='margin-top:6px'></div>
     </section>
     <section class='card'>
       <div class='card-head'>
@@ -896,6 +950,7 @@ const PAGE = `<!doctype html>
             <option value='1'>普通</option>
             <option value='2'>紫</option>
             <option value='3'>金</option>
+            <option value='shiny'>焕彩（炫彩）</option>
             <option value='unknown'>未知</option>
           </select>
         </label>
@@ -1113,7 +1168,7 @@ function foodChipHtml(info, configId) {
   }
   return configId !== null && configId !== undefined ? escHtml(configId) : '';
 }
-const PRIORITY_ZH = { nearest: '距离最近', fishking: '优先金边鱼影', rarest: '稀有度优先', unseen: '新物种优先' };
+const PRIORITY_ZH = { nearest: '距离最近', fishking: '优先金边鱼影', shiny: '优先焕彩', rarest: '稀有度优先', unseen: '新物种优先' };
 const RARITY_ZH = { 1: '普通', 2: '紫', 3: '金' };
 function render(st) {
   const stats = $('stats');
@@ -1146,8 +1201,215 @@ function render(st) {
   renderCaptureLog(st.captureLog || [], st.captureCollection || null);
   renderFastTravel(st.fastTravel || { points: [] });
   renderDailyClaim(st.dailyClaim);
+  renderDailyStats(st.dailyStats || null);
+  checkSpawnAlerts(st);
 }
 const DAILY_KEYS = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
+const SOUND_STORE_KEY = 'ptpl_sound_alert_v1';
+let soundCfg = { shiny: false, king: false };
+try {
+  const savedS = localStorage.getItem(SOUND_STORE_KEY);
+  if (savedS) { const p = JSON.parse(savedS); soundCfg.shiny = p.shiny === true; soundCfg.king = p.king === true; }
+} catch (e) { /* ignore storage errors */ }
+let audioCtxRef = null;
+let lastChimeAt = { shiny: 0, king: 0 };
+function playChime(kind, forcePlay) {
+  const now = Date.now();
+  if (!forcePlay) {
+    if (kind === 'shiny' && !soundCfg.shiny) return false;
+    if (kind === 'king' && !soundCfg.king) return false;
+    if (now - lastChimeAt[kind] < 2000) return false;
+  }
+  lastChimeAt[kind] = now;
+  try {
+    const AC = (typeof window !== 'undefined') && (window.AudioContext || window.webkitAudioContext);
+    if (!AC) return false;
+    if (!audioCtxRef) audioCtxRef = new AC();
+    if (audioCtxRef.resume) audioCtxRef.resume();
+    const notes = kind === 'shiny' ? [880, 1318.5, 1760] : [660, 990];
+    for (let i = 0; i < notes.length; i++) {
+      const osc = audioCtxRef.createOscillator();
+      const gain = audioCtxRef.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = notes[i];
+      const t0 = audioCtxRef.currentTime + i * 0.11;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.12, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.2);
+      osc.connect(gain); gain.connect(audioCtxRef.destination);
+      osc.start(t0); osc.stop(t0 + 0.22);
+    }
+    return true;
+  } catch (e) { return false; }
+}
+function saveSoundCfg() {
+  try { localStorage.setItem(SOUND_STORE_KEY, JSON.stringify(soundCfg)); } catch (e) { /* ignore */ }
+  renderSoundState();
+}
+function renderSoundState() {
+  if ($('soundShinyEnabled')) $('soundShinyEnabled').checked = soundCfg.shiny === true;
+  if ($('soundKingEnabled')) $('soundKingEnabled').checked = soundCfg.king === true;
+  const el = $('soundAlertState');
+  if (!el) return;
+  const cur = el.textContent || '';
+  if (cur.indexOf('刚出现') === 0) return;
+  const parts = [];
+  if (soundCfg.shiny) parts.push('焕彩响铃已开');
+  if (soundCfg.king) parts.push('金边/金品质响铃已开');
+  el.textContent = parts.length ? ('已开启：' + parts.join(' · ')) : '提示音默认关闭（首次快照只登记不响）';
+}
+let alertSeededScene = null;
+let alertSeenGuids = new Set();
+function checkSpawnAlerts(st) {
+  const list = Array.isArray(st.creatures) ? st.creatures : [];
+  const counters = st.counters || {};
+  const sceneKey = (counters.sceneId !== undefined && counters.sceneId !== null) ? String(counters.sceneId) : 'scene';
+  if (alertSeededScene !== sceneKey || alertSeenGuids.size > 6000) {
+    alertSeededScene = sceneKey;
+    alertSeenGuids = new Set();
+    for (const c of list) if (c && c.guid !== undefined && c.guid !== null) alertSeenGuids.add(String(c.guid));
+    return;
+  }
+  let bestKind = null;
+  let bestLabel = '';
+  for (const c of list) {
+    if (!c || c.guid === undefined || c.guid === null) continue;
+    const g = String(c.guid);
+    if (alertSeenGuids.has(g)) continue;
+    alertSeenGuids.add(g);
+    const isSh = Number(c.colorId) > 0;
+    const isK = c.isFishKing === true || Number(c.rarity) >= 3;
+    if (isSh && soundCfg.shiny) { bestKind = 'shiny'; bestLabel = (c.nameZh || c.name || g) + '（焕彩 · ' + (c.distance !== null && c.distance !== undefined ? Number(c.distance).toFixed(1) + 'm' : '距离未知') + '）'; }
+    else if (isK && soundCfg.king && bestKind !== 'shiny') { bestKind = 'king'; bestLabel = (c.nameZh || c.name || g) + '（' + (c.isFishKing ? '金边鱼影' : '金品质') + '）'; }
+  }
+  if (bestKind) {
+    playChime(bestKind, false);
+    if ($('soundAlertState')) $('soundAlertState').textContent = '刚出现：' + bestLabel;
+  }
+}
+
+function fmtQuality(q) {
+  q = q || {};
+  return '白 ' + (q.white || 0) + ' / 紫 ' + (q.purple || 0) + ' / 金 ' + (q.gold || 0) + ' / 焕彩 ' + (q.shiny || 0);
+}
+function fmtDayLine(d) {
+  if (!d) return '无记录';
+  return '攻击 ' + (d.attacks || 0) + ' 次 · 捕获 ' + (d.captured || 0) + ' 只（' + fmtQuality(d.quality) + '）· 物种 ' + (d.speciesCount || 0) + ' 种 · 金边 ' + (d.fishKing || 0) + ' · 鱼类 ' + ((d.kind && d.kind.fish) || 0) + ' / 昆虫 ' + ((d.kind && d.kind.insect) || 0) + ' / 赶海 ' + ((d.kind && d.kind.shore) || 0);
+}
+function renderDailyStats(d) {
+  if (!d) return;
+  if ($('dailyStatDateText')) $('dailyStatDateText').textContent = '今日 ' + (d.date || '');
+  if ($('dailyStatToday')) $('dailyStatToday').textContent = '今日（' + (d.today && d.today.date) + '）：' + fmtDayLine(d.today);
+  const tot = d.total || {};
+  if ($('dailyStatTotal')) $('dailyStatTotal').textContent = '累计（' + (tot.days || 0) + ' 天 · 物种共 ' + (tot.speciesCount || 0) + ' 种）：攻击 ' + (tot.attacks || 0) + ' · 捕获 ' + (tot.captured || 0) + '（' + fmtQuality(tot.quality) + '）';
+  const di = $('dailyStatDate');
+  if (di && !di.value && d.date) di.value = d.date;
+  const dt = d.detail || {};
+  if ($('dailyStatSelected')) $('dailyStatSelected').textContent = (dt.exists ? '所选 ' + dt.date + '：' : '所选日期 ' + (dt.date || '') + ' 无记录（空）') + (dt.exists ? fmtDayLine(dt) : '');
+  if ($('dailyStatSpecies')) {
+    const sp = Array.isArray(dt.species) ? dt.species.slice(0, 8) : [];
+    $('dailyStatSpecies').textContent = sp.length ? ('该日热门物种：' + sp.map(s => s.name + ' ×' + s.count).join('，')) : '';
+  }
+  if ($('dailyStatRecent')) {
+    const r = Array.isArray(d.recent) ? d.recent.slice(0, 7) : [];
+    $('dailyStatRecent').textContent = r.length ? ('近期：' + r.map(x => x.date.slice(5) + ' 捕 ' + x.captured + '/攻 ' + x.attacks).join(' ｜ ')) : '';
+  }
+}
+
+let busyCookOfficial = false;
+let officialCookRecipesLoaded = false;
+function parseKeepIdsInput() {
+  const raw = $('cookKeepIds') ? String($('cookKeepIds').value || '') : '';
+  const parts = raw.split(',');
+  const out = [];
+  for (const p of parts) { const n = Number(String(p).trim()); if (Number.isFinite(n) && n > 0) out.push(n); }
+  return out;
+}
+function cookKeepPayload() {
+  return {
+    keepRareSpecies: $('cookKeepRare') ? $('cookKeepRare').checked === true : false,
+    keepStar3: $('cookKeepStar3') ? $('cookKeepStar3').checked === true : false,
+    keepConfigIds: parseKeepIdsInput(),
+  };
+}
+function selectedOfficialRecipeId() {
+  const v = $('cookOfficialRecipe') ? Number($('cookOfficialRecipe').value) : 0;
+  return Number.isFinite(v) && v > 0 ? v : 0;
+}
+async function loadOfficialCookRecipes() {
+  try {
+    const res = await fetch('/api/cook-recipes');
+    const data = await res.json();
+    const list = (data && Array.isArray(data.recipes)) ? data.recipes : [];
+    const sel = $('cookOfficialRecipe');
+    if (!sel) return;
+    const prevVal = sel.value;
+    sel.innerHTML = '';
+    for (const r of list) {
+      const opt = document.createElement('option');
+      opt.value = String(r.recipeId);
+      opt.textContent = r.name + '（' + r.applianceZh + ' · 回体力 ' + r.stamina + ' · ' + r.slotCount + ' 槽）';
+      sel.appendChild(opt);
+    }
+    if (prevVal) sel.value = prevVal;
+    officialCookRecipesLoaded = true;
+    if (!list.length) $('cookOfficialState').textContent = '官方配方表为空（server/data/cook-official.json 未找到？）';
+    else refreshCookPreview();
+  } catch (e) { if ($('cookOfficialState')) $('cookOfficialState').textContent = '官方配方加载失败：' + e.message; }
+}
+async function refreshCookPreview() {
+  const rid = selectedOfficialRecipeId();
+  if (!rid || busyCookOfficial) return;
+  busyCookOfficial = true;
+  try {
+    const payload = Object.assign({ recipeId: rid, quantity: Number($('cookOfficialQty').value) || 1 }, cookKeepPayload());
+    const res = await fetch('/api/cook-preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await res.json();
+    if (res.ok && data && data.ok) {
+      $('cookOfficialState').textContent = '当前最多可做 ' + data.maxCookable + ' 份（单包上限 5 份）· 厨具：' + data.applianceZh + ' · 槽位：' + data.slotLabels.join(' + ') + (data.message ? ' · ' + data.message : '');
+    } else {
+      $('cookOfficialState').textContent = '预览失败：' + ((data && data.error) || ('HTTP ' + res.status));
+    }
+  } catch (e) { $('cookOfficialState').textContent = '预览请求失败：' + e.message; }
+  busyCookOfficial = false;
+}
+
+function bindNewFeatureEvents() {
+  if ($('autoSkipShiny')) $('autoSkipShiny').addEventListener('change', () => { post('/api/auto-capture', { skipShiny: $('autoSkipShiny').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
+  if ($('autoOnlyShiny')) $('autoOnlyShiny').addEventListener('change', () => { post('/api/auto-capture', { onlyShiny: $('autoOnlyShiny').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
+  if ($('autoToolMatch')) $('autoToolMatch').addEventListener('change', () => { post('/api/auto-capture', { autoToolMatch: $('autoToolMatch').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
+  if ($('autoEquipTool')) $('autoEquipTool').addEventListener('change', () => { post('/api/auto-capture', { autoEquipTool: $('autoEquipTool').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
+  if ($('soundShinyEnabled')) $('soundShinyEnabled').addEventListener('change', () => { soundCfg.shiny = $('soundShinyEnabled').checked; saveSoundCfg(); });
+  if ($('soundKingEnabled')) $('soundKingEnabled').addEventListener('change', () => { soundCfg.king = $('soundKingEnabled').checked; saveSoundCfg(); });
+  if ($('soundTestBtn')) $('soundTestBtn').addEventListener('click', () => { const ok = playChime('shiny', true); if ($('soundAlertState') && !ok) $('soundAlertState').textContent = '当前环境不支持音频输出（浏览器需先点页面再播放）'; });
+  if ($('cookPreviewBtn')) $('cookPreviewBtn').addEventListener('click', () => { refreshCookPreview(); });
+  if ($('cookOfficialRecipe')) $('cookOfficialRecipe').addEventListener('change', () => { refreshCookPreview(); });
+  if ($('cookKeepRare')) $('cookKeepRare').addEventListener('change', () => { refreshCookPreview(); });
+  if ($('cookKeepStar3')) $('cookKeepStar3').addEventListener('change', () => { refreshCookPreview(); });
+  if ($('cookNowBtn')) $('cookNowBtn').addEventListener('click', async () => {
+    const rid = selectedOfficialRecipeId();
+    if (!rid || busyCookOfficial) return;
+    busyCookOfficial = true;
+    try {
+      const payload = Object.assign({ recipeId: rid, quantity: Number($('cookOfficialQty').value) || 1 }, cookKeepPayload());
+      const res = await fetch('/api/cook-anywhere', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      const data = await res.json();
+      if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      $('cookOfficialState').textContent = '已发送烹饪包 recipe=' + data.recipeId + '（单锅 ' + Number($('cookOfficialQty').value || 1) + ' 份），等回执与背包同步';
+    } catch (e) { $('cookOfficialState').textContent = '烹饪未发送：' + e.message; }
+    busyCookOfficial = false;
+  });
+  if ($('dailyStatQueryBtn')) $('dailyStatQueryBtn').addEventListener('click', async () => {
+    const dv = $('dailyStatDate') ? String($('dailyStatDate').value || '') : '';
+    try {
+      const res = await fetch('/api/daily' + (dv ? '?date=' + encodeURIComponent(dv) : ''));
+      const data = await res.json();
+      if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+      renderDailyStats(data);
+    } catch (e) { if ($('dailyStatSelected')) $('dailyStatSelected').textContent = '查询失败：' + e.message; }
+  });
+}
+
 function renderDailyClaim(d) {
   if (!d) return;
   let st = '就绪';
@@ -1266,7 +1528,9 @@ function renderCreatures(list) {
   const starEl = $('creatureStarFilter');
   const starFilter = starEl && starEl.value ? starEl.value : 'all';
   const filtered = list.filter((c) => {
-    if (filter !== 'all') {
+    if (filter === 'shiny') {
+      if (!(Number(c.colorId) > 0)) return false;
+    } else if (filter !== 'all') {
       const r = c.rarity === null || c.rarity === undefined ? null : Number(c.rarity);
       if (filter === 'unknown') { if (r !== null) return false; }
       else if (r !== Number(filter)) return false;
@@ -1302,9 +1566,14 @@ function renderCreatures(list) {
     const dispName = c.nameZh || c.name || ('#' + c.guid);
     const tr = document.createElement('tr');
     tr.innerHTML = '<td></td><td></td><td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td></td>';
-    tr.children[0].textContent = dispName + (c.isFishKing ? ' ♛' : '');
+    const isShinyRow = Number(c.colorId) > 0;
+    let nmLine = dispName;
+    if (isShinyRow) nmLine += ' ✨焕彩';
+    if (c.isFishKing) nmLine += ' ♛';
+    tr.children[0].textContent = nmLine;
+    if (isShinyRow) { tr.children[0].style.color = '#c026d3'; tr.children[0].style.fontWeight = '700'; } else { tr.children[0].style.color = ''; tr.children[0].style.fontWeight = ''; }
     let tip = 'cfg ' + c.configId;
-    if (c.colorId) tip += ' · 颜色 ' + c.colorId;
+    if (c.colorId) tip += isShinyRow ? (' · 焕彩/炫彩变体（color_id=' + c.colorId + '，非物种稀有度）') : (' · 颜色 ' + c.colorId);
     if (c.outConfigId !== null && c.outConfigId !== undefined) tip += ' · out ' + c.outConfigId;
     if (c.dropItem && c.dropItem.configId !== undefined) tip += ' · 掉落 ' + c.dropItem.configId + 'x' + (c.dropItem.count || 1);
     if (c.isAllowedPickup) tip += ' · 可拾取';
@@ -1565,6 +1834,10 @@ function renderAuto(st) {
   if (!busyCapture) {
     $('autoCapture').checked = ac.enabled === true;
     if ($('autoSkipCommon')) $('autoSkipCommon').checked = ac.skipCommon === true;
+    if ($('autoSkipShiny')) $('autoSkipShiny').checked = ac.skipShiny === true;
+    if ($('autoOnlyShiny')) $('autoOnlyShiny').checked = ac.onlyShiny === true;
+    if ($('autoToolMatch')) $('autoToolMatch').checked = ac.autoToolMatch !== false;
+    if ($('autoEquipTool')) $('autoEquipTool').checked = ac.autoEquipTool === true;
     if (ac.priority && $('autoPriority')) $('autoPriority').value = ac.priority;
     if (ac.governorMs) $('autoInterval').value = String(ac.governorMs);
     if (ac.depth) $('autoDepth').value = String(ac.depth);
@@ -1583,6 +1856,8 @@ function renderAuto(st) {
   if (ac.configLimit) s += ' · 上限 ' + ac.configLimit;
   if (ac.governBackoffMs > 0) s += ' · 限速退避 ' + ac.governBackoffMs + 'ms';
   if (ac.skipCommon) s += ' · 跳过普通品质';
+  if (ac.skipShiny) s += ' · 不抓焕彩';
+  if (ac.onlyShiny) s += ' · 只抓焕彩';
   if (ac.failed) s += ' · 失败 ' + ac.failed;
   if (ac.rateLimited) s += ' · 限速 ' + ac.rateLimited;
   if (ac.lastError) s += ' · ' + zhMsg(ac.lastError);
@@ -2298,6 +2573,9 @@ if ($('keyImportBtn')) $('keyImportBtn').addEventListener('click', async () => {
     tick();
   } catch (e) { $('keyReloadState').textContent = '导入失败：' + e.message; }
 });
+bindNewFeatureEvents();
+renderSoundState();
+loadOfficialCookRecipes();
 tick();
 setInterval(tick, 1000);
 </script>
@@ -2416,6 +2694,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         autoEat: decoder?.autoEatState || {},
         autoCook: decoder?.autoCookState || {},
         dailyClaim: decoder?.getDailyClaimState ? decoder.getDailyClaimState() : null,
+        dailyStats: decoder?.getDailyStatsSummary ? decoder.getDailyStatsSummary() : null,
         autoSell: decoder?.autoSellState || {},
         autoRefresh: decoder?.autoRefreshState || {},
         rapidSync: decoder?.rapidSyncState || {},
@@ -2437,9 +2716,13 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         depth: optBoundaryNumber(body.depth, 'depth', 1, 3, true),
         skipCommon: skipCommonOpt !== undefined ? skipCommonOpt : skipLegacyOpt,
         priority: body.priority,
+        skipShiny: optBoundaryBool(body.skipShiny, 'skipShiny'),
+        onlyShiny: optBoundaryBool(body.onlyShiny, 'onlyShiny'),
+        autoToolMatch: optBoundaryBool(body.autoToolMatch, 'autoToolMatch'),
+        autoEquipTool: optBoundaryBool(body.autoEquipTool, 'autoEquipTool'),
       };
-      if (opts.priority !== undefined && (typeof opts.priority !== 'string' || !['nearest', 'fishking', 'rarest', 'unseen'].includes(opts.priority))) {
-        throw badRequest('priority 必须是 nearest、fishking、rarest 或 unseen');
+      if (opts.priority !== undefined && (typeof opts.priority !== 'string' || !['nearest', 'fishking', 'shiny', 'rarest', 'unseen'].includes(opts.priority))) {
+        throw badRequest('priority 必须是 nearest、fishking、shiny、rarest 或 unseen');
       }
       let state = null;
       if (relay.setAutoCapture) state = relay.setAutoCapture(opts);
@@ -2649,6 +2932,56 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold });
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoEat: state });
+      return;
+    }
+    if (url.pathname === '/api/daily' && req.method === 'GET') {
+      const dateParam = url.searchParams.get('date');
+      if (dateParam !== null && !/^\d{4}-\d{2}-\d{2}$/.test(dateParam)) throw badRequest('date 必须是 YYYY-MM-DD 格式');
+      if (!decoder || !decoder.getDailyStats) { json(400, { error: '解码器尚未就绪' }); return; }
+      json(200, decoder.getDailyStats(dateParam || undefined));
+      return;
+    }
+    if (url.pathname === '/api/cook-recipes' && req.method === 'GET') {
+      json(200, { recipes: (decoder && decoder.getCookRecipes) ? decoder.getCookRecipes() : [] });
+      return;
+    }
+    if (url.pathname === '/api/cook-preview' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || (body.recipeId === undefined && body.foodConfigId === undefined)) throw badRequest('缺少 recipeId 或 foodConfigId');
+      const opts = {
+        recipeId: body.recipeId,
+        foodConfigId: body.foodConfigId,
+        quantity: body.quantity !== undefined ? Number(body.quantity) : 1,
+        keepRareSpecies: optBoundaryBool(body.keepRareSpecies, 'keepRareSpecies'),
+        keepStar3: optBoundaryBool(body.keepStar3, 'keepStar3'),
+      };
+      if (!Number.isFinite(opts.quantity) || opts.quantity < 1 || opts.quantity > 5) throw badRequest('quantity 必须是 1..5 的整数');
+      if (Array.isArray(body.keepConfigIds)) opts.keepConfigIds = body.keepConfigIds.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, 200);
+      if (!decoder || !decoder.previewCookPlan) { json(400, { error: '解码器尚未就绪' }); return; }
+      json(200, decoder.previewCookPlan(opts));
+      return;
+    }
+    if (url.pathname === '/api/cook-anywhere' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || (body.recipeId === undefined && body.foodConfigId === undefined && body.foodId === undefined)) throw badRequest('缺少 recipeId 或 foodConfigId');
+      const opts = {
+        recipeId: body.recipeId,
+        foodConfigId: body.foodConfigId,
+        foodId: body.foodId,
+        quantity: body.quantity !== undefined ? Number(body.quantity) : 1,
+        keepRareSpecies: optBoundaryBool(body.keepRareSpecies, 'keepRareSpecies'),
+        keepStar3: optBoundaryBool(body.keepStar3, 'keepStar3'),
+      };
+      if (!Number.isInteger(opts.quantity) || opts.quantity < 1 || opts.quantity > 50) throw badRequest('quantity 必须是 1..50 的整数');
+      if (body.stoveGuid !== undefined && body.stoveGuid !== null) {
+        if (!/^\d+$/.test(String(body.stoveGuid))) throw badRequest('stoveGuid 必须是数字字符串');
+        opts.stoveGuid = String(body.stoveGuid);
+      }
+      if (Array.isArray(body.keepConfigIds)) opts.keepConfigIds = body.keepConfigIds.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, 200);
+      if (!decoder || !decoder.cookAnywhere) { json(400, { error: '解码器尚未就绪' }); return; }
+      const res = decoder.cookAnywhere(opts);
+      if (!res || res.ok === false) { json(400, { error: (res && res.error) || 'cook failed', maxCookable: res && res.maxCookable !== undefined ? res.maxCookable : null }); return; }
+      json(200, res);
       return;
     }
     if (url.pathname === '/api/auto-cook' && req.method === 'POST') {
