@@ -26,6 +26,7 @@ import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngred
 import { detectRegion, getRegion, defaultRegion } from './regions.js';
 import { DailyStats } from './daily-stats.js';
 import { findOfficialCookRecipe, officialRecipeList, planCookByFlow, applianceLabel } from './cook-flow.js';
+import { createTerrainCache } from './terrain-cache.js';
 import {
   messageForCmd, shortMessageName, summarizeSchema, decodeSchema, validateMessageBody,
   isGloballyEscapedRetcode, isEscapeRetcode,
@@ -743,6 +744,18 @@ export function createDecoder(options = {}) {
     ? path.join(HEREDIR, '..', 'daily-stats.json')
     : options.dailyStatsFile;
   const dailyStats = new DailyStats(DAILY_STATS_FILE);
+  const terrainCache = createTerrainCache({
+    root: options.terrainCacheRoot === undefined ? undefined : options.terrainCacheRoot,
+    getSceneKey: () => ({ scene: semantic.sceneConfigId, mapId: typeof semantic.sceneId === 'number' ? semantic.sceneId : null }),
+    getUid: () => (playerUid !== null ? String(playerUid) : null),
+  });
+  const TERRAIN_Y_LIFT = 0.15;
+  const snapTerrainYAt = (x, z) => {
+    if (x === null || x === undefined || z === null || z === undefined) return null;
+    const gy = terrainCache.groundHeightAt(Number(x), Number(z));
+    if (gy === null || !Number.isFinite(gy)) return null;
+    return Math.round((gy + TERRAIN_Y_LIFT) * 100) / 100;
+  };
   const bagItemIsShiny = (it) => !!(it && Number(it.colorVariantId) > 0);
   const bagProtectedCfgIds = new Set(); // local-only item config lock (persisted in state-cache.json)
   const bagProtectedGuids = new Set();  // local-only specific stack guid lock
@@ -7409,10 +7422,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
     return out;
   };
-  const jobTeleport = (pos, yOverride = null) => {
+  const jobTeleport = (pos, yOverride = null, useTerrainY = true) => {
     if (!playerGuid || !pos) return false;
     let y = playerPos && Number.isFinite(Number(playerPos.y)) ? Number(playerPos.y) : 0;
     if (yOverride !== null && Number.isFinite(Number(yOverride))) y = Number(yOverride);
+    if (useTerrainY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
     const r = injectCommand(150, jobPosBody(pos.x, y, pos.z));
     if (!r) return false;
     toolJob.serverPos = { x: pos.x, z: pos.z };
@@ -8536,10 +8550,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     shellGather.nextAt = 0;
   }
 
-  function shellGatherReportPos(pos) {
+  function shellGatherReportPos(pos, snapY = true) {
     if (!playerGuid || !pos) return false;
     let y = Number(pos.y) || 0;
     if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
     const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
     return !!r;
   }
@@ -8549,7 +8564,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const wasAway = shellGather.seek.phase !== 'idle';
     shellGatherResetSeek();
     if (!wasAway || !origin || !playerGuid) return false;
-    const ok = shellGatherReportPos(origin);
+    const ok = shellGatherReportPos(origin, false);
     if (ok) dlog('gather', 'shell/coral gather restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
     return ok;
   }
@@ -8991,10 +9006,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     mushroomGather.nextAt = 0;
   }
 
-  function mushroomReportPos(pos) {
+  function mushroomReportPos(pos, snapY = true) {
     if (!playerGuid || !pos) return false;
     let y = Number(pos.y) || 0;
     if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
     const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
     return !!r;
   }
@@ -9004,7 +9020,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const wasAway = mushroomGather.seek.phase !== 'idle';
     mushroomResetSeek();
     if (!wasAway || !origin || !playerGuid) return false;
-    const ok = mushroomReportPos(origin);
+    const ok = mushroomReportPos(origin, false);
     if (ok) dlog('gather', 'mushroom gather restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
     return ok;
   }
@@ -9362,10 +9378,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     lootPickup.nextAt = 0;
   }
 
-  function lootReportPos(pos) {
+  function lootReportPos(pos, snapY = true) {
     if (!playerGuid || !pos) return false;
     let y = Number(pos.y) || 0;
     if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
     const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
     return !!r;
   }
@@ -9375,7 +9392,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const wasAway = lootPickup.seek.phase !== 'idle';
     lootResetSeek();
     if (!wasAway || !origin || !playerGuid) return false;
-    const ok = lootReportPos(origin);
+    const ok = lootReportPos(origin, false);
     if (ok) dlog('gather', 'loot pickup restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
     return ok;
   }
@@ -9846,10 +9863,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     starEvent.seek.lastMoveAt = lastMoveReportAt;
   }
 
-  function starReportPos(pos) {
+  function starReportPos(pos, snapY = true) {
     if (!playerGuid || !pos) return false;
     let y = 0;
     if (playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
     const r = injectCommand(150, jobPosBody(pos.x, y, pos.z));
     return !!r;
   }
@@ -9859,7 +9877,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const wasAway = starEvent.seek.phase !== 'idle';
     starResetSeek();
     if (!wasAway || !origin || !playerGuid) return false;
-    const ok = starReportPos(origin);
+    const ok = starReportPos(origin, false);
     if (ok) {
       const x = Number(origin.x), z = Number(origin.z);
       dlog('gather', 'star pickup restored real player pos (' + x.toFixed(2) + ', ' + z.toFixed(2) + ')');
@@ -10300,6 +10318,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     },
     cookAnywhere: (opts) => sendCookAnywhere(opts),
     getBagItems: () => [...itemBag.values()].map((it) => ({ ...it })),
+    get terrainCacheState() { return terrainCache.info(); },
+    getTerrainCacheInfo() { return terrainCache.info(); },
     setBagItemLock(opts = {}) {
       if (typeof opts.lock !== 'boolean') return { ok: false, error: 'lock 必须是布尔值' };
       let cfg = null, guid = null;
@@ -11012,8 +11032,23 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     flush() { saveState(); return true; },
     captureOnce,
     getCreatures() {
+      let playerGroundRef = null;
+      if (playerPos && typeof playerPos.x === 'number' && typeof playerPos.z === 'number') {
+        playerGroundRef = terrainCache.groundHeightAt(playerPos.x, playerPos.z);
+        if (playerGroundRef === null && Number.isFinite(Number(playerPos.y))) playerGroundRef = Number(playerPos.y);
+      }
       return [...creatures.values()].map((c) => {
         const info = creatureInfo(c.configId);
+        let rawGY = null;
+        if (c.x !== null && c.x !== undefined && c.z !== null && c.z !== undefined) rawGY = terrainCache.groundHeightAt(Number(c.x), Number(c.z));
+        let tGY = rawGY;
+        if (tGY !== null) tGY = Math.round(tGY * 100) / 100;
+        let tReg = null;
+        if (c.x !== null && c.x !== undefined && c.z !== null && c.z !== undefined) tReg = terrainCache.regionAt(Number(c.x), Number(c.z));
+        let tLabels = [];
+        if (tReg && Array.isArray(tReg.labels)) tLabels = tReg.labels;
+        let tDiff = null;
+        if (rawGY !== null && playerGroundRef !== null) tDiff = Math.round((rawGY - playerGroundRef) * 10) / 10;
         return {
           guid: c.guid, configId: c.configId, type: c.type, kind: c.kind, name: c.name, nameZh: (info && info.nameZh) || nameZhOf(c.configId) || null,
           rarity: info && info.rarity ? Number(info.rarity) : null,
@@ -11022,6 +11057,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           x: c.x, y: c.y, z: c.z, yaw: c.yaw, plane: c.plane,
           isFishKing: c.isFishKing === true,
           colorId: c.colorId || 0,
+          groundY: tGY,
+          heightDiff: tDiff,
+          terrainRegion: tReg ? tReg.primary : null,
+          terrainLayers: tLabels,
           outConfigId: c.outConfigId ?? null,
           outDataMap: c.outDataMap || {},
           dropItem: c.dropItem || null,

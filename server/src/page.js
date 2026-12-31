@@ -988,6 +988,18 @@ const PAGE = `<!doctype html>
             <option value='1'>1★</option>
           </select>
         </label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>区域
+          <select id='creatureRegionFilter'>
+            <option value='all'>全部区域</option>
+            <option value='沙滩'>沙滩</option>
+            <option value='河岸'>河岸</option>
+            <option value='赶海海面'>赶海海面</option>
+            <option value='开阔地'>开阔地</option>
+            <option value='农田'>农田</option>
+            <option value='陡崖'>陡崖</option>
+            <option value='钓鱼区'>钓鱼区</option>
+          </select>
+        </label>
         <span class='sub' id='creatureActionState'></span>
       </div>
       <div class='scroll'>
@@ -1553,6 +1565,9 @@ function renderCreatures(list) {
   const filter = filterEl && filterEl.value ? filterEl.value : 'all';
   const starEl = $('creatureStarFilter');
   const starFilter = starEl && starEl.value ? starEl.value : 'all';
+  const regionFilterEl = $('creatureRegionFilter');
+  let regionFilter = 'all';
+  if (regionFilterEl && regionFilterEl.value) regionFilter = regionFilterEl.value;
   const filtered = list.filter((c) => {
     if (filter === 'shiny') {
       if (!(Number(c.colorId) > 0)) return false;
@@ -1565,6 +1580,7 @@ function renderCreatures(list) {
       const s = c.sizeStar === null || c.sizeStar === undefined ? null : Number(c.sizeStar);
       if (s !== Number(starFilter)) return false;
     }
+    if (regionFilter !== 'all') { const tl = Array.isArray(c.terrainLayers) ? c.terrainLayers : []; if (tl.indexOf(regionFilter) < 0) return false; }
     return true;
   });
   let countText = '';
@@ -1573,9 +1589,9 @@ function renderCreatures(list) {
   $('creatureCount').textContent = countText;
   const tb = $('creatures');
   // G.4 cache exception / F.2: skip rebuilding up to 120 rows when inputs unchanged.
-  let domKey = filter + '|' + starFilter + '|' + list.length + '|' + filtered.length + ':';
+  let domKey = filter + '|' + starFilter + '|' + regionFilter + '|' + list.length + '|' + filtered.length + ':';
   for (const c of filtered.slice(0, 120)) {
-    domKey += c.guid + ':' + (c.nameZh || c.name) + ':' + c.rarity + ':' + (c.sizeStar || 0) + ':' + c.kind + ':' + c.configId + ':' + (c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1)) + ':' + (c.x === null ? '-' : c.x) + ':' + (c.z === null ? '-' : c.z) + ':' + (c.isFishKing ? 1 : 0) + ':' + (c.colorId || 0) + ',';
+    domKey += c.guid + ':' + (c.nameZh || c.name) + ':' + c.rarity + ':' + (c.sizeStar || 0) + ':' + c.kind + ':' + c.configId + ':' + (c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1)) + ':' + (c.x === null ? '-' : c.x) + ':' + (c.z === null ? '-' : c.z) + ':' + (c.isFishKing ? 1 : 0) + ':' + (c.colorId || 0) + ':' + (c.terrainRegion || '') + ':' + (c.heightDiff || 0) + ',';
   }
   if (domKey === lastCreaturesDomKey) return;
   lastCreaturesDomKey = domKey;
@@ -1606,14 +1622,25 @@ function renderCreatures(list) {
     if (c.isFishKing) tip += ' · 金边鱼影标记（f61）';
     if (c.outDataMap && Object.keys(c.outDataMap).length) tip += ' · outData ' + JSON.stringify(c.outDataMap);
     tr.children[0].title = tip;
-    tr.children[1].textContent = KIND_ZH[c.kind] || c.kind || '';
+    let kindLabel = KIND_ZH[c.kind] || c.kind || '';
+    if (c.terrainRegion) kindLabel += ' · ' + c.terrainRegion;
+    tr.children[1].textContent = kindLabel;
+    if (Array.isArray(c.terrainLayers) && c.terrainLayers.length) tr.children[1].title = '地形区域：' + c.terrainLayers.join('、') + (typeof c.groundY === 'number' ? ' · 地面高度 ' + c.groundY.toFixed(2) + 'm' : '');
+    else tr.children[1].title = '';
     tr.children[1].className = 'kind-' + (c.kind || 'unknown');
     tr.children[2].textContent = RARITY_ZH[c.rarity] || '-';
     tr.children[2].className = 'rarity-' + (c.rarity || 'unknown');
     tr.children[3].textContent = c.sizeStar ? String(c.sizeStar) + '★' : '-';
     tr.children[3].className = 'num size-star';
     tr.children[4].textContent = String(c.configId);
-    tr.children[5].textContent = c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1);
+    let distText = '-';
+    if (c.distance !== null && c.distance !== undefined) distText = c.distance.toFixed(1);
+    if (typeof c.heightDiff === 'number' && Math.abs(c.heightDiff) >= 0.2) {
+      const sign = c.heightDiff > 0 ? '+' : '';
+      distText += '（高差' + sign + c.heightDiff.toFixed(1) + 'm）';
+      tr.children[5].title = '相对所在地面高差 ' + sign + c.heightDiff.toFixed(1) + 'm（地面海拔 ' + (typeof c.groundY === 'number' ? c.groundY.toFixed(2) : '?') + 'm）';
+    } else tr.children[5].title = '';
+    tr.children[5].textContent = distText;
     tr.children[6].textContent = c.x === null ? '-' : Number(c.x).toFixed(1);
     tr.children[7].textContent = c.z === null ? '-' : Number(c.z).toFixed(1);
     const btn = document.createElement('button');
@@ -2251,6 +2278,9 @@ $('creatureRarityFilter').addEventListener('change', () => {
   if (lastState) renderCreatures(lastState.creatures || []);
 });
 $('creatureStarFilter').addEventListener('change', () => {
+  if (lastState) renderCreatures(lastState.creatures || []);
+});
+$('creatureRegionFilter').addEventListener('change', () => {
   if (lastState) renderCreatures(lastState.creatures || []);
 });
 $('chopStartBtn').addEventListener('click', async () => {
