@@ -1538,6 +1538,8 @@ function renderMultiGuard(s) {
     if (title) { title.style.color = '#ff4d4f'; title.textContent = '⚠️ 多人同岛保护已触发：全部自动化已紧急关闭'; }
     if (desc) {
       let t = '当前检测到同岛其他玩家 ' + (s.otherPlayersCount || 0) + ' 名';
+      const pNames = Array.isArray(s.players) ? s.players.map(p => p && (p.name || p.uid)).filter(Boolean).slice(0, 4) : [];
+      if (pNames.length) t += '（' + pNames.join('、') + (s.otherPlayersCount > pNames.length ? ' 等' : '') + '）';
       if (s.otherPlayersCount === 0) t += '（目前玩家已离开场景）';
       const labels = Array.isArray(s.stoppedLabels) ? s.stoppedLabels : [];
       if (labels.length) t += '；本次已关闭：' + labels.join('、');

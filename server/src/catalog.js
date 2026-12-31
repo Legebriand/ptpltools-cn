@@ -20,6 +20,7 @@ const CREATURES = loadMap('creature-catalog.json');
 const FOODS = loadMap('food-catalog.json');
 const INGREDIENTS = loadMap('ingredient-catalog.json');
 const ZH_NAMES = loadMap('zh-names.json');
+const ITEMS = loadMap('item-catalog.json');
 
 // Attach official Simplified Chinese display names alongside the original
 // English `name` fields (internal tag/regex matching still uses `name`).
@@ -27,6 +28,11 @@ for (const table of [CREATURES, FOODS, INGREDIENTS]) {
   for (const [id, entry] of Object.entries(table)) {
     if (entry && typeof entry === 'object') entry.nameZh = ZH_NAMES[id] || entry.nameZh || null;
   }
+}
+
+export function itemInfo(configId) {
+  if (configId === null || configId === undefined) return null;
+  return ITEMS[String(configId)] || null;
 }
 
 export function nameZhOf(configId) {

@@ -1624,6 +1624,22 @@ export function createDecoder(options = {}) {
       mushroomGatherResetForScene();
       lootPickupResetForScene();
       otherPlayers.clear();
+      // Official SelfEnterSceneNotify -> SceneAllData.f2 (ScenePlayerData) -> repeated f1 PlayerSyncData:
+      // each PlayerSyncData has f1 player_uid, f2 player_guid, f3 nickname. Roster entries are
+      // authoritative for scene membership (sticky; removed by 5005 or next 5001 roster rebuild).
+      if (playerWrap && playerWrap.m) {
+        for (const pe of playerWrap.m) {
+          if (pe.f !== 1 || !pe.m) continue;
+          const pu = numOf(pfield(pe.m, 1));
+          if (pu === null) continue;
+          if (playerUid !== null && Number(pu) === Number(playerUid)) continue;
+          const pgEntry = pfield(pe.m, 2);
+          if (pgEntry && playerGuid !== null && String(varintBigOf(pgEntry)) === String(playerGuid)) continue;
+          const nmE = pfield(pe.m, 3);
+          multiGuardTouchPlayer(pu, nmE && nmE.txt ? nmE.txt : '', null, false, true);
+        }
+        multiGuardEvaluate(Date.now());
+      }
       gatherAttempted.clear();
       cookStoves.clear();
       autoGather.pending = null;
@@ -3135,29 +3151,26 @@ export function createDecoder(options = {}) {
       }
       return;
     }
-    if (cmd === 8967) { // player entity binding: f2 { f1: entityId, f2: uid }
-      // Multiplayer scene broadcasts include other players' bindings (e.g. after 5004
-      // OthersEnterSceneNotify). Only learn fallback uid before playerUid is known;
-      // never let another player's uid wipe playerGuid, gatherNodes and bag cache.
+    if (cmd === 8967) { // ClientAuthorityBriefChangeNotify: repeated f2 brief_data_list { f1 entity_guid, f2 authority_uid }
+      // authority_uid is the controller of that entity (may be another player); NEVER
+      // use it to learn playerUid. Scan every brief entry (not just the first) and
+      // treat non-self authority entries as non-sticky supporting presence hints.
       const root = parseDeep(frame.body);
-      const f2 = pfield(root, 2);
-      if (f2 && f2.m) {
-        const id = numOf(pfield(f2.m, 1));
-        const uid = numOf(pfield(f2.m, 2));
-        if (uid !== null && playerUid === null) setPlayerUid(uid);
+      for (const entry of pfields(root, 2)) {
+        if (!entry.m) continue;
+        const id = numOf(pfield(entry.m, 1));
+        const uid = numOf(pfield(entry.m, 2));
         if (id !== null && uid !== null) upsertEntity(id, { uid });
-        if (uid !== null && (playerUid === null || Number(uid) !== Number(playerUid))) multiGuardTouchPlayer(uid, null, id !== null ? String(id) : null);
+        if (uid !== null && (playerUid === null || Number(uid) !== Number(playerUid))) {
+          multiGuardTouchPlayer(uid, null, id !== null ? String(id) : null, false, false);
+        }
       }
       return;
     }
-    if (cmd === 10337) { // input/action: carries a player uid in f2.f3 (may be another player)
-      const root = parseDeep(frame.body);
-      const f2 = pfield(root, 2);
-      if (f2 && f2.m) {
-        const u = numOf(pfield(f2.m, 3));
-        if (u !== null && playerUid === null) setPlayerUid(u);
-        else if (u !== null && (playerUid === null || Number(u) !== Number(playerUid))) multiGuardTouchPlayer(u, null, null);
-      }
+    if (cmd === 10337) {
+      // Official proto: UpdateNpcClientEntityDataReq { guid=1, scene_index=2, client_data=3 }.
+      // scene_index (f2) is { f1 scene_id, f2 instance_id, f3 world_id }: its f3 is world_id,
+      // NOT a player uid. Never learn playerUid or touch multiGuard from 10337.
       return;
     }
     if (cmd === 5004 && direction === 's2c') { // OthersEnterSceneNotify: f1 PlayerSyncData
@@ -3167,7 +3180,7 @@ export function createDecoder(options = {}) {
         if (w && w.m) {
           const u = numOf(pfield(w.m, 1));
           const nmE = pfield(w.m, 3);
-          if (u !== null) multiGuardTouchPlayer(u, nmE && nmE.txt ? nmE.txt : '', null, true);
+          if (u !== null) multiGuardTouchPlayer(u, nmE && nmE.txt ? nmE.txt : '', null, true, true);
         }
       } catch { /* malformed 5004 */ }
       return;
@@ -9388,7 +9401,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   function multiGuardList(now) {
     const out = [];
     for (const p of otherPlayers.values()) {
-      if (now - p.lastSeen > 30000) continue;
+      if (!p.sticky && now - p.lastSeen > 30000) continue;
       if (playerUid !== null && Number(p.uid) === Number(playerUid)) continue;
       let dist = null;
       const ent = p.entityId !== null && p.entityId !== undefined ? entities.get(String(p.entityId)) : null;
@@ -9409,7 +9422,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return list.map((p) => String(p.uid)).sort().join(',');
   }
 
-  function multiGuardTouchPlayer(uidVal, nameVal, entityIdStr, immediate) {
+  function multiGuardTouchPlayer(uidVal, nameVal, entityIdStr, immediate, sticky) {
     if (uidVal === null || uidVal === undefined) return;
     if (playerUid !== null && Number(uidVal) === Number(playerUid)) return;
     const key = String(uidVal);
@@ -9420,6 +9433,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       name: nameVal || (prev ? prev.name : '') || '',
       lastSeen: Date.now(),
       entityId: entityIdStr || (prev ? prev.entityId : null) || null,
+      sticky: sticky === true || (prev ? prev.sticky === true : false),
     });
     if (isNew) dlog('guard', 'other player detected uid=' + key + (nameVal ? ' name=' + nameVal : ''));
     if (multiGuard.enabled && (isNew || immediate)) multiGuardEvaluate(Date.now());
@@ -9477,7 +9491,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
 
   function multiGuardEvaluate(now) {
     multiGuard.nextScanAt = now + 500;
-    for (const [k, p] of otherPlayers) if (now - p.lastSeen > 30000) otherPlayers.delete(k);
+    for (const [k, p] of otherPlayers) if (!p.sticky && now - p.lastSeen > 30000) otherPlayers.delete(k);
     const list = multiGuardList(now);
     const sig = multiGuardSig(list);
     if (list.length === 0) {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // Compact field tables from the local decomp analysis (proto-schema.json subset).
 // Used only for schema-aware debug summaries, drift checks and injection checks;
 // the passive wire decoder keeps working without this data if fields change.
@@ -161,6 +162,33 @@ export const MESSAGE_NAMES = {
 export function messageForCmd(cmdId) { return CMD_MESSAGE[Number(cmdId)] || null; }
 
 
+// Optional extended schema table generated locally from official CNRELWin1.0.0 descriptors.
+// The JSON file is local-only (git-excluded); without it we keep the built-in subset above.
+try {
+  const extraRaw = JSON.parse(readFileSync(new URL('../data/proto-schema-extra.json', import.meta.url), 'utf8'));
+  const extFields = extraRaw && typeof extraRaw.fieldTables === 'object' ? extraRaw.fieldTables : {};
+  for (const [msgKey, offTbl] of Object.entries(extFields)) {
+    const prevTbl = FIELD_TABLES[msgKey] || {};
+    const mergedTbl = {};
+    for (const [numStr, spec] of Object.entries(offTbl)) {
+      const prev = prevTbl[numStr];
+      mergedTbl[numStr] = [prev && prev[0] ? prev[0] : spec[0], spec[1]];
+    }
+    for (const [numStr, spec] of Object.entries(prevTbl)) {
+      if (!(numStr in mergedTbl)) mergedTbl[numStr] = spec;
+    }
+    FIELD_TABLES[msgKey] = mergedTbl;
+  }
+  const extCmds = extraRaw && typeof extraRaw.cmdMessage === 'object' ? extraRaw.cmdMessage : {};
+  for (const [cmdKey, msgKey] of Object.entries(extCmds)) {
+    CMD_MESSAGE[Number(cmdKey)] = msgKey;
+    if (!(cmdKey in MESSAGE_NAMES)) {
+      MESSAGE_NAMES[cmdKey] = String(msgKey).replace(/^Proto\./, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+    }
+  }
+} catch {
+  // Local extended schema absent or unreadable: fall back to built-in subset.
+}
 const MESSAGE_KEYS = Object.keys(FIELD_TABLES);
 const SHORT_TO_KEY = new Map();
 for (const k of MESSAGE_KEYS) {
