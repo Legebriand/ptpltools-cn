@@ -1,5 +1,4 @@
 
-> **开发与测试分支说明**：公开 `main` 分支仅保留运行代码以保持根目录精简；完整测试套件（`test/`）与工程门禁脚本（`scripts/verify-core-guidelines.mjs`）在 `dev` 分支。在 `dev` 分支根目录可运行 `runtime\node.exe scripts\verify-core-guidelines.mjs` 与 `runtime\node.exe --test test/`（自带 Node 运行时已对齐官方 LTS v26.15.1，`engines.node >=26.15.1`）。
 
 <div align="center">
 
@@ -305,15 +304,17 @@ Fork 自 [ptpltools](https://github.com/goodbyeandgoodriddance/ptpltools) · 纯
 
 ## 本地规范门禁与离线测试
 
-无需安装 Node 或任何 npm 依赖，直接用内置运行时即可离线复验（不会启动游戏、挂载 WinDivert 或请求 UAC）：
+公开 `main` 分支仅保留运行代码以保持根目录精简；完整离线测试套件（`test/`）与规范门禁脚本（`scripts/verify-core-guidelines.mjs`）在 **`dev` 分支**维护。自带 Node.js 运行时已对齐官方最新 LTS **v26.15.1**（`package.json` 声明 `engines.node >=26.15.1`，SHA-256 与官方 `win-x64/node.exe` 一致），测试与门禁均零第三方 npm 依赖。
+
+在 `dev` 分支检出目录（例如本机 worktree `D:\ptpltools-cn-dev`）的根目录执行：
 
 ```bat
 runtime\node.exe scripts\verify-core-guidelines.mjs
-runtime\node.exe --test test\
+runtime\node.exe --test test/
 ```
 
-- **门禁**（遵循 DSH 开发指南中 G.5「禁止新增嵌套条件表达式」等规则）：检查所有 JS 语法、页面内嵌脚本语法、`package.json` JSON 合法性；按指纹基线拒绝新增嵌套三元（基线只记录存量代码，绝不自动扩充；`--prune` 只删除已不存在的陈旧基线项，只减不增）；检查本次改动文本为 LF 换行、恰好一个末尾换行且无冲突标记。
-- **测试**：基于 `node:test`，覆盖会话密钥流量推导与手动密钥锁、`schema.js` 与 `PacketHead` map、自动捕捉优先级与跳过 1★、`145`/限速/并发上限交互、收藏统计与缓存兼容、`504` 退避、HTTP 输入边界、仪表盘中文渲染与 `rateGovernor` 真实数据契约。测试状态文件使用系统临时目录并在结束后自动清理。
+- **门禁**：语法检查覆盖全部 JS 模块、页面内嵌脚本与 `package.json`；G.5「禁止嵌套条件表达式」全仓清零（基线 `files` 为空对象 `{}`，只减不增，`--prune` 仅清理陈旧条目，且门禁脚本自身也受零嵌套检查）；同时校验变更文本为 LF 换行、恰好一个末尾换行且无冲突标记。详细的规则口径与测试约定见 `dev` 分支的 `README.md`。
+- **测试**：基于 `node:test`，覆盖会话密钥流量推导与手动密钥锁、`schema.js` 与 `PacketHead` map、自动捕捉优先级与跳过 1★、`145`/限速/并发上限交互、收藏统计与缓存兼容、贝壳/蘑菇/掉落拾取瞬移采集、每日领奖与 MCMF 烹饪、本地锁定与多人保护、`BTID`/`NVDB` 本地地形缓存高度贴地与区域标签、仪表盘中文渲染与 `rateGovernor` 数据契约。测试状态文件使用系统临时目录并在结束后自动清理；个别依赖本机抓包文件或游戏本地缓存的用例在对应文件不存在时自动跳过。
 
 ## 目录结构
 
@@ -331,9 +332,9 @@ runtime\node.exe --test test\
 | `server\capture-evidence.jsonl` | 取证用捕获字段级 JSONL（4MB 封顶、gitignore、纯本地） |
 | `server\debug.log` / `server\packet-capture.jsonl` | 调试日志镜像与开启 trace 后的全量抓包（均已 gitignore，可随时删除） |
 | `shared\` | 本地隧道分帧与共享辅助模块 |
-| `scripts\` | 零依赖规范门禁脚本（`verify-core-guidelines.mjs`）与 G.5 基线 |
-| `test\` | `node:test` 离线单元与端到端接口测试 |
-| `.gitignore` / `.gitattributes` | 忽略运行时密钥/缓存/日志/抓包文件；约束源码与文档 LF 换行 |
+| `scripts\`（位于 `dev` 分支） | 零依赖规范门禁脚本（`verify-core-guidelines.mjs`）与 G.5 空基线 |
+| `test\`（位于 `dev` 分支） | `node:test` 离线单元与端到端接口测试 |
+| 本地忽略规则 | 运行时密钥/缓存/日志/抓包文件通过本地 Git 排除规则（`.git/info/exclude`）忽略，不入公开库 |
 
 ## 致谢
 
@@ -341,8 +342,13 @@ runtime\node.exe --test test\
 
 - **[MaaPetit](https://github.com/architect9331/MaaPetit)**：《星布谷地》图像识别自动化小助手，为本项目提供了官方中文玩法、物品与品质术语的重要参照。
 - **[PetitPlanet-Iris](https://github.com/thunderpub/PetitPlanet-Iris)**：Iris 游戏内辅助面板，为采集、钓鱼等功能玩法与交互设计提供参考。
+- **[PetitPlanetServer](https://github.com/1F1FC/PetitPlanetServer)**：开源服务端项目，为本项目提供了官方核验用的协议定义与实现参照（`protocols.desc`、`.proto` 消息定义、`retcode.proto` 返回码、`packet_head.proto` 封包头字段，以及 KCP 分片链连续性与协议字段语义核对基准）。
 - **[migu-assistant（米谷助手）](https://github.com/frigidluck/migu-assistant)**：只读内存生物雷达（附带图鉴与历史记录），为生物图鉴展示提供参考。
 - **[PetitPlanet-Photon](https://github.com/TunAnh0711/PetitPlanet-Photon)**：[Photon](https://github.com/TunAnh0711/PetitPlanet-Photon) 游戏内辅助套件，为自动捕捉节奏与 `auto_seek` 瞬移采集参数提供参考。
 - **[mheiris](https://github.com/goodbyeandgoodriddance/mheiris)**：上游作者早期的本地抓包伴侣（自动捕捉、进食、烹饪与场景重载），是 ptpltools 系列的同门前身。
 - **[petit-pro](https://github.com/yoko008/petit-pro)**：PC 协议挂与安卓逆向移植研究项目，为砍树/挖矿协议实现及中文名目录数据提供参考。其中国服固定启动密钥表 `xor-bootstrap-key.bin` 转引自该项目。
 - **[ptpltools](https://github.com/goodbyeandgoodriddance/ptpltools)**：本项目直接 fork 的上游基础，提供本地抓包中继、WinDivert 代理与网页仪表盘框架。
+
+### 特别感谢
+
+- **[@tushansuzu](https://discord.com/users/1102218627358400532)**（Discord ID：`1102218627358400532`）：感谢提供土山《星布谷地雷达 2.1》源代码压缩包（`星布谷地雷达2.1源代码.zip`）。本分支的焕彩 `f46`/`colorId` 与金边 `f61` 分离、焕彩提示音（默认关闭）、防 `mode=2` 误清空的 `1634` 背包全量快照处理、自动捕捉类别匹配（`f2`/`f14`）与工具切换细分、MCMF 烹饪流程（`cook-flow.js`）及每日统计等多项改进均参考或移植自该源码。
