@@ -191,11 +191,13 @@ export function decodeHead(head) {
       named[name] = map;
       continue;
     }
-    named[name] = entry.s !== undefined ? entry.s
-      : entry.m ? entry.m
-        : entry.w === 5 ? (entry.f32 && Math.abs(entry.f32) > 1e-6 && Math.abs(entry.f32) < 1e9 ? entry.f32 : entry.v)
-          : entry.w === 1 ? entry.d
-            : entry.v;
+    let nv = entry.v;
+    if (entry.s !== undefined) nv = entry.s;
+    else if (entry.m) nv = entry.m;
+    else if (entry.w === 5) {
+      if (entry.f32 && Math.abs(entry.f32) > 1e-6 && Math.abs(entry.f32) < 1e9) nv = entry.f32;
+    } else if (entry.w === 1) nv = entry.d;
+    named[name] = nv;
   }
   return named;
 }
@@ -4500,9 +4502,8 @@ export function createDecoder(options = {}) {
       return pickCookFlowSelection(offRecipe, q);
     }
     const allocated = new Map(); // live bag guid -> count already reserved this request
-    const sourceGroups = autoCook.mode === 'batch'
-      ? (autoCook.groups.length ? autoCook.groups : [autoCook.ingredients])
-      : [autoCook.ingredients];
+    let sourceGroups = [autoCook.ingredients];
+    if (autoCook.mode === 'batch' && autoCook.groups.length) sourceGroups = autoCook.groups;
     const recipeFood = autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
       ? foodInfo(autoCook.outputConfigId)
       : (autoCook.recipeId !== null

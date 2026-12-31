@@ -1208,15 +1208,29 @@ function foodChipHtml(info, configId) {
 }
 const PRIORITY_ZH = { nearest: '距离最近', fishking: '优先金边鱼影', shiny: '优先焕彩', rarest: '稀有度优先', unseen: '新物种优先' };
 const RARITY_ZH = { 1: '普通', 2: '紫', 3: '金' };
+function setHtmlIfChanged(el, html) {
+  if (el && el.innerHTML !== html) el.innerHTML = html;
+}
+let lastStatsDomKey = '';
+let lastDebugDomKey = '';
+let lastDailyResDomKey = '';
+let lastCaptureDomKey = '';
 function render(st) {
   const stats = $('stats');
-  stats.innerHTML = '';
   if ($('keySourceText')) {
     const ksrc = st.counters.keySource || 'none';
     const klen = Number(st.counters.keyLength) || 0;
     $('keySourceText').textContent = '密钥：' + (KEY_SOURCE_ZH[ksrc] || ksrc) + (klen ? '（' + klen + 'B）' : '') + (st.counters.manualKeyLock ? ' · 已锁定' : '');
   }
   if (!busyKeyMode && $('keyManualLock')) $('keyManualLock').checked = st.counters.manualKeyLock === true;
+  let sKey = '';
+  for (const [key, label] of STAT_KEYS) {
+    const v0 = key === 'keySource' ? (KEY_SOURCE_ZH[st.counters[key]] || st.counters[key] || '无密钥') : st.counters[key];
+    sKey += key + ':' + String(label) + ':' + String(fmt(v0)) + ':' + ((v0 === true || (typeof v0 === 'number' && v0 > 0)) ? '1' : '0') + ';';
+  }
+  if (sKey !== lastStatsDomKey) {
+    lastStatsDomKey = sKey;
+    stats.innerHTML = '';
   for (const [key, label] of STAT_KEYS) {
     const value = key === 'keySource' ? (KEY_SOURCE_ZH[st.counters[key]] || st.counters[key] || '无密钥') : st.counters[key];
     const div = document.createElement('div');
@@ -1226,6 +1240,7 @@ function render(st) {
     div.lastChild.textContent = fmt(value);
     if (value === true || (typeof value === 'number' && value > 0)) div.lastChild.classList.add('on');
     stats.appendChild(div);
+  }
   }
   renderCreatures(st.creatures || []);
   renderAuto(st);
@@ -1467,6 +1482,12 @@ function renderDailyClaim(d) {
   }
   const box = $('dailyResults');
   if (box) {
+    let rKey = '';
+    if (Array.isArray(d.sources)) {
+      for (const src of d.sources) { if (src && src.result) rKey += String(src.key) + ':' + JSON.stringify(src.result) + ';'; }
+    }
+    if (rKey === lastDailyResDomKey) return;
+    lastDailyResDomKey = rKey;
     box.innerHTML = '';
     if (Array.isArray(d.sources)) {
       const withRes = d.sources.filter((src) => src.result);
@@ -1945,7 +1966,7 @@ function renderAuto(st) {
   if (ae.knownFoods !== undefined) e += ' · 可用食物 ' + ae.knownFoods;
   if (ae.offUntil && ae.offUntil > Date.now()) e += ' · 熔断暂停 ' + Math.ceil((ae.offUntil - Date.now()) / 1000) + 's';
   if (ae.lastError) e += ' · ' + escHtml(zhMsg(ae.lastError));
-  $('autoEatState').innerHTML = e;
+  setHtmlIfChanged($('autoEatState'), e);
   if (!busyCook) {
     $('autoCook').checked = ak.enabled === true;
     if (ak.intervalMs) $('autoCookInterval').value = String(ak.intervalMs);
@@ -1990,7 +2011,7 @@ function renderAuto(st) {
     k += ' · 请先手动烹饪一次以学习菜谱';
   }
   if (ak.lastError) k += ' · ' + escHtml(zhMsg(ak.lastError));
-  $('autoCookState').innerHTML = k;
+  setHtmlIfChanged($('autoCookState'), k);
   const asl = st.autoSell || {};
   let asTxt = '就绪';
   if (asl.running) {
@@ -2010,7 +2031,7 @@ function renderAuto(st) {
   } else if (asl.hasNpc === false) {
     asTxt = '尚未记录出售商店 NPC（去格连商店或手动出售一次）';
   }
-  $('autoSellState').innerHTML = asTxt;
+  setHtmlIfChanged($('autoSellState'), asTxt);
   if (!busyAutoSellPeriodic) {
     $('autoSellPeriodic').checked = asl.periodicEnabled === true;
     if (asl.periodicHours) $('autoSellPeriodicHours').value = String(asl.periodicHours);
@@ -2042,7 +2063,7 @@ function renderAuto(st) {
     }
   }
   if (asl.lastError && !(asl.last && !asl.last.ok)) asDetail += (asDetail ? ' · ' : '') + escHtml(zhMsg(asl.lastError));
-  $('autoSellDetail').innerHTML = asDetail;
+  setHtmlIfChanged($('autoSellDetail'), asDetail);
   const rs = st.rapidSync || {};
   if (!busyRapid) {
     $('rapidSync').checked = rs.enabled === true;
@@ -2096,8 +2117,12 @@ function renderAuto(st) {
     diag.textContent = '';
   }
   const dl = $('debugLogs');
-  dl.innerHTML = '';
   const logs = Array.isArray(dbg.logs) ? dbg.logs.slice(-80).reverse() : [];
+  let dKey = (dbg.enabled ? '1' : '0') + '|' + logs.length + '|';
+  for (const row of logs) dKey += row.at + ':' + row.cat + ':' + row.msg + ';';
+  if (dKey !== lastDebugDomKey) {
+    lastDebugDomKey = dKey;
+    dl.innerHTML = '';
   if (!logs.length) {
     dl.innerHTML = '<tr><td colspan="3" class="empty">' + (dbg.enabled ? '暂无调试日志' : '调试模式已关闭；开启后可记录新日志（历史日志同时保存在 server/debug.log）') + '</td></tr>';
   } else {
@@ -2111,7 +2136,8 @@ function renderAuto(st) {
     }
   }
 }
-let lastCaptureDomKey = '';
+  }
+
 function renderCaptureLog(log, collection) {
   const tb = $('captureLog');
   const chrono = (log || []).slice();
@@ -2144,7 +2170,7 @@ function renderCaptureLog(log, collection) {
   }
   $('captureLogCount').textContent = capSummary;
   let domKey = rows.length + ':';
-  for (const r of rows.slice(0, 160)) domKey += r.at + ':' + r.ok + ':' + r.status + ':' + (r.nameZh || r.name) + ':' + r.configId + ':' + (r.sizeStar || 0) + ':' + (r.detail || '') + ':' + (r.newSpecies ? 1 : 0) + ':' + (r.isFishKing ? 1 : 0) + ',';
+  for (const r of rows.slice(0, 160)) domKey += r.at + ':' + r.ok + ':' + r.status + ':' + (r.nameZh || r.name) + ':' + r.configId + ':' + (r.sizeStar || 0) + ':' + (r.detail || '') + ':' + (r.newSpecies ? 1 : 0) + ':' + (r.isFishKing ? 1 : 0) + ':' + (r.shiny ? 1 : 0) + ':' + (r.rarity || 0) + ':' + (r.icon || '') + ',';
   if (domKey === lastCaptureDomKey) return;
   lastCaptureDomKey = domKey;
   tb.innerHTML = '';
@@ -3161,11 +3187,12 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-cook' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      const state = relay.setAutoCook ? relay.setAutoCook({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         intervalMs: body ? body.intervalMs : undefined,
         forget: body && body.forget === true,
-      }) : null;
+      };
+      const state = relay.setAutoCook ? relay.setAutoCook(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoCook: state });
       return;
@@ -3191,10 +3218,11 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         json(400, { error: 'hours must be between 1 and 10' });
         return;
       }
-      const state = relay.setAutoSellPeriodic ? relay.setAutoSellPeriodic({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         hours: body && body.hours !== undefined ? Math.round(hours) : undefined,
-      }) : null;
+      };
+      const state = relay.setAutoSellPeriodic ? relay.setAutoSellPeriodic(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoSell: state });
       return;
@@ -3203,11 +3231,12 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
       if (body && body.mode !== undefined && body.mode !== 'resync' && body.mode !== 'switch') { json(400, { error: 'mode must be resync or switch' }); return; }
-      const state = relay.setAutoRefresh ? relay.setAutoRefresh({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         mode: body ? body.mode : undefined,
         delayMs: body ? body.delayMs : undefined,
-      }) : null;
+      };
+      const state = relay.setAutoRefresh ? relay.setAutoRefresh(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoRefresh: state });
       return;
@@ -3215,7 +3244,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-gather' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      const state = relay.setAutoGather ? relay.setAutoGather({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         drops: body ? body.drops : undefined,
         shells: body ? body.shells : undefined,
@@ -3226,7 +3255,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         rangeM: body ? body.rangeM : undefined,
         swingMs: body ? body.swingMs : undefined,
         forget: body && body.forget === true,
-      }) : null;
+      };
+      const state = relay.setAutoGather ? relay.setAutoGather(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoGather: state });
       return;
@@ -3234,13 +3264,14 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-water' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      const state = relay.setAutoWater ? relay.setAutoWater({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         rangeM: body ? body.rangeM : undefined,
         batch: body ? body.batch : undefined,
         intervalMs: body ? body.intervalMs : undefined,
         forget: body && body.forget === true,
-      }) : null;
+      };
+      const state = relay.setAutoWater ? relay.setAutoWater(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoWater: state });
       return;
@@ -3252,7 +3283,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         json(200, { learn });
         return;
       }
-      const result = relay.startGatherLearn ? relay.startGatherLearn(body ? body.category : null) : null;
+      const learnCat = body ? body.category : null;
+      const result = relay.startGatherLearn ? relay.startGatherLearn(learnCat) : null;
       if (!result || result.ok === false) { json(400, result || { error: 'decoder not ready' }); return; }
       json(200, { learn: result.learn, autoGather: relay.autoGatherState });
       return;
@@ -3279,14 +3311,16 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const body = await readJsonBody(req);
       const pointId = Number(body ? body.pointId : NaN);
       if (!Number.isFinite(pointId)) { json(400, { error: 'pointId required' }); return; }
-      const updated = relay.setFastTravelLabel ? relay.setFastTravelLabel(pointId, body ? body.label : '') : null;
+      const ftLabel = body ? body.label : '';
+      const updated = relay.setFastTravelLabel ? relay.setFastTravelLabel(pointId, ftLabel) : null;
       if (!updated) { json(400, { error: 'unknown point' }); return; }
       json(200, { fastTravel: relay.fastTravelState });
       return;
     }
     if (url.pathname === '/api/refresh-scene' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const state = relay.refreshSceneNow ? relay.refreshSceneNow({ mode: body ? body.mode : undefined }) : null;
+      const opts = { mode: body ? body.mode : undefined };
+      const state = relay.refreshSceneNow ? relay.refreshSceneNow(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoRefresh: state });
       return;
@@ -3294,10 +3328,11 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/rapid-sync' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
-      const state = relay.setRapidSync ? relay.setRapidSync({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         intervalMs: body ? body.intervalMs : undefined,
-      }) : null;
+      };
+      const state = relay.setRapidSync ? relay.setRapidSync(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       if (body && body.trigger) {
         const out = relay.triggerRapidSyncNow ? relay.triggerRapidSyncNow() : null;
@@ -3309,11 +3344,12 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     }
     if (url.pathname === '/api/debug' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const state = relay.setDebug ? relay.setDebug({
+      const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         tracePackets: body && typeof body.tracePackets === 'boolean' ? body.tracePackets : undefined,
         clear: body && body.clear === true,
-      }) : null;
+      };
+      const state = relay.setDebug ? relay.setDebug(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { debug: state });
       return;

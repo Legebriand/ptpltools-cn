@@ -632,7 +632,9 @@ async function main() {
         .sort((a, b) => b[1] - a[1]).slice(0, 8)
         .map(([cmd, count]) => `${cmd}:${count}`).join(',');
       const commands = message.commands || {};
-      console.log(`[remote] gameFrames=${message.gameFrames ?? '?'} kcpPackets=${message.kcpPackets ?? '?'} kcpMessages=${message.kcpMessages ?? '?'} pending=${message.kcpPending ?? '?'} resyncs=${message.kcpResyncs ?? '?'} ackSkips=${message.kcpAckSkips ?? '?'} flows=${message.flows ?? '?'} phase2=${message.phase2Ready === true ? 'yes' : 'no'} scene=${message.sceneId ?? 'null'} cmd5001=${commands['5001'] ?? 0} cmd5010=${commands['5010'] ?? 0} decodeErr=${message.decodeErrors ?? '?'} creatures=${message.creatures ?? '?'} resets=${message.sceneResets ?? '?'} opaque=${message.opaqueSync ?? '?'} stamina=${message.staminaPoints ?? '?'}/${message.staminaLimit ?? '?'}(${message.staminaSource ?? '?'})${unhandledText ? ` unhandled=${unhandledText}` : ''}`);
+      const phaseTxt = message.phase2Ready === true ? 'yes' : 'no';
+      const tailTxt = unhandledText ? (' unhandled=' + unhandledText) : '';
+      console.log(`[remote] gameFrames=${message.gameFrames ?? '?'} kcpPackets=${message.kcpPackets ?? '?'} kcpMessages=${message.kcpMessages ?? '?'} pending=${message.kcpPending ?? '?'} resyncs=${message.kcpResyncs ?? '?'} ackSkips=${message.kcpAckSkips ?? '?'} flows=${message.flows ?? '?'} phase2=${phaseTxt} scene=${message.sceneId ?? 'null'} cmd5001=${commands['5001'] ?? 0} cmd5010=${commands['5010'] ?? 0} decodeErr=${message.decodeErrors ?? '?'} creatures=${message.creatures ?? '?'} resets=${message.sceneResets ?? '?'} opaque=${message.opaqueSync ?? '?'} stamina=${message.staminaPoints ?? '?'}/${message.staminaLimit ?? '?'}(${message.staminaSource ?? '?'})${tailTxt}`);
     };
     onS2CHandler = handleIncoming;
     onStatusHandler = handleStatus;

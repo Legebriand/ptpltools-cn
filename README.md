@@ -1,3 +1,6 @@
+
+> **开发与测试分支说明**：公开 `main` 分支仅保留运行代码以保持根目录精简；完整测试套件（`test/`）与工程门禁脚本（`scripts/verify-core-guidelines.mjs`）在 `dev` 分支。在 `dev` 分支根目录可运行 `runtime\node.exe scripts\verify-core-guidelines.mjs` 与 `runtime\node.exe --test test/`（自带 Node 运行时已对齐官方 LTS v26.15.1，`engines.node >=26.15.1`）。
+
 <div align="center">
 
 <img src="server/data/ui/app-192.png" alt="星布谷地 本地抓包助手" width="140" height="140" />
