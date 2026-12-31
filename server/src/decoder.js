@@ -748,6 +748,10 @@ export function createDecoder(options = {}) {
     : options.dailyStatsFile;
   const dailyStats = new DailyStats(DAILY_STATS_FILE);
   const bagItemIsShiny = (it) => !!(it && Number(it.colorVariantId) > 0);
+  const bagProtectedCfgIds = new Set(); // local-only item config lock (persisted in state-cache.json)
+  const bagProtectedGuids = new Set();  // local-only specific stack guid lock
+  const bagItemIsLocalLocked = (it) => !!(it && (bagProtectedGuids.has(String(it.guid)) || bagProtectedCfgIds.has(Number(it.configId))));
+  const bagItemIsProtected = (it) => !!(it && (bagItemIsShiny(it) || bagItemIsLocalLocked(it)));
   // Auto sell: sell every sellable bag stack via PlaySellReq (c2s 178) in
   // batches of at most 99 units. Shiny/radiant variants are NEVER sold.
   const autoSell = {
@@ -2985,6 +2989,7 @@ export function createDecoder(options = {}) {
     const out = [];
     for (const it of itemBag.values()) {
       if (!it || it.count <= 0) continue;
+      if (bagItemIsProtected(it)) continue;
       if (!isFoodConfig(it.configId)) continue;
       out.push(it);
     }
@@ -3003,7 +3008,7 @@ export function createDecoder(options = {}) {
       const g = String(slot.guid);
       const it = itemBag.get(g);
       if (it && it.count <= 0) continue;
-      if (bagItemIsShiny(it)) continue;
+      if (bagItemIsProtected(it)) continue;
       if (isBad(g)) continue;
       return { guid: g, configId: it ? it.configId : undefined, at: slot.at || 0, source: 'slot-' + slotIdx };
     }
@@ -3023,6 +3028,7 @@ export function createDecoder(options = {}) {
       let bestBag = null;
       for (const it of itemBag.values()) {
         if (it.configId !== cfg || it.count <= 0) continue;
+        if (bagItemIsProtected(it) || bagProtectedGuids.has(String(it.guid))) continue;
         if (isBad(it.guid)) continue;
         if (!bestBag || (it.at || 0) > bestBag.at) {
           bestBag = { guid: it.guid, at: it.at || 0, source: 'bag' };
@@ -3035,13 +3041,14 @@ export function createDecoder(options = {}) {
         if (!slot || !slot.guid) continue;
         const g = slot.guid;
         const it = itemBag.get(g);
+        if (bagItemIsProtected(it) || bagProtectedGuids.has(String(g))) continue;
         if (isBad(g)) continue;
         if (it) {
           if (it.configId !== cfg || it.count <= 0) continue;
           if (!bestQuick || (slot.at || 0) > bestQuick.at) {
             bestQuick = { guid: g, at: slot.at || 0, source: 'quick' };
           }
-        } else if (!activeUnknown || idx < activeUnknown.idx) {
+        } else if (!bagProtectedGuids.has(String(g)) && (!activeUnknown || idx < activeUnknown.idx)) {
           // Mid-session attach often misses the food stack's 1631 snapshot.
           // Any food quickbar slot is worth trying: the server validates the
           // GUID and a 1620/601 rejection blacklists it. Prefer slot 0.
@@ -3058,6 +3065,7 @@ export function createDecoder(options = {}) {
       const g = slot.guid;
       const it = itemBag.get(g);
       if (it && it.count <= 0) continue;
+      if (bagItemIsProtected(it) || bagProtectedGuids.has(String(g))) continue;
       if (cfg !== null && it && Number(it.configId) !== cfg) continue;
       if (isBad(g)) continue;
       if (!bestQuick || (slot.at || 0) > bestQuick.at) {
@@ -3066,14 +3074,15 @@ export function createDecoder(options = {}) {
     }
     if (bestQuick) return bestQuick;
     const lastGuid = autoEat.food && autoEat.food.guid ? String(autoEat.food.guid) : null;
-    if (lastGuid && !isBad(lastGuid)) {
+    if (lastGuid && !isBad(lastGuid) && !bagProtectedGuids.has(lastGuid)) {
       const it = itemBag.get(lastGuid);
-      if (!it || it.count > 0) return { guid: lastGuid, at: 0, source: 'last' };
+      if (!bagItemIsProtected(it) && (!it || it.count > 0)) return { guid: lastGuid, at: 0, source: 'last' };
     }
     // No learned meal yet: pick the highest-stamina known food in the bag.
     let bestBag = null;
     for (const it of itemBag.values()) {
       if (!it || it.count <= 0 || it.configId === null || it.configId === undefined) continue;
+      if (bagItemIsProtected(it) || bagProtectedGuids.has(String(it.guid))) continue;
       if (isBad(it.guid)) continue;
       const info = foodInfo(it.configId);
       if (!info) continue;
@@ -4452,7 +4461,7 @@ export function createDecoder(options = {}) {
   const cookFlowStacks = (keepOpts = {}) => {
     const out = [];
     for (const it of itemBag.values()) {
-      if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+      if (!it || it.count <= 0 || bagItemIsProtected(it)) continue;
       const protectRare = keepOpts.keepRareSpecies !== undefined ? keepOpts.keepRareSpecies : autoCook.keepRareSpecies;
       const protectStar3 = keepOpts.keepStar3 !== undefined ? keepOpts.keepStar3 : autoCook.keepStar3;
       if (protectRare) {
@@ -4511,7 +4520,7 @@ export function createDecoder(options = {}) {
             const cands = [];
             for (const it of itemBag.values()) {
               if (!it || it.count <= 0 || it.configId !== cfg) continue;
-              if (bagItemIsShiny(it)) continue;
+              if (bagItemIsProtected(it)) continue;
               const avail = it.count - (allocated.get(it.guid) || 0);
               if (avail <= 0) continue;
               cands.push({ it, avail });
@@ -4532,7 +4541,7 @@ export function createDecoder(options = {}) {
         } else {
           const it = itemBag.get(ing.guid);
           if (it) {
-            const avail = bagItemIsShiny(it) ? 0 : it.count - (allocated.get(it.guid) || 0);
+            const avail = bagItemIsProtected(it) ? 0 : it.count - (allocated.get(it.guid) || 0);
             if (avail >= need) {
               allocated.set(it.guid, (allocated.get(it.guid) || 0) + need);
               outGroup.push({ guid: it.guid, count: need });
@@ -4551,7 +4560,7 @@ export function createDecoder(options = {}) {
           const usedCfg = new Set();
           const trySub = (it, wantCfg) => {
             if (!it || it.count <= 0 || usedCfg.has(it.guid)) return 0;
-            if (bagItemIsShiny(it)) return 0;
+            if (bagItemIsProtected(it)) return 0;
             if (wantCfg !== null && Number(it.configId) !== Number(wantCfg)) return 0;
             const avail = it.count - (allocated.get(it.guid) || 0);
             if (avail <= 0) return 0;
@@ -4560,7 +4569,7 @@ export function createDecoder(options = {}) {
           const subs = [];
           if (slot) {
             for (const it of itemBag.values()) {
-              if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+              if (!it || it.count <= 0 || bagItemIsProtected(it)) continue;
               const avail = trySub(it, null);
               if (avail <= 0) continue;
               const ii = ingredientInfo(it.configId);
@@ -4575,7 +4584,7 @@ export function createDecoder(options = {}) {
             }
           } else if (altConfigIds.length) {
             for (const it of itemBag.values()) {
-              if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+              if (!it || it.count <= 0 || bagItemIsProtected(it)) continue;
               if (!altConfigIds.includes(Number(it.configId))) continue;
               const avail = trySub(it, null);
               if (avail <= 0) continue;
@@ -4872,7 +4881,7 @@ export function createDecoder(options = {}) {
             if (count < need) continue;
             const it = itemBag.get(guid);
             if (!it || it.configId !== slot.configId) continue;
-            if (bagItemIsShiny(it)) continue;
+            if (bagItemIsProtected(it)) continue;
             let score = 0;
             if (typeof it.sellPrice !== 'number' || it.sellPrice <= 0) score += 50;
             if (it.uid !== undefined && it.uid !== null && playerUid !== null
@@ -4888,7 +4897,7 @@ export function createDecoder(options = {}) {
             if (count <= 0) continue;
             const it = itemBag.get(guid);
             if (!it) continue;
-            if (bagItemIsShiny(it)) continue;
+            if (bagItemIsProtected(it)) continue;
             const ing = ingredientInfo(it.configId);
             if (!ing || !ingredientMatchesSlot(ing, slot)) continue;
             const ig = Number(ing.grade) || 1;
@@ -5122,7 +5131,7 @@ export function createDecoder(options = {}) {
         const it = itemBag.get(next.guid);
         if (!it || it.count <= 0) continue;
         if (!creatureInfo(it.configId)) { autoSell.skippedUnsellable += 1; continue; }
-        if (it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { autoSell.skippedUnsellable += 1; continue; }
+        if (bagItemIsProtected(it) || it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { autoSell.skippedUnsellable += 1; continue; }
         const offer = findBestSellOffer(it.configId);
         if (!offer) { autoSell.skippedUnsellable += 1; continue; }
         if (offer.price !== null && offer.price <= 0) { autoSell.skippedUnsellable += 1; continue; }
@@ -5158,7 +5167,7 @@ export function createDecoder(options = {}) {
       autoSell.nextAt = now;
       return;
     }
-    if (it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) {
+    if (bagItemIsProtected(it) || it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) {
       autoSell.skippedUnsellable += 1;
       autoSell.current = null;
       autoSell.nextAt = now;
@@ -5265,7 +5274,7 @@ export function createDecoder(options = {}) {
     for (const it of itemBag.values()) {
       if (!it || it.count <= 0) continue;
       if (!creatureInfo(it.configId)) { skippedUnsellable += 1; continue; }
-      if (it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { skippedUnsellable += 1; continue; }
+      if (bagItemIsProtected(it) || it.isTakeOn || sellUnsellableConfigs.has(Number(it.configId))) { skippedUnsellable += 1; continue; }
       const offer = findBestSellOffer(it.configId);
       if (!offer) { skippedUnsellable += 1; continue; }
       const shopPrice = offer.price !== null && offer.price !== undefined ? Number(offer.price) : null;
@@ -6663,6 +6672,8 @@ export function createDecoder(options = {}) {
           autoEquipTool: autoCapture.autoEquipTool,
         },
         captureLog: captureLog.slice(-100),
+        bagProtectedConfigIds: [...bagProtectedCfgIds],
+        bagProtectedGuids: [...bagProtectedGuids],
         captureCollection: {
           totalCaught: collection.totalCaught,
           shinyCount: collection.shinyCount,
@@ -7096,6 +7107,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         if (typeof gv.onlyShiny === 'boolean') autoCapture.onlyShiny = gv.onlyShiny;
         if (typeof gv.autoToolMatch === 'boolean') autoCapture.autoToolMatch = gv.autoToolMatch;
         if (typeof gv.autoEquipTool === 'boolean') autoCapture.autoEquipTool = gv.autoEquipTool;
+      }
+      if (Array.isArray(data.bagProtectedConfigIds)) {
+        for (const v of data.bagProtectedConfigIds.slice(0, 2000)) { const n = Number(v); if (Number.isInteger(n) && n > 0) bagProtectedCfgIds.add(n); }
+      }
+      if (Array.isArray(data.bagProtectedGuids)) {
+        for (const v of data.bagProtectedGuids.slice(0, 2000)) { const s = String(v); if (/^\d+$/.test(s) && s !== '0') bagProtectedGuids.add(s); }
       }
       if (Array.isArray(data.captureLog)) {
         for (const r of data.captureLog.slice(-100)) {
@@ -10156,7 +10173,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         : null;
       const availByCfg = new Map();
       for (const it of itemBag.values()) {
-        if (!it || it.count <= 0 || bagItemIsShiny(it)) continue;
+        if (!it || it.count <= 0 || bagItemIsProtected(it)) continue;
         const c = Number(it.configId);
         availByCfg.set(c, (availByCfg.get(c) || 0) + it.count);
       }
@@ -10285,6 +10302,45 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     },
     cookAnywhere: (opts) => sendCookAnywhere(opts),
     getBagItems: () => [...itemBag.values()].map((it) => ({ ...it })),
+    setBagItemLock(opts = {}) {
+      if (typeof opts.lock !== 'boolean') return { ok: false, error: 'lock 必须是布尔值' };
+      let cfg = null, guid = null;
+      if (opts.configId !== undefined && opts.configId !== null && opts.configId !== '') {
+        const n = Number(opts.configId);
+        if (!Number.isInteger(n) || n <= 0) return { ok: false, error: 'configId 必须是正整数' };
+        cfg = n;
+      }
+      if (opts.guid !== undefined && opts.guid !== null && String(opts.guid).trim() !== '') {
+        const s = String(opts.guid).trim();
+        if (!/^\d+$/.test(s) || s === '0') return { ok: false, error: 'guid 必须是数字字符串' };
+        guid = s;
+      }
+      if (cfg === null && guid === null) return { ok: false, error: 'configId 与 guid 至少提供一个' };
+      if (opts.lock) {
+        if (cfg !== null) bagProtectedCfgIds.add(cfg);
+        if (guid !== null) bagProtectedGuids.add(guid);
+      } else {
+        if (cfg !== null) bagProtectedCfgIds.delete(cfg);
+        if (guid !== null) bagProtectedGuids.delete(guid);
+      }
+      stateDirty = true;
+      saveState();
+      return { ok: true, protection: api.getBagProtection() };
+    },
+    getBagProtection() {
+      return {
+        configIds: [...bagProtectedCfgIds].sort((a, b) => a - b),
+        guids: [...bagProtectedGuids].sort(),
+        bagItems: [...itemBag.values()].slice(0, 300).map((it) => ({
+          guid: String(it.guid),
+          configId: Number(it.configId),
+          name: nameZhOf(it.configId) || String(it.configId),
+          count: Number(it.count) || 0,
+          shiny: bagItemIsShiny(it),
+          lockedByList: bagItemIsLocalLocked(it),
+        })),
+      };
+    },
     getDailyStats: (date) => dailyStats.summary(date),
     getDailyStatsSummary: () => dailyStats.summary(),
     getCookRecipes: () => officialRecipeList(),

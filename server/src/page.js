@@ -904,6 +904,32 @@ const PAGE = `<!doctype html>
       <div class='sub' id='autoSellPeriodicState'></div>
       <div class='sub' id='autoSellDetail'></div>
     </section>
+
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-island.webp' alt=''>
+        <h2>锁定保护（防误吃/误煮/误卖）</h2>
+        <span class='sub'>本地清单持久保存</span>
+      </div>
+      <div class='sub'>游戏内的背包锁定只存在客户端内存中、不随网络背包包下发（已在官方协议 1,949 命令/3,839 消息中核实无对应字段），因此这里使用本工具的本地独立锁定清单：锁定的物品 ID 或具体堆叠 GUID 不会被自动吃、自动煮、自动出售。清单保存在本地缓存，重启不丢。</div>
+      <div class='row' style='margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center'>
+        <label class='field' style='flex:1;min-width:220px'>当前背包物品
+          <select id='lockBagSelect'></select>
+        </label>
+      </div>
+      <div class='row' style='margin-top:6px;flex-wrap:wrap;gap:6px'>
+        <button class='btn' id='lockByCfgBtn' type='button'>锁此物品(整个ID)</button>
+        <button class='btn cream' id='lockByGuidBtn' type='button'>只锁这一堆</button>
+        <button class='btn cream' id='lockRefreshBtn' type='button'>刷新背包/清单</button>
+        <button class='btn coral' id='lockClearAllBtn' type='button'>清空本地锁定</button>
+      </div>
+      <div class='row' style='margin-top:6px;gap:6px'>
+        <input type='text' id='lockManualInput' placeholder='手动输入物品configId或堆叠GUID' style='flex:1'>
+        <button class='btn' id='lockManualBtn' type='button'>按输入锁定</button>
+      </div>
+      <div class='sub' id='lockStateText' style='margin-top:8px'>尚未加载锁定清单</div>
+      <div class='row' id='lockChips' style='flex-wrap:wrap;gap:6px;margin-top:4px'></div>
+    </section>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-travel.png' alt=''>
@@ -2573,7 +2599,99 @@ if ($('keyImportBtn')) $('keyImportBtn').addEventListener('click', async () => {
     tick();
   } catch (e) { $('keyReloadState').textContent = '导入失败：' + e.message; }
 });
+let lastBagProtData = null;
+function renderBagProtection(d) {
+  lastBagProtData = d;
+  const sel = $('lockBagSelect');
+  if (sel && d && Array.isArray(d.bagItems)) {
+    const prev = sel.value;
+    sel.innerHTML = '';
+    if (!d.bagItems.length) {
+      const o = document.createElement('option'); o.value = ''; o.textContent = '（背包暂无同步物品）'; sel.appendChild(o);
+    }
+    for (const it of d.bagItems) {
+      const o = document.createElement('option');
+      o.value = it.configId + '|' + it.guid;
+      let txt = it.name + ' ×' + it.count + ' (ID ' + it.configId + ')' ;
+      if (it.lockedByList) txt += ' [已锁]';
+      if (it.shiny) txt += ' [焕彩]';
+      o.textContent = txt;
+      sel.appendChild(o);
+    }
+    if (prev) sel.value = prev;
+  }
+  const stateEl = $('lockStateText');
+  if (stateEl && d) stateEl.textContent = '已锁物品 ID 数：' + (d.configIds ? d.configIds.length : 0) + ' ｜ 锁定具体堆叠数：' + (d.guids ? d.guids.length : 0) + '（点 × 解锁）';
+  const box = $('lockChips');
+  if (box) {
+    box.innerHTML = '';
+    const addChip = (label, payload) => {
+      const sp = document.createElement('span');
+      sp.className = 'cap-badge';
+      sp.style.background = '#fef3c7'; sp.style.color = '#92400e'; sp.style.border = '1px solid #fcd34d';
+      sp.textContent = label + ' ';
+      const btn = document.createElement('button');
+      btn.textContent = '×'; btn.type = 'button';
+      btn.style.marginLeft = '4px'; btn.style.cursor = 'pointer';
+      btn.addEventListener('click', async () => {
+        try {
+          const body = Object.assign({ lock: false }, payload);
+          await post('/api/bag-lock', body);
+          await loadBagProtection();
+        } catch (e) { if ($('lockStateText')) $('lockStateText').textContent = '解锁失败：' + e.message; }
+      });
+      sp.appendChild(btn);
+      box.appendChild(sp);
+    };
+    for (const cid of (d && d.configIds) || []) addChip('ID ' + cid, { configId: cid });
+    for (const g of (d && d.guids) || []) {
+      const it = d.bagItems ? d.bagItems.find(x => x.guid === g) : null;
+      addChip('堆叠 ' + (it ? (it.name + ' ') : '') + g.slice(-6), { guid: g });
+    }
+  }
+}
+async function loadBagProtection() {
+  try {
+    const res = await fetch('/api/bag-protection');
+    const d = await res.json();
+    if (!res.ok) throw new Error((d && d.error) || ('HTTP ' + res.status));
+    renderBagProtection(d);
+  } catch (e) { if ($('lockStateText')) $('lockStateText').textContent = '锁定清单加载失败：' + e.message; }
+}
+async function sendBagLock(body) {
+  try {
+    await post('/api/bag-lock', body);
+    await loadBagProtection();
+  } catch (e) { if ($('lockStateText')) $('lockStateText').textContent = '锁定操作失败：' + e.message; }
+}
+function selectedLockPair() {
+  const v = $('lockBagSelect') ? String($('lockBagSelect').value || '') : '';
+  const parts = v.split('|');
+  const cfg = Number(parts[0]), guid = parts[1] || '';
+  return { configId: Number.isFinite(cfg) && cfg > 0 ? cfg : null, guid };
+}
+function bindLockProtectionEvents() {
+  if ($('lockByCfgBtn')) $('lockByCfgBtn').addEventListener('click', () => {
+    const p = selectedLockPair(); if (p.configId) sendBagLock({ lock: true, configId: p.configId });
+  });
+  if ($('lockByGuidBtn')) $('lockByGuidBtn').addEventListener('click', () => {
+    const p = selectedLockPair(); if (p.guid) sendBagLock({ lock: true, guid: p.guid });
+  });
+  if ($('lockManualBtn')) $('lockManualBtn').addEventListener('click', () => {
+    const raw = $('lockManualInput') ? String($('lockManualInput').value || '').trim() : '';
+    if (!raw) return;
+    if (raw.length > 10) sendBagLock({ lock: true, guid: raw });
+    else sendBagLock({ lock: true, configId: Number(raw) });
+  });
+  if ($('lockRefreshBtn')) $('lockRefreshBtn').addEventListener('click', () => { loadBagProtection(); });
+  if ($('lockClearAllBtn')) $('lockClearAllBtn').addEventListener('click', async () => {
+    if (!lastBagProtData) return;
+    for (const cid of lastBagProtData.configIds || []) await sendBagLock({ lock: false, configId: cid });
+    for (const g of lastBagProtData.guids || []) await sendBagLock({ lock: false, guid: g });
+  });
+}
 bindNewFeatureEvents();
+bindLockProtectionEvents();
 renderSoundState();
 loadOfficialCookRecipes();
 tick();
@@ -2932,6 +3050,32 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold });
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoEat: state });
+      return;
+    }
+    if (url.pathname === '/api/bag-protection' && req.method === 'GET') {
+      if (!decoder || !decoder.getBagProtection) { json(400, { error: '解码器尚未就绪' }); return; }
+      json(200, decoder.getBagProtection());
+      return;
+    }
+    if (url.pathname === '/api/bag-lock' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || typeof body.lock !== 'boolean') throw badRequest('lock 字段必须是布尔值');
+      const opts = { lock: body.lock };
+      if (body.configId !== undefined && body.configId !== null && body.configId !== '') {
+        const n = Number(body.configId);
+        if (!Number.isInteger(n) || n <= 0) throw badRequest('configId 必须是正整数');
+        opts.configId = n;
+      }
+      if (body.guid !== undefined && body.guid !== null && String(body.guid).trim() !== '') {
+        const s = String(body.guid).trim();
+        if (!/^\d+$/.test(s) || s === '0') throw badRequest('guid 必须是数字字符串');
+        opts.guid = s;
+      }
+      if (opts.configId === undefined && opts.guid === undefined) throw badRequest('configId 与 guid 至少提供一个');
+      if (!decoder || !decoder.setBagItemLock) { json(400, { error: '解码器尚未就绪' }); return; }
+      const out = decoder.setBagItemLock(opts);
+      if (!out || !out.ok) { json(400, { error: (out && out.error) || 'lock failed' }); return; }
+      json(200, out.protection || out);
       return;
     }
     if (url.pathname === '/api/daily' && req.method === 'GET') {
