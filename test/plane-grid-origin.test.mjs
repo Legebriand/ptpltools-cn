@@ -62,4 +62,3 @@ test('star islet plane101 grid origin learned from client 150, remaps nodes, fix
   assert.equal(rMine.ok, true, 'mine job finds remapped islet iron ore within 120m: ' + JSON.stringify(rMine));
   h.dec.stopMiningJob();
 });
-
