@@ -696,13 +696,16 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
-            <span>批量浇灌范围内未浇花（1619 目标列表）；每株消耗体力（实测约 1 点/株）</span>
+            <span>绑定自动瞬移到花旁（站距 1.8m、就位 350ms）后批量发 1619；浇完空闲 3.5s 回原位；每株约耗 1 点体力</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>范围 (米)
-            <input type='number' id='autoWaterRangeM' min='1' max='60' step='1' value='8' style='width:76px'>
+          <label class='field'>搜索范围 (米)
+            <input type='number' id='autoWaterRangeM' min='1' max='300' step='1' value='40' style='width:70px'>
+          </label>
+          <label class='field'>浇水半径 (米)
+            <input type='number' id='autoWaterGatherRangeM' min='1.5' max='8' step='0.5' value='4.5' style='width:64px'>
           </label>
           <label class='field'>每轮最多
             <input type='number' id='autoWaterBatch' min='1' max='30' step='1' value='10' style='width:66px'>
@@ -710,6 +713,9 @@ const PAGE = `<!doctype html>
           <label class='field'>间隔 (ms)
             <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
           </label>
+        </div>
+        <div class='row'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
         </div>
         <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
@@ -2253,12 +2259,17 @@ function renderAuto(st) {
   if (!busyWater) {
     if ($('autoWater')) $('autoWater').checked = aw.enabled === true;
     if ($('autoWaterRangeM') && aw.rangeM !== undefined) $('autoWaterRangeM').value = String(aw.rangeM);
+    if ($('autoWaterGatherRangeM') && aw.gatherRangeM !== undefined) $('autoWaterGatherRangeM').value = String(aw.gatherRangeM);
+    if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
   if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.candidates !== undefined ? aw.candidates : 0) + ' · 已浇 ' + (aw.watered || 0);
   let awTxt = aw.enabled ? '已开启' : '已关闭';
   if (aw.watered) awTxt += ' · 已浇水 ' + aw.watered;
+  if (aw.teleports) awTxt += ' · 瞬移 ' + aw.teleports + ' 次';
+  if (aw.seekPhase === 'settle') awTxt += ' · 落点就位中';
+  else if (aw.seekPhase === 'anchored') awTxt += ' · 花旁浇水';
   if (aw.failed) awTxt += ' · 失败 ' + aw.failed;
   if (aw.lastError) awTxt += ' · ' + escHtml(zhMsg(aw.lastError));
   setHtmlIfChanged($('autoWaterState'), awTxt);
@@ -2945,7 +2956,9 @@ async function saveAutoWater() {
   try {
     const data = await post('/api/auto-water', {
       enabled: $('autoWater').checked,
-      rangeM: Number($('autoWaterRangeM').value) || 8,
+      teleport: $('autoWaterTeleport') ? $('autoWaterTeleport').checked !== false : true,
+      rangeM: Number($('autoWaterRangeM').value) || 40,
+      gatherRangeM: Number($('autoWaterGatherRangeM') && $('autoWaterGatherRangeM').value) || 4.5,
       batch: Number($('autoWaterBatch').value) || 10,
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
@@ -2955,6 +2968,8 @@ async function saveAutoWater() {
 }
 if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
 if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
+if ($('autoWaterGatherRangeM')) $('autoWaterGatherRangeM').addEventListener('change', saveAutoWater);
+if ($('autoWaterTeleport')) $('autoWaterTeleport').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
 let lastAutoCookOptSig = '';
@@ -3754,12 +3769,14 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-water' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
+      if (body && body.teleport !== undefined && typeof body.teleport !== 'boolean') { json(400, { error: 'teleport must be boolean' }); return; }
       const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
+        teleport: body && typeof body.teleport === 'boolean' ? body.teleport : undefined,
         rangeM: body ? body.rangeM : undefined,
+        gatherRangeM: body ? body.gatherRangeM : undefined,
         batch: body ? body.batch : undefined,
         intervalMs: body ? body.intervalMs : undefined,
-        forget: body && body.forget === true,
       };
       const state = relay.setAutoWater ? relay.setAutoWater(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }

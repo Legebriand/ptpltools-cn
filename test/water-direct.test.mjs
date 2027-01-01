@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHarness } from './helpers.mjs';
+import { createHarness, waitFor } from './helpers.mjs';
+import { fieldNum } from './helpers.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
 
 const packVarints = (nums) => {
@@ -69,4 +73,44 @@ test('page categorizes autoWater under no-teleport stamina card and does not cla
   assert.equal(card1.includes("id='autoWater'"), false, 'autoWater removed from stamina-free card');
   assert.ok(card2.includes("id='autoWater'"), 'autoWater in no-teleport stamina-consuming card');
   assert.equal(card2.includes('未浇花浇水，不耗体力'), false, 'old stamina-free claim removed');
+});
+
+const canBag1634 = () => {
+  const itemRaw = Buffer.concat([pbVarint(1, 20014), pbVarint(2, 2308), pbVarint(4, 1)]);
+  const itemManager = pbMessage(1, [itemRaw]);
+  const bagInfo = Buffer.concat([pbVarint(1, 1), pbMessage(2, [itemManager]), pbVarint(3, 99)]);
+  return Buffer.concat([pbMessage(1, [bagInfo]), pbVarint(2, 1)]);
+};
+
+const farFlowerEntity = (guid, x, z) => Buffer.concat([
+  pbVarint(1, guid), pbVarint(2, 27), pbVarint(3, 50195),
+  pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])]),
+  pbMessage(64, [pbVarint(1, 0), pbVarint(2, 0)]),
+]);
+
+test('autoWater teleport seek TPs to stand, sends 1619 with official scene_id, and restores origin on disable', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptpl-wtp-'));
+  const stateFile = path.join(dir, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId: 10000030, sceneConfigId: 2, sceneEntities: 10, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 } }));
+  const h = createHarness(t, { stateFile });
+  h.s2c(1634, canBag1634());
+  h.s2c(5018, pbMessage(1, [farFlowerEntity(7101, 30, 0)]));
+  h.dec.setAutoWater({ enabled: true, teleport: true, rangeM: 80, gatherRangeM: 4.5 });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 150), 3000);
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 1619), 4000);
+  const sent150 = h.injected.filter((f) => f && f.cmdId === 150);
+  const sent1619 = h.injected.filter((f) => f && f.cmdId === 1619).slice(-1)[0];
+  assert.ok(sent150.length >= 1, 'teleport position report sent before watering');
+  assert.ok(h.injected.findIndex((f) => f && f.cmdId === 150) < h.injected.findIndex((f) => f && f.cmdId === 1619), '150 precedes 1619');
+  assert.equal(fieldNum(sent1619.body, 1), 2308, '1619 item_guid from bag watering bucket');
+  assert.equal(fieldNum(sent1619.body, 3), 2, '1619 scene_id uses official sceneConfigId (2), not resourceId 10000030');
+  assert.ok(['settle', 'anchored'].includes(h.dec.autoWaterState.seekPhase), 'seek is in post-teleport phase');
+  const wBefore = h.dec.autoWaterState.watered;
+  h.s2c(1620, pbMessage(2, [sent1619.body]));
+  assert.equal(h.dec.autoWaterState.watered, wBefore + 1, '1620 success ack increments watered');
+  assert.equal(h.dec.autoWaterState.candidates, 0, 'watered flower leaves candidates');
+  const tpBefore = h.injected.filter((f) => f && f.cmdId === 150).length;
+  h.dec.setAutoWater({ enabled: false });
+  assert.equal(h.injected.filter((f) => f && f.cmdId === 150).length, tpBefore + 1, 'disable restores origin via one 150 report');
+  assert.equal(h.dec.autoWaterState.seekPhase, 'idle');
 });
