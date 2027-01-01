@@ -895,6 +895,13 @@ export function createDecoder(options = {}) {
   let suppressServerPacket = false;
   let liveInWorld = false; // client has actually entered the world this session
   let clientSceneIntentAt = 0; // real client asked for a scene enter/transport
+// StellarSea travel/scene-transition requests and in-mode activity packets (cmd-names.json StellarSea*).
+// Rapid resync (5026 + stealthHide) and auto scene refresh must never fire during StellarSea travel/lobby: it otherwise
+// treats creature-less StellarSea scenes as an 'empty scene' and loops 5026 every 7s, swallowing scene loads and cancelling departure.
+const STELLAR_TRAVEL_CMDS = new Set([9913, 9917, 9921, 9925, 9927, 9945]);
+const STELLAR_ACTIVITY_CMDS = new Set([9912, 9913, 9917, 9918, 9919, 9920, 9921, 9922, 9925, 9926, 9927, 9928, 9931, 9938, 9939, 9940, 9941, 9944, 9945, 9946, 9947, 9948]);
+const STELLAR_RESYNC_HOLD_MS = 60000;
+let lastStellarSeaAt = 0;
   let allowInjectDuringSceneLoad = false;
   const CLIENT_SCENE_INTENT_MS = 12000;
   const RAPID_SYNC_SETTLE_MS = 1500;
@@ -3092,6 +3099,17 @@ export function createDecoder(options = {}) {
   };
   const applySemantic = (direction, frame) => {
     const cmd = frame.cmdId;
+    if (STELLAR_ACTIVITY_CMDS.has(cmd)) {
+      lastStellarSeaAt = Date.now();
+      if (stealthHide || sceneSyncPendingAt || suppressServerPacket) {
+        clearStealth('stellar sea activity cmd ' + cmd);
+        sceneSyncPendingAt = 0;
+        suppressServerPacket = false;
+      }
+      rapidSync.waitingSeq = 0;
+      rapidSync.waitingAt = 0;
+      rapidSync.emptySince = 0;
+    }
     let stealthAck = false;
     if (direction === 's2c') {
       const now = Date.now();
@@ -3130,7 +3148,7 @@ export function createDecoder(options = {}) {
       if (cmd === 902 || cmd === 910 || cmd === 961 || cmd === 966 || cmd === 983
           || cmd === 5002 || cmd === 5006 || cmd === 5014 || cmd === 5019
           || cmd === 5021 || cmd === 5026 || cmd === 5036 || cmd === 5038
-          || cmd === 4427) {
+          || cmd === 4427 || STELLAR_TRAVEL_CMDS.has(cmd)) {
         const now = Date.now();
         clientSceneIntentAt = now;
         clearStealth('client scene request cmd ' + cmd);
@@ -5599,6 +5617,13 @@ export function createDecoder(options = {}) {
     if (!rapidSync.enabled) { ddecision('rapidSync', 'disabled'); return; }
     if (typeof onInject !== 'function') { rapidSync.lastError = 'no injector'; ddecision('rapidSync', 'no injector'); return; }
     const now = Date.now();
+    if (lastStellarSeaAt && now - lastStellarSeaAt < STELLAR_RESYNC_HOLD_MS) {
+      rapidSync.waitingSeq = 0;
+      rapidSync.waitingAt = 0;
+      rapidSync.emptySince = 0;
+      ddecision('rapidSync', 'stellar sea travel guard');
+      return;
+    }
     if (autoRefresh.phase !== 'idle') {
       // Rapid sync supersedes any half-finished auto-refresh cycle.
       dlog('sync', `rapid cleared stale refresh phase=${autoRefresh.phase}`);
@@ -5667,6 +5692,10 @@ export function createDecoder(options = {}) {
 
   const autoRefreshTick = () => {
     const now = Date.now();
+    if (lastStellarSeaAt && now - lastStellarSeaAt < STELLAR_RESYNC_HOLD_MS) {
+      ddecision('autoRefresh', 'stellar sea travel guard');
+      return;
+    }
     if (now < sceneRequestBackoffUntil) {
       ddecision('autoRefresh', 'scene request backoff', `${sceneRequestBackoffUntil - now}ms left`);
       return;

@@ -1,0 +1,50 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHarness, spawnEntities } from './helpers.mjs';
+import { pbVarint, pbMessage } from '../server/src/proto-build.js';
+
+function setupWorldHarness(t, sceneId = 1001) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() });
+  t.after(() => t.mock.timers.reset());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptpl-stellar-'));
+  const stateFile = path.join(dir, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId, sceneConfigId: sceneId }), 'utf8');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const h = createHarness(t, { stateFile });
+  // One ordinary fish creature present (bypasses 7s empty-scene wait so intervalMs=0 fires immediately on tick).
+  spawnEntities(h, [{ guid: 910001, configId: 41002, type: 7, x: 2, z: 2 }]);
+  h.c2s(150, pbMessage(6, [pbVarint(1, 1)])); // liveInWorld = true + real playerPos
+  return h;
+}
+
+test('control: rapidSync with intervalMs=0 injects 5026 resync on a normal scene with creatures', (t) => {
+  const h = setupWorldHarness(t, 1001);
+  h.dec.setRapidSync({ enabled: true, intervalMs: 0 });
+  t.mock.timers.tick(2000);
+  assert.ok(h.dec.rapidSyncState.sent > 0 && h.injected.some((f) => f && f.cmdId === 5026), 'control fires 5026 when unguarded');
+});
+
+test('StellarSea departure cmd 9917 clears any active stealthHide and blocks rapidSync 5026 for 30s', (t) => {
+  const h = setupWorldHarness(t, 1001);
+  h.dec.setRapidSync({ enabled: true, intervalMs: 0 });
+  t.mock.timers.tick(2000);
+  const sentBefore = h.dec.rapidSyncState.sent;
+  assert.ok(sentBefore > 0, 'precondition: rapidSync had sent at least one 5026 before departure');
+  h.c2s(9917, Buffer.alloc(0)); // StellarSeaStartReq
+  assert.equal(h.dec.isStealthHideNow(), false, '9917 immediately clears stealthHide');
+  assert.equal(h.dec.consumeSuppressServerFrame(), false, 'no server frame suppressed after 9917');
+  t.mock.timers.tick(30000);
+  assert.equal(h.dec.rapidSyncState.sent, sentBefore, 'zero additional rapidSync 5026 sent during StellarSea hold');
+});
+
+test('StellarSea server notify 9912 (InGameDataNotify) also blocks rapidSync and autoRefresh resync injection', (t) => {
+  const h = setupWorldHarness(t, 1001);
+  h.dec.setRapidSync({ enabled: true, intervalMs: 0 });
+  h.s2c(9912, Buffer.alloc(0));
+  t.mock.timers.tick(30000);
+  assert.equal(h.dec.rapidSyncState.sent, 0, 'zero 5026 sent for 30s after StellarSea activity packet 9912');
+  assert.equal(h.dec.isStealthHideNow(), false);
+});
