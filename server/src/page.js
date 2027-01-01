@@ -860,6 +860,35 @@ const PAGE = `<!doctype html>
         <div class='sub' id='starEventsStateText'>已关闭</div>
       </div>
       </section>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <h2>季节活动采集</h2>
+          <span class='sub'>扫除雪堆 · 雪晶</span>
+        </div>
+        <div class='tool'>
+          <div class='tool-head'>
+            <img src='/ui/app-automation.png' alt=''>
+            <div class='tool-title'>
+              <strong>扫除雪堆</strong>
+              <span>雪堆 30269–30272（Snow Mound）· cmd 4325 交互，领取雪晶 30299 等季节奖励</span>
+            </div>
+            <label class='switch'><input type='checkbox' id='snowdriftEnabled'><span class='slider'></span></label>
+          </div>
+          <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+            <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+              <input type='checkbox' id='snowdriftTeleport' checked> <span>自动瞬移靠近（远雪堆瞬移到 1.6m 站位）</span>
+            </label>
+            <label class='field'>作用范围 (米，最大 500)
+              <input type='number' id='snowdriftRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
+            </label>
+            <label class='field'>就近范围 (米)
+              <input type='number' id='snowdriftGatherRangeM' min='2' max='15' step='0.5' value='4' style='width:70px'>
+            </label>
+          </div>
+          <div class='sub' id='snowdriftStateText'>已关闭</div>
+        </div>
+      </section>
     </div>
     <div class='page-panel' id='page-routes' data-page='routes'>
       <section class='card'>
@@ -1451,6 +1480,7 @@ function render(st) {
   renderMultiGuard(st.multiGuard || {});
   renderStarEvents(st.starEvents || {});
   renderShellGather(st.shellGather || {});
+  renderSnowdrift(st.snowdriftGather || {});
   renderMushroom(st.mushroomGather || {});
   renderLootPickup(st.lootPickup || {});
   renderCaptureLog(st.captureLog || [], st.captureCollection || null);
@@ -1943,6 +1973,7 @@ function renderMiningState(j) {
 let busyLoot = false;
 let busyMushroom = false;
 let busyShellGather = false;
+let busySnowdrift = false;
 let busyStarEvents = false;
 function renderStarEvents(s) {
   if (!$('starEventsStateText')) return;
@@ -1989,6 +2020,28 @@ function renderShellGather(s) {
   if (s.lastError) parts.push(s.lastError);
   $('shellGatherStateText').textContent = parts.join(' · ');
 }
+function renderSnowdrift(s) {
+  if (!$('snowdriftStateText')) return;
+  if (!busySnowdrift) {
+    $('snowdriftEnabled').checked = s.enabled === true;
+    $('snowdriftTeleport').checked = s.teleport !== false;
+    if (s.rangeM !== undefined) $('snowdriftRangeM').value = String(s.rangeM);
+    if (s.gatherRangeM !== undefined) $('snowdriftGatherRangeM').value = String(s.gatherRangeM);
+  }
+  const parts = [];
+  parts.push(s.enabled ? '已开启' : '已关闭');
+  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
+  parts.push('已扫雪堆 ' + (s.swept || 0));
+  parts.push('雪晶 +' + (s.crystals || 0));
+  if (s.attempts) parts.push('尝试 ' + s.attempts);
+  if (s.refused) parts.push('被拒 ' + s.refused);
+  if (s.timeouts) parts.push('超时 ' + s.timeouts);
+  if (s.lastRewards && s.lastRewards.length) parts.push('上次奖励 ' + s.lastRewards.map((r) => r.configId + '×' + r.count).join('、'));
+  parts.push('场上雪堆 ' + (s.snowdriftsLive || 0));
+  if (s.lastError) parts.push(s.lastError);
+  $('snowdriftStateText').textContent = parts.join(' · ');
+}
 function renderMushroom(s) {
   if (!$('mushroomStateText')) return;
   if (!busyMushroom) {
@@ -2031,7 +2084,7 @@ function renderLootPickup(s) {
 function isAutomationEnableCall(url, body) {
   if (!body || typeof body !== 'object') return false;
   if (url === '/api/auto-capture' || url === '/api/auto-gather' || url === '/api/auto-water' || url === '/api/auto-eat' || url === '/api/auto-cook' || url === '/api/auto-refresh') return body.enabled === true;
-  if (url === '/api/shell-gather' || url === '/api/mushroom-gather' || url === '/api/loot-pickup') return body.enabled === true;
+  if (url === '/api/shell-gather' || url === '/api/snowdrift-gather' || url === '/api/mushroom-gather' || url === '/api/loot-pickup') return body.enabled === true;
   if (url === '/api/star-events') return body.catchShootingStar === true || body.pickDriftingStar === true;
   if (url === '/api/chop/all' || url === '/api/mining/all') return true;
   return false;
@@ -2594,6 +2647,23 @@ async function saveShellGather() {
 for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherTeleport', 'shellGatherCatchSea', 'shellGatherBatch990', 'shellGatherRangeM', 'shellGatherStandoffM']) {
   $(id).addEventListener('change', saveShellGather);
 }
+async function saveSnowdrift() {
+  if (busySnowdrift) return;
+  busySnowdrift = true;
+  try {
+    const data = await post('/api/snowdrift-gather', {
+      enabled: $('snowdriftEnabled').checked,
+      teleport: $('snowdriftTeleport').checked,
+      rangeM: Number($('snowdriftRangeM').value) || 120,
+      gatherRangeM: Number($('snowdriftGatherRangeM').value) || 4,
+    });
+    if (lastState && data.snowdriftGather) { lastState.snowdriftGather = data.snowdriftGather; renderSnowdrift(data.snowdriftGather); }
+  } catch (e) { $('snowdriftStateText').textContent = '错误：' + e.message; }
+  busySnowdrift = false;
+}
+for (const id of ['snowdriftEnabled', 'snowdriftTeleport', 'snowdriftRangeM', 'snowdriftGatherRangeM']) {
+  $(id).addEventListener('change', saveSnowdrift);
+}
 async function saveMushroom() {
   if (busyMushroom) return;
   busyMushroom = true;
@@ -3062,6 +3132,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         autoMining: relay.autoMiningState || {},
         starEvents: relay.starEventsState || {},
         shellGather: relay.shellGatherState || {},
+        snowdriftGather: relay.snowdriftGatherState || {},
         mushroomGather: relay.mushroomGatherState || {},
         lootPickup: relay.lootPickupState || {},
         multiGuard: relay.multiGuardState || {},
@@ -3147,6 +3218,21 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const state = relay.setShellGather ? relay.setShellGather(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { shellGather: state });
+      return;
+    }
+    if (url.pathname === '/api/snowdrift-gather' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const opts = {
+        enabled: optBoundaryBool(body.enabled, 'enabled'),
+        teleport: optBoundaryBool(body.teleport, 'teleport'),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
+        standoffM: optBoundaryNumber(body.standoffM, 'standoffM', 0.8, 4, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 15, false),
+        settleMs: optBoundaryNumber(body.settleMs, 'settleMs', 100, 2000, true),
+      };
+      const state = relay.setSnowdriftGather ? relay.setSnowdriftGather(opts) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { snowdriftGather: state });
       return;
     }
     if (url.pathname === '/api/mushroom-gather' && req.method === 'POST') {
