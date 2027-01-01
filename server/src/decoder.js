@@ -1541,7 +1541,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     // Placed furniture/decor is also type 101 and often isAllowedPickup, so
     // the pickup flag alone is NOT enough: true loot carries a drop payload,
     // was dropped by a player, or has a drop source type (909 overrides this).
-    if (dropItem || droppedByPlayer || sourceType === 2 || sourceType === 15) {
+    if (droppedByPlayer || sourceType === 2) return 'bag-drop';
+    if (sourceType === 15) return null;
+    if (dropItem || sourceType === 16) {
       return shellName ? 'shell' : 'drop';
     }
     if (pickup && shellName) return 'shell';
@@ -7010,6 +7012,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if ((shakeCd.get(String(n.guid)) || 0) > now) return false;
     if (shakeSession && String(shakeSession.guid) === String(n.guid)) return false;
     if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) return false;
+    if (!(Number(n.shakeFruitTotal) > 0)) return false;
     return true;
   };
   const shakeNear = (center, radius, now) => {
@@ -7256,9 +7259,10 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       if (!n || n.category !== 'tree' || n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
       if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) continue;
       if (!center || waterDist2d(n, center) > range) continue;
+      if (n.digCostEcology === true) ecoTreeCount += 1;
+      if (!(Number(n.shakeFruitTotal) > 0)) continue;
       candidates += 1;
       if (Number(n.shakeFruitRemain) > 0) fruitBearing += 1;
-      if (n.digCostEcology === true) ecoTreeCount += 1;
       if (shakeEligible(n, now)) readyCount += 1;
     }
     return {
@@ -11236,8 +11240,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   function lootCandidates(now) {
     const out = [];
     for (const n of gatherNodes.values()) {
-      if (n.category !== 'drop') continue;
-      if (n.droppedByPlayer && lootPickup.ignoreDropped) continue;
+      if (n.category !== 'drop' && n.category !== 'bag-drop') continue;
+      if ((n.droppedByPlayer || n.category === 'bag-drop') && lootPickup.ignoreDropped) continue;
       if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
       if (toolJob.active && toolJob.pick && String(toolJob.pick.guid) === String(n.guid)) continue;
       if (!lootAllowed(n.guid, now)) continue;
@@ -11534,8 +11538,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
 
   const lootPickupState = () => {
+    const nowForLive = Date.now();
     let dropsLive = 0;
-    for (const n of gatherNodes.values()) if (n.category === 'drop') dropsLive += 1;
+    for (const n of lootCandidates(nowForLive)) if (distanceToNode(n) <= (lootPickup.rangeM || 120)) dropsLive += 1;
     const seek = lootPickup.seek;
     let target = null;
     if (seek.targetGuid !== null) {
