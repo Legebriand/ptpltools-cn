@@ -1,8 +1,8 @@
 @echo off
-rem PetitPlanet local relay - portable one-click start/stop (visible consoles).
-rem Launches relay + WinDivert proxy in VISIBLE console windows and keeps a control
-rem console open (no auto-close). Stop logic is built in: press S in the control console,
-rem run Start-PetitPlanet.cmd stop, or double-click legacy Stop-PetitPlanet.cmd.
+rem PetitPlanet local relay - portable one-click start/stop (single control console).
+rem Runs relay + WinDivert proxy hidden in background and keeps one control
+rem console open (S stop, R restart, L logs, Q quit). Stop logic built in:
+rem Also supports: Start-PetitPlanet.cmd stop (legacy Stop-PetitPlanet.cmd forwards).
 setlocal EnableExtensions
 cd /d "%~dp0"
 
@@ -90,7 +90,7 @@ powershell -NoProfile -Command "$u='http://127.0.0.1:%HTTP%/api/state'; for($i=0
 if errorlevel 1 echo [WARN] dashboard did not answer yet - press L below or check server\relay.err.log
 
 if not defined PP_RELAY_ONLY (
-  echo Starting hidden WinDivert proxy service (logs: client\client.log) ^(game process: %GPROC%, region: %REGIONLABEL%^) ...
+  echo Starting hidden WinDivert proxy service - logs client\client.log, game process %GPROC%, region %REGIONLABEL% ...
   powershell -NoProfile -Command "Start-Process -FilePath '%NODE%' -ArgumentList 'client\local-proxy.js','--server','127.0.0.1','--port','%PORT%','--plain','--token','%TOKEN%','--process','%GPROC%','--region','%REGION%','--game-port','%GAMEPORT%' -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput '%ROOT%client\client.log' -RedirectStandardError '%ROOT%client\client.err.log'"
   ping -n 2 127.0.0.1 >nul
 )
