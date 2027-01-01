@@ -3246,6 +3246,7 @@ export function createDecoder(options = {}) {
     if (cmd === 5017 && direction === 's2c') {
       starEventOnRemoveBody(frame.body);
       toolJobOnEntityRemove(frame.body);
+      meteoriteOnEntityRemove(frame.body);
       shellGatherOnRemoveBody(frame.body);
       snowdriftOnRemoveBody(frame.body);
       mushroomGatherOnRemoveBody(frame.body);
@@ -4060,6 +4061,16 @@ export function createDecoder(options = {}) {
         }
         snowdriftOnInteractAck(ret, guid, rewards);
       } catch { /* malformed 4326 */ }
+      return;
+    }
+    if (cmd === 915 && direction === 's2c') {
+      // SceneDigPitRsp: f1 retcode (0 omitted), f2 echoed req, f3 rewards.
+      try {
+        const root = parseDeep(frame.body);
+        const retRaw = numOf(pfield(root, 1));
+        const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
+        meteoriteOnAck(ret);
+      } catch { /* malformed 915 */ }
       return;
     }
     if (cmd === 993 && direction === 's2c') {
@@ -6379,6 +6390,7 @@ export function createDecoder(options = {}) {
     let bestD = Infinity;
     for (const node of gatherNodes.values()) {
       if (!categories.includes(node.category)) continue;
+      if (categories.includes('mineral') && isMeteoriteNode(node)) continue;
       if (!gatherNodeEligible(node, now)) continue;
       const d = distanceToNode(node);
       if (d === Infinity) continue;
@@ -7444,8 +7456,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return Buffer.concat(parts);
   };
 
-  const isOreNode = (n) => n && n.category === 'mineral' && ORE_CONFIG_IDS.has(Number(n.configId));
   const isShovelOre = (target) => Number(target && target.configId) === 39009 || /陨星|meteor/i.test(String(target && target.name || ''));
+  const isMeteoriteNode = (n) => !!(n && n.category === 'mineral' && isShovelOre(n));
+  const isOreNode = (n) => n && n.category === 'mineral' && ORE_CONFIG_IDS.has(Number(n.configId)) && !isShovelOre(n);
   const liveJobNodes = (kind) => {
     const out = [];
     for (const n of gatherNodes.values()) {
@@ -7562,19 +7575,17 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
   const startToolJob = (kind, opts = {}) => {
     if (toolJob.active) return { ok: false, error: '已有砍树/挖矿任务正在运行' };
+    if (meteoriteDig.active) return { ok: false, error: '自动挖陨星矿任务正在运行' };
     if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
     const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : 120; // seek_radius
     const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 6.5; // gather_range
     const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350; // seek_settle_ms
     const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 2.0; // standoff
     const teleport = opts.teleport !== false; // auto_seek teleport enabled by default
-    const onlyMeteorite = kind === 'mine' && opts.onlyMeteorite === true;
     let pool = teleport
       ? liveJobNodes(kind).filter((n) => Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= rangeM)
       : inRangeJobNodes(kind, gatherRangeM);
-    if (onlyMeteorite) pool = pool.filter((n) => isShovelOre(n));
     if (!pool.length) {
-      if (onlyMeteorite) return { ok: false, error: '搜索范围 ' + (teleport ? rangeM : gatherRangeM) + 'm 内没有陨星矿 (39009) 矿床（当前场景共 ' + liveJobNodes('mine').length + ' 处矿床）' };
       return { ok: false, error: (teleport ? '搜索半径 ' : '附近范围 ') + (teleport ? rangeM : gatherRangeM) + 'm 内没有' + (kind === 'chop' ? '可砍的树' : '可挖的矿点') + '（当前场景共发现 ' + liveJobNodes(kind).length + ' 个）' };
     }
     const maxTargets = Number.isFinite(Number(opts.maxTargets)) ? Math.max(0, Math.min(10000, Math.floor(Number(opts.maxTargets)))) : 0;
@@ -7593,7 +7604,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     toolJob.settleMs = settleMs;
     toolJob.standoffM = standoffM;
     toolJob.teleport = teleport;
-    toolJob.onlyMeteorite = onlyMeteorite;
+    toolJob.onlyMeteorite = false;
     toolJob.stands = [];
     toolJob.standIndex = 0;
     toolJob.stand = null;
@@ -7935,10 +7946,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const defaultMaxHits = kind === 'chop' ? 4 : 6;
     let maxHits = defaultMaxHits;
     if (active) maxHits = toolJob.maxHits;
-    let onlyMeteorite = false;
-    if (active) onlyMeteorite = toolJob.onlyMeteorite === true;
+    const onlyMeteorite = false;
     let meteoriteLive = 0;
-    if (kind === 'mine') meteoriteLive = live.filter((n) => isShovelOre(n)).length;
+    if (kind === 'mine') {
+      for (const n of gatherNodes.values()) if (isMeteoriteNode(n)) meteoriteLive += 1;
+    }
     let planned = 0;
     if (active) planned = toolJob.targets.length;
     else if (last) planned = last.planned;
@@ -7980,6 +7992,314 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     common.ores = live.map((n) => ({ guid: n.guid, name: n.name, nameZh: nameZhOf(n.configId) || null, configId: n.configId, x: n.x, z: n.z, tool: isShovelOre(n) ? TOOL_SHOVEL : TOOL_AXE, toolLabel: isShovelOre(n) ? 'Shovel' : 'Axe/Pickaxe' }));
     common.gains = common.gains || 0;
     return common;
+  };
+
+  // ---- Independent Meteorite Ore digging (cmd 914 SceneDigPitReq -> 915 SceneDigPitRsp) ----
+  // Live CN capture 2027-01-01 08:03:28: client sends
+  //   914 { scene_id=2, target_guid=61645, location=LocationData{plane(101){x,z,layer}}, from_guid=playerGuid }
+  // -> 915 empty (retcode 0), 5017 removes the ore, 5018 creates 10201 Pit, 1631 gives 2x 30136 Meteorite Ore.
+  // This is separate from ordinary pickaxe/axe mining (39000-39008/39010) and does not consume stamina.
+  const meteoriteStats = () => ({ ores: 0, digs: 0, teleports: 0, skippedFar: 0, refused: 0, timeouts: 0 });
+  const meteoriteDig = {
+    active: false, phase: 'idle', targets: [], doneGuids: new Set(), target: null,
+    rangeM: 120, gatherRangeM: 6.5, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0,
+    stats: meteoriteStats(), realPos: null, serverPos: null, pend: null,
+    nextAt: 0, startedAt: 0, lastRun: null, lastError: null, lastRet: null,
+  };
+  const liveMeteoriteNodes = () => {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (!isMeteoriteNode(n) || n.x === null || n.z === null) continue;
+      out.push(n);
+    }
+    out.sort((a, b) => manhattanFrom(a, playerPos) - manhattanFrom(b, playerPos) || String(a.guid).localeCompare(String(b.guid)));
+    return out;
+  };
+  const meteoriteBuildDigBody = (targetGuid, x, z) => {
+    const sceneId = Number(semantic.sceneConfigId);
+    if (!Number.isFinite(sceneId) || sceneId <= 0) return null;
+    const cell = cellForLanding(Number(x), Number(z));
+    const plane = pbMessage(101, [pbVarint(1, cell[0]), pbVarint(2, cell[1]), pbVarint(3, cell[2] || 1)]);
+    return Buffer.concat([
+      pbVarint(1, sceneId),
+      pbVarint(2, BigInt(targetGuid)),
+      pbMessage(3, [plane]),
+      pbVarint(5, playerGuid),
+    ]);
+  };
+  const meteoriteReportPos = (pos, snapY = true) => {
+    if (!playerGuid || !pos) return false;
+    let y = playerPos && Number.isFinite(Number(playerPos.y)) ? Number(playerPos.y) : 0;
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
+    const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+    if (r) meteoriteDig.serverPos = { x: Number(pos.x), z: Number(pos.z) };
+    return !!r;
+  };
+  const meteoriteFinish = (reason) => {
+    if (!meteoriteDig.active) return;
+    if (meteoriteDig.teleport && playerGuid && playerPos && playerPos.x !== null && playerPos.z !== null) {
+      const ry = Number.isFinite(Number(playerPos.y)) ? Number(playerPos.y) : 0;
+      if (injectCommand(150, jobPosBody(playerPos.x, ry, playerPos.z))) {
+        dlog('gather', 'meteorite dig restored real player pos (' + Number(playerPos.x).toFixed(2) + ', ' + Number(playerPos.z).toFixed(2) + ')');
+      }
+    }
+    const stats = { ...meteoriteDig.stats };
+    if ((reason === 'done' || reason === 'cancelled') && meteoriteDig.stats.refused === 0) meteoriteDig.lastError = null;
+    const rec = {
+      kind: 'meteorite', at: Date.now(), reason: reason || 'done', rangeM: meteoriteDig.rangeM,
+      lastError: meteoriteDig.lastError, stats, startedAt: meteoriteDig.startedAt,
+      elapsedMs: Date.now() - meteoriteDig.startedAt, planned: meteoriteDig.targets.length,
+    };
+    meteoriteDig.lastRun = rec;
+    meteoriteDig.active = false;
+    meteoriteDig.phase = 'idle';
+    meteoriteDig.target = null;
+    meteoriteDig.pend = null;
+    dlog('gather', 'meteorite dig finished: ' + rec.reason + ' ' + JSON.stringify(stats));
+    pushEvent('gather', 'meteorite dig finished: ' + rec.reason + ' (ores ' + stats.ores + ')');
+    stateDirty = true;
+  };
+  const meteoriteState = () => {
+    const live = liveMeteoriteNodes();
+    const active = meteoriteDig.active;
+    const last = meteoriteDig.lastRun;
+    let target = null;
+    if (active && meteoriteDig.target) {
+      const t = meteoriteDig.target;
+      target = { guid: String(t.guid), configId: t.configId, name: t.name, nameZh: nameZhOf(t.configId) || null };
+    }
+    const px = playerPos ? Number(playerPos.x) : 0;
+    const pz = playerPos ? Number(playerPos.z) : 0;
+    let rangeM = 120;
+    if (active) rangeM = meteoriteDig.rangeM;
+    else if (last && last.rangeM) rangeM = last.rangeM;
+    let gatherRangeM = 6.5;
+    if (active) gatherRangeM = meteoriteDig.gatherRangeM;
+    const inSeek = live.filter((n) => Math.hypot(Number(n.x) - px, Number(n.z) - pz) <= rangeM).length;
+    const inGather = live.filter((n) => Math.hypot(Number(n.x) - px, Number(n.z) - pz) <= gatherRangeM).length;
+    let stats = meteoriteStats();
+    if (active) stats = { ...meteoriteDig.stats };
+    else if (last) stats = { ...last.stats };
+    let lastError = null;
+    if (active) lastError = meteoriteDig.lastError;
+    else if (last) lastError = last.lastError || null;
+    return {
+      active,
+      phase: active ? meteoriteDig.phase : null,
+      rangeM,
+      gatherRangeM,
+      standoffM: active ? meteoriteDig.standoffM : 1.8,
+      settleMs: active ? meteoriteDig.settleMs : 350,
+      teleport: active ? meteoriteDig.teleport : true,
+      target,
+      targetsTotal: active ? meteoriteDig.targets.length : (last ? last.planned : 0),
+      planned: active ? meteoriteDig.targets.length : (last ? last.planned : 0),
+      inSeek,
+      inGather,
+      inRange: meteoriteDig.teleport ? inSeek : inGather,
+      meteoritesLive: live.length,
+      ...stats,
+      lastRun: last,
+      lastError,
+      lastRet: meteoriteDig.lastRet,
+    };
+  };
+  const startMeteoriteDig = (opts = {}) => {
+    if (meteoriteDig.active) return { ok: false, error: '自动挖陨星矿任务正在运行' };
+    if (toolJob.active) return { ok: false, error: '已有砍树/挖矿任务正在运行' };
+    if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
+    const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : 120;
+    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 6.5;
+    const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 1.8;
+    const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350;
+    const teleport = opts.teleport !== false;
+    const maxTargets = Number.isFinite(Number(opts.maxTargets)) ? Math.max(0, Math.min(10000, Math.floor(Number(opts.maxTargets)))) : 0;
+    const allLive = liveMeteoriteNodes();
+    let pool = allLive.filter((n) => {
+      const d = Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z));
+      return d <= (teleport ? rangeM : gatherRangeM);
+    });
+    if (!pool.length) {
+      return { ok: false, error: '搜索范围 ' + (teleport ? rangeM : gatherRangeM) + 'm 内没有陨星矿 (39009)（当前场景共 ' + allLive.length + ' 处）' };
+    }
+    if (maxTargets > 0) pool = pool.slice(0, maxTargets);
+    meteoriteDig.targets = pool.map((n) => ({ guid: String(n.guid), configId: n.configId, name: n.name || '', x: n.x, z: n.z }));
+    meteoriteDig.doneGuids = new Set();
+    meteoriteDig.target = null;
+    meteoriteDig.pend = null;
+    meteoriteDig.rangeM = rangeM;
+    meteoriteDig.gatherRangeM = gatherRangeM;
+    meteoriteDig.standoffM = standoffM;
+    meteoriteDig.settleMs = settleMs;
+    meteoriteDig.teleport = teleport;
+    meteoriteDig.maxTargets = maxTargets;
+    meteoriteDig.stats = meteoriteStats();
+    meteoriteDig.active = true;
+    meteoriteDig.phase = 'next';
+    meteoriteDig.startedAt = Date.now();
+    meteoriteDig.nextAt = Date.now() + 50;
+    meteoriteDig.lastError = null;
+    meteoriteDig.lastRet = null;
+    meteoriteDig.realPos = { x: playerPos.x, z: playerPos.z };
+    meteoriteDig.serverPos = { x: playerPos.x, z: playerPos.z };
+    dlog('gather', 'meteorite dig started: ' + pool.length + ' in-range target(s) (rangeM=' + rangeM + ' teleport=' + teleport + ')');
+    pushEvent('gather', 'meteorite dig started: ' + pool.length + ' target(s)');
+    stateDirty = true;
+    return { ok: true, state: meteoriteState() };
+  };
+  const stopMeteoriteDig = () => {
+    if (!meteoriteDig.active) return { ok: false, error: '没有正在运行的陨星矿任务' };
+    meteoriteFinish('cancelled');
+    return { ok: true };
+  };
+  function meteoriteOnAck(ret) {
+    if (!meteoriteDig.active || !meteoriteDig.pend) return false;
+    if (meteoriteDig.pend.ret === null) meteoriteDig.pend.ret = ret;
+    meteoriteDig.pend.ackAt = Date.now();
+    return true;
+  }
+  function meteoriteOnEntityRemove(body) {
+    if (!meteoriteDig.active || !meteoriteDig.pend) return;
+    try {
+      const root = parseDeep(body);
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          if (String(v.value) === String(meteoriteDig.pend.guid)) meteoriteDig.pend.gone = true;
+        }
+      }
+    } catch { /* malformed 5017 */ }
+  }
+  const meteoriteTick = () => {
+    if (!meteoriteDig.active) return;
+    const now = Date.now();
+    if (sceneLoadBusy(now)) return;
+    if (playerPos && playerPos.x !== null && playerPos.z !== null) {
+      meteoriteDig.realPos = { x: playerPos.x, z: playerPos.z };
+    }
+    if (meteoriteDig.phase === 'next') {
+      const refPos = meteoriteDig.teleport ? (meteoriteDig.serverPos || playerPos) : playerPos;
+      if (!refPos) return;
+      const eligible = [];
+      for (const t of meteoriteDig.targets) {
+        const guid = String(t.guid);
+        if (meteoriteDig.doneGuids.has(guid)) continue;
+        const live = gatherNodes.get(guid);
+        if (!live || live.x === null || live.z === null) { meteoriteDig.doneGuids.add(guid); continue; }
+        eligible.push({ t, live });
+      }
+      if (!eligible.length) { meteoriteFinish('done'); return; }
+      eligible.sort((a, b) => {
+        const da = Math.hypot(Number(a.live.x) - Number(refPos.x), Number(a.live.z) - Number(refPos.z));
+        const db = Math.hypot(Number(b.live.x) - Number(refPos.x), Number(b.live.z) - Number(refPos.z));
+        if (Math.abs(da - db) > 1e-6) return da - db;
+        return String(a.t.guid).localeCompare(String(b.t.guid));
+      });
+      const chosen = eligible[0];
+      const guid = String(chosen.t.guid);
+      meteoriteDig.doneGuids.add(guid);
+      meteoriteDig.target = { ...chosen.t, x: chosen.live.x, z: chosen.live.z, name: chosen.live.name || chosen.t.name };
+      const live = chosen.live;
+      const dx = Number(refPos.x) - Number(live.x), dz = Number(refPos.z) - Number(live.z);
+      const dLen = Math.hypot(dx, dz) || 1;
+      const stand = {
+        x: Math.round((Number(live.x) + (dx / dLen) * meteoriteDig.standoffM) * 100) / 100,
+        z: Math.round((Number(live.z) + (dz / dLen) * meteoriteDig.standoffM) * 100) / 100,
+      };
+      const dist = Math.hypot(Number(live.x) - Number(playerPos.x), Number(live.z) - Number(playerPos.z));
+      if (meteoriteDig.teleport && dist > meteoriteDig.gatherRangeM) {
+        if (!meteoriteReportPos(stand)) {
+          meteoriteDig.lastError = 'no injector for meteorite teleport';
+          meteoriteFinish('no-injector');
+          return;
+        }
+        meteoriteDig.stats.teleports += 1;
+        meteoriteDig.phase = 'settle';
+        meteoriteDig.nextAt = now + meteoriteDig.settleMs;
+        dlog('gather', 'meteorite auto_seek TP -> ' + (live.name || 'Meteorite Ore') + ' stand=(' + stand.x.toFixed(2) + ', ' + stand.z.toFixed(2) + ')');
+        return;
+      }
+      meteoriteDig.phase = 'dig';
+      meteoriteDig.nextAt = now + 100;
+      return;
+    }
+    if (meteoriteDig.phase === 'settle') {
+      if (now < meteoriteDig.nextAt) return;
+      meteoriteDig.phase = 'dig';
+      meteoriteDig.nextAt = now;
+      return;
+    }
+    if (meteoriteDig.phase === 'dig') {
+      if (now < meteoriteDig.nextAt) return;
+      const t = meteoriteDig.target;
+      if (!t || !gatherNodes.has(String(t.guid))) {
+        meteoriteDig.target = null;
+        meteoriteDig.phase = 'next';
+        meteoriteDig.nextAt = now + 60;
+        return;
+      }
+      const body = meteoriteBuildDigBody(t.guid, t.x, t.z);
+      if (!body) {
+        meteoriteDig.lastError = '场景 id 未知，无法发送挖陨星矿请求';
+        meteoriteFinish('no-scene');
+        return;
+      }
+      const r = injectCommand(914, body);
+      if (!r) {
+        meteoriteDig.lastError = 'no injector for meteorite dig';
+        meteoriteFinish('no-injector');
+        return;
+      }
+      meteoriteDig.pend = { guid: String(t.guid), at: now, rpcId: r.rpcId === undefined ? null : r.rpcId, ret: null, ackAt: 0, gone: false };
+      meteoriteDig.phase = 'wait';
+      dlog('gather', 'meteorite dig 914 guid=' + t.guid + ' scene=' + semantic.sceneConfigId + ' rpc=' + r.rpcId);
+      return;
+    }
+    if (meteoriteDig.phase === 'wait') {
+      const p = meteoriteDig.pend;
+      if (!p) {
+        meteoriteDig.phase = 'next';
+        meteoriteDig.nextAt = now + 60;
+        return;
+      }
+      const elapsed = now - p.at;
+      const gotAck = p.ret !== null && p.ret !== undefined;
+      if (!gotAck && !(p.gone && elapsed >= 350) && elapsed < 1800) return;
+      let ok = false;
+      if (gotAck) ok = p.ret === 0;
+      else if (p.gone) ok = true;
+      meteoriteDig.pend = null;
+      if (ok) {
+        meteoriteDig.stats.ores += 1;
+        meteoriteDig.stats.digs += 1;
+        meteoriteDig.lastRet = 0;
+        meteoriteDig.lastError = null;
+        gatherNodes.delete(String(p.guid));
+        dlog('gather', 'meteorite dig success guid=' + p.guid + ' total=' + meteoriteDig.stats.ores);
+      } else if (gotAck && p.ret === 145) {
+        if (semantic.staminaPoints === null || semantic.staminaPoints > 0) semantic.staminaPoints = 0;
+        semantic.staminaSource = 'packet';
+        meteoriteDig.stats.refused += 1;
+        meteoriteDig.lastRet = 145;
+        meteoriteDig.lastError = '力气耗尽（retcode 145）';
+        meteoriteFinish('no-stamina');
+        return;
+      } else {
+        meteoriteDig.stats.refused += 1;
+        if (!gotAck) meteoriteDig.stats.timeouts += 1;
+        meteoriteDig.lastRet = gotAck ? p.ret : null;
+        meteoriteDig.lastError = gotAck ? ('挖陨星矿被拒（retcode ' + p.ret + '）') : '挖陨星矿超时（未收到 915/5017）';
+        dlog('gather', 'meteorite dig failed guid=' + p.guid + ' ret=' + (gotAck ? String(p.ret) : 'timeout'));
+      }
+      meteoriteDig.target = null;
+      meteoriteDig.phase = 'next';
+      meteoriteDig.nextAt = now + 160;
+      stateDirty = true;
+    }
   };
 
   // ---- Daily rewards: Photon-style multi-source daily claim ------------
@@ -8416,7 +8736,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   // ---- Star events: 飞流星 (insect catch) / 漂流星 (pickup) ----------------
   // Pacing & per-target exponential backoff follow yoko008/Photon catch_star & loot_on.
   const starEvent = {
-    catchShootingStar: false, pickDriftingStar: false, rangeM: 120,
+    catchShootingStar: false, pickDriftingStar: false, catchRangeM: 120, rangeM: 120,
     pickTeleport: true,       // auto-seek teleport for drifting-star pickup (default on when enabled)
     pickRangeM: 4,            // direct pickup radius around current reported position
     standoffM: 2,             // stand this far from star on arrival
@@ -10141,6 +10461,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       labels.unshift(toolJob.kind === 'mine' ? '自动挖矿任务(已中止)' : '自动砍树任务(已中止)');
       jobFinish('multiplayer-guard');
     }
+    if (meteoriteDig.active) {
+      prev.meteoriteWasActive = true;
+      labels.unshift('自动挖陨星矿任务(已中止)');
+      meteoriteFinish('multiplayer-guard');
+    }
     starRestoreOrigin();
     shellGatherRestoreOrigin();
     snowdriftRestoreOrigin();
@@ -10386,20 +10711,21 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       return;
     }
     // Pause drifting-star pickup while chop/mining job owns movement; restore star origin once.
-    if (!starEvent.pickDriftingStar || toolJob.active || !starEvent.pickTeleport) {
+    if (!starEvent.pickDriftingStar || toolJob.active || meteoriteDig.active || !starEvent.pickTeleport) {
       if (starEvent.seek.phase !== 'idle') starRestoreOrigin();
     }
     if (typeof onInject !== 'function') return;
 
-    const range = Number(starEvent.rangeM) > 0 ? Number(starEvent.rangeM) : 120;
-    const inRange = (n) => {
+    const catchRange = Number(starEvent.catchRangeM) > 0 ? Number(starEvent.catchRangeM) : 120;
+    const pickRange = Number(starEvent.rangeM) > 0 ? Number(starEvent.rangeM) : 120;
+    const inRange = (n, range) => {
       if (playerPos && n.x !== null && n.z !== null) return Math.hypot(n.x - playerPos.x, n.z - playerPos.z) <= range;
       return true;
     };
-    const sorted = (cat) => starLiveNodes(cat).filter((n) => starAllowed(n.guid, now) && inRange(n)).sort((a, b) => distanceToCreature(a) - distanceToCreature(b));
+    const sorted = (cat, range) => starLiveNodes(cat).filter((n) => starAllowed(n.guid, now) && inRange(n, range)).sort((a, b) => distanceToCreature(a) - distanceToCreature(b));
     if (starEvent.catchShootingStar && now >= starEvent.nextCatchAt && playerGuid !== null) {
       starEvent.nextCatchAt = now + 450;
-      for (const t of sorted('shooting-star').slice(0, 2)) {
+      for (const t of sorted('shooting-star', catchRange).slice(0, 2)) {
         const r = injectCommand(125, starBuildCatchBody(t.guid));
         if (r) {
           starEvent.attempts += 1;
@@ -10409,13 +10735,14 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         }
       }
     }
-    if (starEvent.pickDriftingStar && !toolJob.active && now >= starEvent.nextPickAt) {
-      starDriftPickupStep(now, range);
+    if (starEvent.pickDriftingStar && !toolJob.active && !meteoriteDig.active && now >= starEvent.nextPickAt) {
+      starDriftPickupStep(now, pickRange);
     }
   };
   const starEventState = () => ({
     catchShootingStar: starEvent.catchShootingStar,
     pickDriftingStar: starEvent.pickDriftingStar,
+    catchRangeM: starEvent.catchRangeM,
     rangeM: starEvent.rangeM,
     pickTeleport: starEvent.pickTeleport === true,
     pickRangeM: starEvent.pickRangeM,
@@ -10429,10 +10756,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     driftingStarsLive: starLiveNodes('drifting-star').length,
     hasInsectTemplate: !!insectAttackTemplate,
   });
-  const setStarEvents = ({ catchShootingStar, pickDriftingStar, rangeM, pickTeleport, pickRangeM } = {}) => {
+  const setStarEvents = ({ catchShootingStar, pickDriftingStar, catchRangeM, rangeM, pickTeleport, pickRangeM } = {}) => {
     if (typeof catchShootingStar === 'boolean') starEvent.catchShootingStar = catchShootingStar;
     if (typeof pickDriftingStar === 'boolean') starEvent.pickDriftingStar = pickDriftingStar;
     if (typeof pickTeleport === 'boolean') starEvent.pickTeleport = pickTeleport;
+    if (Number.isFinite(Number(catchRangeM))) starEvent.catchRangeM = Math.max(1, Math.min(500, Number(catchRangeM)));
     if (Number.isFinite(Number(rangeM))) starEvent.rangeM = Math.max(1, Math.min(500, Number(rangeM)));
     if (Number.isFinite(Number(pickRangeM))) starEvent.pickRangeM = Math.max(2, Math.min(15, Number(pickRangeM)));
     starEvent.nextCatchAt = 0; starEvent.nextPickAt = 0;
@@ -10451,6 +10779,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     try { autoCaptureTick(); } catch (error) { autoCapture.lastError = error.message; }
     try { autoGatherTick(); } catch (error) { autoGather.lastError = error.message; }
     try { toolJobTick(); } catch (error) { if (toolJob.active) toolJob.lastError = error.message; }
+    try { meteoriteTick(); } catch (error) { if (meteoriteDig.active) meteoriteDig.lastError = error.message; }
     try { starEventTick(); } catch (error) { starEvent.lastError = error.message; }
     try { shellGatherTick(); } catch (error) { shellGather.lastError = error.message; }
     try { snowdriftTick(); } catch (error) { snowdriftGather.lastError = error.message; }
@@ -11030,8 +11359,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     stopChopJob: () => stopToolJob('chop'),
     startMiningJob: (opts) => startToolJob('mine', opts || {}),
     stopMiningJob: () => stopToolJob('mine'),
+    startMeteoriteDig: (opts) => startMeteoriteDig(opts || {}),
+    stopMeteoriteDig: () => stopMeteoriteDig(),
     get autoChopState() { return toolJobState('chop'); },
     get autoMiningState() { return toolJobState('mine'); },
+    get autoMeteoriteState() { return meteoriteState(); },
     setAutoCapture({ enabled, intervalMs, governorMs, depth, skipCommon, skipOneStar, priority, skipShiny, onlyShiny, autoToolMatch, autoEquipTool } = {}) {
       if (typeof enabled === 'boolean') autoCapture.enabled = enabled;
       if (typeof skipShiny === 'boolean') { autoCapture.skipShiny = skipShiny; stateDirty = true; }

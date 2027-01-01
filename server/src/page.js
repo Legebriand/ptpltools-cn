@@ -326,6 +326,27 @@ const PAGE = `<!doctype html>
     line-height: 1.3;
     margin-top: 1px;
   }
+  .tool-title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .tool-title .tool-title-row strong { display: inline; }
+  .tool-title .tool-live {
+    display: inline-flex;
+    align-items: center;
+    margin-top: 0;
+    padding: 1px 8px;
+    border: 1.5px solid #e0cfaf;
+    border-radius: 999px;
+    background: #fff1cf;
+    color: var(--brown);
+    font-size: 10.5px;
+    font-weight: 800;
+    line-height: 1.55;
+    white-space: nowrap;
+  }
   .row {
     display: flex;
     align-items: center;
@@ -591,7 +612,7 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
-            <strong>自动进食</strong>
+            <div class='tool-title-row'><strong>自动进食</strong><span class='tool-live' id='autoEatLive'>体力 -/- · 食物 0</span></div>
             <span>自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
@@ -615,7 +636,7 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <div class='tool-title'>
-            <strong>自动捕捉</strong>
+            <div class='tool-title-row'><strong>自动捕捉</strong><span class='tool-live' id='autoCaptureLive'>场上生物 0</span></div>
             <span>按所选优先级流水线捕捉附近生物，自动探测服务端允许的最高频率</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoCapture'><span class='slider'></span></label>
@@ -658,15 +679,17 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>捕捉飞流星</strong>
+            <div class='tool-title-row'><strong>捕捉飞流星</strong><span class='tool-live' id='starFlyingLive'>场上飞流星 0</span></div>
             <span>飞流星 = 捕虫网捕捉（网 236，等价捕捉昆虫）</span>
           </div>
+          <label class='switch'><input type='checkbox' id='starCatchFlying'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
+          <label class='field'>搜索半径 (米，最大 500)
+            <input type='number' id='starCatchRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
           </label>
         </div>
+        <div class='sub' id='starFlyingStateText'>已关闭</div>
       </div>
       </section>
       <section class='card'>
@@ -679,9 +702,10 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
-            <strong>自动砍树</strong>
+            <div class='tool-title-row'><strong>自动砍树</strong><span class='tool-live' id='chopLive'>场上树木 0</span></div>
             <span>自动瞬移到目标旁采集（站距 2m、就位 350ms），6.5m 内就近原地砍；自动拾取木材，结束还原位置</span>
           </div>
+          <label class='switch'><input type='checkbox' id='chopEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
           <label class='field'>最多棵数 (0=全部)
@@ -696,11 +720,6 @@ const PAGE = `<!doctype html>
           <label class='field'>就近直采 (米)
             <input type='number' id='chopGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
-            <input type='checkbox' id='chopTeleport' checked> <span>自动瞬移采集</span>
-          </label>
-          <button class='btn' id='chopStartBtn'>开始砍树</button>
-          <button class='btn cream' id='chopStopBtn'>停止</button>
         </div>
         <div class='sub' id='chopState'>空闲</div>
       </div>
@@ -708,9 +727,10 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-travel.png' alt=''>
           <div class='tool-title'>
-            <strong>自动挖矿</strong>
-            <span>普通矿用镐斧、陨星矿 (39009) 自动切铲子采集；支持自动瞬移到矿点旁与就近直采，结束还原位置</span>
+            <div class='tool-title-row'><strong>自动挖矿</strong><span class='tool-live' id='mineLive'>场上矿点 0</span></div>
+            <span>普通矿点（不含陨星矿）· 镐斧挥击 cmd 125，自动瞬移靠近与就近直采，耗体力，结束还原位置</span>
           </div>
+          <label class='switch'><input type='checkbox' id='mineEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
           <label class='field'>最多矿点 (0=全部)
@@ -725,14 +745,6 @@ const PAGE = `<!doctype html>
           <label class='field'>就近直采 (米)
             <input type='number' id='mineGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
-            <input type='checkbox' id='mineTeleport' checked> <span>自动瞬移采集</span>
-          </label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'>
-            <input type='checkbox' id='mineOnlyMeteorite'> <span>仅挖陨星矿</span>
-          </label>
-          <button class='btn' id='mineStartBtn'>开始挖矿</button>
-          <button class='btn cream' id='mineStopBtn'>停止</button>
         </div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
@@ -741,26 +753,43 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
           <h2>需要瞬移 · 不消耗体力</h2>
-          <span class='sub'>贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
+          <span class='sub'>挖陨星矿 · 贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
         </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-travel.png' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动挖陨星矿</strong><span class='tool-live' id='meteoriteLive'>场上陨星矿 0</span></div>
+            <span>陨星矿 39009 · 铲子挖坑 cmd 914 SceneDigPitReq → 915，自动瞬移靠近并还原，不耗体力；与普通挖矿独立</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='meteoriteEnabled'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>最多矿点 (0=全部)
+            <input type='number' id='meteoriteMaxOres' min='0' max='10000' step='1' value='0'>
+          </label>
+          <label class='field'>搜索半径 (米)
+            <input type='number' id='meteoriteRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
+          </label>
+          <label class='field'>就近直采 (米)
+            <input type='number' id='meteoriteGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
+          </label>
+        </div>
+        <div class='sub' id='meteoriteState'>空闲</div>
+      </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>贝壳与珊瑚采集</strong>
+            <div class='tool-title-row'><strong>贝壳与珊瑚采集</strong><span class='tool-live' id='shellLive'>场上贝壳 0 · 珊瑚 0 · 海岸生物 0</span></div>
             <span>贝壳 42014–42016 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物</span>
           </div>
+          <label class='switch'><input type='checkbox' id='shellGatherEnabled'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='shellGatherEnabled'> <span>开启贝壳/珊瑚自动采集</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='shellGatherShells' checked> <span>采贝壳</span>
             <input type='checkbox' id='shellGatherCorals' checked style='margin-left:12px'> <span>采珊瑚枝</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='shellGatherTeleport' checked> <span>自动瞬移靠近（远目标瞬移到旁边站位）</span>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='shellGatherBatch990' checked> <span>合并批量拾取（附近多个贝壳/珊瑚打包成一个 cmd 990，单包最多 16 个）</span>
@@ -781,20 +810,15 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>蘑菇与杂草</strong>
-            <span>5 种蘑菇 + 杂草（不耗体力） · 按客户端真包 992→943 采集，可瞬移靠近</span>
+            <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
+            <span>5 种蘑菇 + 杂草（不耗体力） · 按客户端真包 992→943 采集，自动瞬移靠近</span>
           </div>
+          <label class='switch'><input type='checkbox' id='mushroomEnabled'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='mushroomEnabled'> <span>开启蘑菇/杂草自动采集</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomIncMush' checked> <span>采蘑菇</span>
             <input type='checkbox' id='mushroomIncWeed' checked style='margin-left:12px'> <span>采杂草（不耗体力）</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='mushroomTeleport' checked> <span>自动瞬移靠近（远蘑菇瞬移到旁边站位）</span>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomUse992' checked> <span>复刻完整交互（先 992 后 943，取消勾选则只发 943）</span>
@@ -812,17 +836,12 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>杂项掉落拾取</strong>
+            <div class='tool-title-row'><strong>杂项掉落拾取</strong><span class='tool-live' id='lootLive'>场上掉落 0</span></div>
             <span>参考 Photon loot_on：独立掉落循环，清理砍树残余木材/矿物等地面掉落</span>
           </div>
+          <label class='switch'><input type='checkbox' id='lootEnabled'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='lootEnabled'> <span>开启杂项掉落自动拾取（不耗体力）</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='lootTeleport' checked> <span>自动瞬移清扫远处掉落（站位 1.4m）</span>
-          </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='lootIgnoreDropped' checked> <span>跳过玩家丢弃的物品（天然木材/矿物掉落不受影响）</span>
           </label>
@@ -842,22 +861,17 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>拾取漂流星</strong>
+            <div class='tool-title-row'><strong>拾取漂流星</strong><span class='tool-live' id='starDriftingLive'>场上漂流星 0</span></div>
             <span>漂流星 = 地面拾取（0x03af，等价拾取贝壳、珊瑚）</span>
           </div>
+          <label class='switch'><input type='checkbox' id='starPickDrifting'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starPickDrifting'> <span>拾取漂流星</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starPickTeleport' checked> <span>漂流星自动瞬移（远目标自动靠近拾取）</span>
-          </label>
-          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500，飞流星/漂流星共用)
-            <input type='number' id='starRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
+          <label class='field' style='margin-top:4px'>搜索半径 (米，最大 500)
+            <input type='number' id='starPickRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
           </label>
         </div>
-        <div class='sub' id='starEventsStateText'>已关闭</div>
+        <div class='sub' id='starDriftingStateText'>已关闭</div>
       </div>
       </section>
       <section class='card'>
@@ -870,15 +884,12 @@ const PAGE = `<!doctype html>
           <div class='tool-head'>
             <img src='/ui/app-automation.png' alt=''>
             <div class='tool-title'>
-              <strong>扫除雪堆</strong>
+              <div class='tool-title-row'><strong>扫除雪堆</strong><span class='tool-live' id='snowdriftLive'>场上雪堆 0</span></div>
               <span>雪堆 30269–30272（Snow Mound）· cmd 4325 交互，领取雪晶 30299 等季节奖励</span>
             </div>
             <label class='switch'><input type='checkbox' id='snowdriftEnabled'><span class='slider'></span></label>
           </div>
           <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-            <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-              <input type='checkbox' id='snowdriftTeleport' checked> <span>自动瞬移靠近（远雪堆瞬移到 1.6m 站位）</span>
-            </label>
             <label class='field'>作用范围 (米，最大 500)
               <input type='number' id='snowdriftRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
             </label>
@@ -1294,8 +1305,8 @@ const CAT_ZH = {
   scene: '场景', cook: '烹饪', sell: '出售', water: '浇水', eat: '进食', gather: '采集',
   inject: '注入', frame: '封包', debug: '调试', relay: '中继', attack: '攻击', key: '密钥', star: '流星', chop: '砍树', mine: '挖矿', job: '作业',
 };
-const PHASE_ZH = { next: '寻找目标', swing: '挥击', wait: '等待', collect: '拾取掉落', done: '完成', idle: '空闲' };
-const REASON_ZH = { done: '完成', cancelled: '已手动停止', 'no-injector': '无注入通道', 'no-stamina': '力气耗尽' };
+const PHASE_ZH = { next: '寻找目标', swing: '挥击', wait: '等待', collect: '拾取掉落', done: '完成', idle: '空闲', settle: '就位等待', dig: '挖坑' };
+const REASON_ZH = { done: '完成', cancelled: '已手动停止', 'no-injector': '无注入通道', 'no-stamina': '力气耗尽', 'no-scene': '场景未知', 'multiplayer-guard': '多人保护触发' };
 const CAP_STATUS_ZH = { success: '已捕获', rejected: '被拒绝', 'stamina-empty': '力气耗尽', timeout: '超时', evicted: '已消失', failed: '失败' };
 const MSG_ZH = {
   'disabled': '已关闭', 'enabled': '已开启', 'idle': '空闲', 'done': '完成', 'off': '已关闭', 'on': '已开启',
@@ -1477,6 +1488,7 @@ function render(st) {
   renderAuto(st);
   renderChopState(st.autoChop || {});
   renderMiningState(st.autoMining || {});
+  renderMeteoriteState(st.meteoriteDig || {});
   renderMultiGuard(st.multiGuard || {});
   renderStarEvents(st.starEvents || {});
   renderShellGather(st.shellGather || {});
@@ -1919,6 +1931,8 @@ function renderCreatures(list) {
 }
 function renderChopState(j) {
   if (!$('chopState')) return;
+  if ($('chopLive')) $('chopLive').textContent = '场上树木 ' + (j.treesLive || 0);
+  if ($('chopEnabled') && !busyChop) $('chopEnabled').checked = j.active === true;
   const parts = [];
   if (j.active) {
     const tName = j.target ? (j.target.nameZh || j.target.name || ('#' + j.target.guid)) : '';
@@ -1931,25 +1945,18 @@ function renderChopState(j) {
   if (j.refused) parts.push('被拒 ' + j.refused);
   if (j.skippedFar) parts.push('超距跳过 ' + j.skippedFar);
   if (j.teleports) parts.push('上报传送 ' + j.teleports);
-  const rangeLabel = j.teleport ? '搜索内 ' : '就近 ';
-  let rangeVal = j.inRange || 0;
-  if (j.teleport && j.inSeek !== undefined) rangeVal = j.inSeek;
-  else if (!j.teleport && j.inGather !== undefined) rangeVal = j.inGather;
-  parts.push(rangeLabel + rangeVal + ' / 总 ' + (j.treesLive || 0) + ' 棵');
   if (j.templateF2) parts.push('模板 f2=' + j.templateF2 + (j.templateLearned ? '（已学）' : '（默认）'));
   if (j.lastError) parts.push(zhMsg(j.lastError));
   $('chopState').textContent = parts.join(' · ');
-  $('chopStartBtn').disabled = j.active === true;
-  $('chopStopBtn').disabled = j.active !== true;
 }
 function renderMiningState(j) {
   if (!$('mineState')) return;
+  if ($('mineLive')) $('mineLive').textContent = '场上矿点 ' + (j.oresLive || 0);
+  if ($('mineEnabled') && !busyMine) $('mineEnabled').checked = j.active === true;
   const parts = [];
   if (j.active) {
     const t = j.target;
-    let toolLabel = '';
-    if (t) toolLabel = t.tool === 5628 ? '铲子' : '镐斧';
-    parts.push('运行中：' + (PHASE_ZH[j.phase] || j.phase || '') + (t ? ' · ' + (t.nameZh || t.name || ('#' + t.guid)) + '（' + toolLabel + '）' : ''));
+    parts.push('运行中：' + (PHASE_ZH[j.phase] || j.phase || '') + (t ? ' · ' + (t.nameZh || t.name || ('#' + t.guid)) : ''));
   } else if (j.lastRun) {
     parts.push('上次：' + (REASON_ZH[j.lastRun.reason] || j.lastRun.reason || '') + ' · 已挖 ' + (j.ores || 0) + '/' + (j.planned || 0));
   } else parts.push('空闲');
@@ -1959,41 +1966,64 @@ function renderMiningState(j) {
   if (j.refused) parts.push('被拒 ' + j.refused);
   if (j.skippedFar) parts.push('超距跳过 ' + j.skippedFar);
   if (j.teleports) parts.push('上报传送 ' + j.teleports);
-  const rangeLabel = j.teleport ? '搜索内 ' : '就近 ';
-  let rangeVal = j.inRange || 0;
-  if (j.teleport && j.inSeek !== undefined) rangeVal = j.inSeek;
-  else if (!j.teleport && j.inGather !== undefined) rangeVal = j.inGather;
-  parts.push(rangeLabel + rangeVal + ' / 矿床总 ' + (j.oresLive || 0) + ' 处（陨星矿 ' + (j.meteoriteLive || 0) + '）' + (j.onlyMeteorite ? ' [仅陨星矿]' : ''));
   if (j.templateF2) parts.push('模板 f2=' + j.templateF2 + (j.templateLearned ? '（已学）' : '（默认）'));
   if (j.lastError) parts.push(zhMsg(j.lastError));
   $('mineState').textContent = parts.join(' · ');
-  $('mineStartBtn').disabled = j.active === true;
-  $('mineStopBtn').disabled = j.active !== true;
+}
+function renderMeteoriteState(j) {
+  if (!$('meteoriteState')) return;
+  if ($('meteoriteLive')) $('meteoriteLive').textContent = '场上陨星矿 ' + (j.meteoritesLive || 0);
+  if ($('meteoriteEnabled') && !busyMeteorite) $('meteoriteEnabled').checked = j.active === true;
+  const parts = [];
+  if (j.active) {
+    const t = j.target;
+    const tName = t ? (t.nameZh || t.name || ('#' + t.guid)) : '';
+    parts.push('运行中：' + (PHASE_ZH[j.phase] || j.phase || '') + (tName ? ' · ' + tName : ''));
+  } else if (j.lastRun) {
+    parts.push('上次：' + (REASON_ZH[j.lastRun.reason] || j.lastRun.reason || '') + ' · 已挖 ' + (j.ores || 0) + '/' + (j.planned || 0));
+  } else parts.push('空闲');
+  parts.push('已挖 ' + (j.ores || 0));
+  if (j.teleports) parts.push('传送 ' + j.teleports);
+  if (j.refused) parts.push('被拒 ' + j.refused);
+  if (j.timeouts) parts.push('超时 ' + j.timeouts);
+  if (j.lastError) parts.push(zhMsg(j.lastError));
+  $('meteoriteState').textContent = parts.join(' · ');
 }
 let busyLoot = false;
 let busyMushroom = false;
 let busyShellGather = false;
+let busyChop = false;
+let busyMine = false;
+let busyMeteorite = false;
 let busySnowdrift = false;
 let busyStarEvents = false;
 function renderStarEvents(s) {
-  if (!$('starEventsStateText')) return;
+  const flyingOn = s.catchShootingStar === true;
+  const pickOn = s.pickDriftingStar === true;
   if (!busyStarEvents) {
-    $('starCatchFlying').checked = s.catchShootingStar === true;
-    $('starPickDrifting').checked = s.pickDriftingStar === true;
-    if ($('starPickTeleport')) $('starPickTeleport').checked = s.pickTeleport !== false;
-    if ($('starRangeM') && s.rangeM !== undefined) $('starRangeM').value = String(s.rangeM);
+    if ($('starCatchFlying')) $('starCatchFlying').checked = flyingOn;
+    if ($('starPickDrifting')) $('starPickDrifting').checked = pickOn;
+    if ($('starCatchRangeM') && s.catchRangeM !== undefined) $('starCatchRangeM').value = String(s.catchRangeM);
+    if ($('starPickRangeM') && s.rangeM !== undefined) $('starPickRangeM').value = String(s.rangeM);
   }
-  const parts = [];
-  parts.push('飞流星捕捉：' + onOff(s.catchShootingStar));
-  parts.push('漂流星拾取：' + onOff(s.pickDriftingStar));
-  if (s.pickTeleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
-  if (s.teleported) parts.push('瞬移拾取中');
-  parts.push('已捕流星 ' + (s.caught || 0));
-  parts.push('已拾取 ' + (s.picked || 0));
-  if (s.refused) parts.push('被拒 ' + s.refused);
-  parts.push('场上：飞流星 ' + (s.flyingStarsLive || 0) + ' · 漂流星 ' + (s.driftingStarsLive || 0));
-  if (s.lastError) parts.push(zhMsg(s.lastError));
-  $('starEventsStateText').textContent = parts.join(' · ');
+  if ($('starFlyingLive')) $('starFlyingLive').textContent = '场上飞流星 ' + (s.flyingStarsLive || 0);
+  if ($('starDriftingLive')) $('starDriftingLive').textContent = '场上漂流星 ' + (s.driftingStarsLive || 0);
+  const fparts = [];
+  fparts.push(flyingOn ? '已开启' : '已关闭');
+  fparts.push('已捕 ' + (s.caught || 0));
+  if (s.inFlightCatch) fparts.push('进行中 ' + s.inFlightCatch);
+  if (s.refused) fparts.push('被拒 ' + s.refused);
+  if (s.lastError) fparts.push(zhMsg(s.lastError));
+  if ($('starFlyingStateText')) $('starFlyingStateText').textContent = fparts.join(' · ');
+  const dparts = [];
+  dparts.push(pickOn ? '已开启' : '已关闭');
+  dparts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  if (s.teleported) dparts.push('瞬移锚定中');
+  dparts.push('已拾取 ' + (s.picked || 0));
+  if (s.inFlightPick) dparts.push('进行中 ' + s.inFlightPick);
+  if (s.refused) dparts.push('被拒 ' + s.refused);
+  if (s.lastError) dparts.push(zhMsg(s.lastError));
+  if ($('starDriftingStateText')) $('starDriftingStateText').textContent = dparts.join(' · ');
 }
 function renderShellGather(s) {
   if (!$('shellGatherStateText')) return;
@@ -2001,22 +2031,21 @@ function renderShellGather(s) {
     $('shellGatherEnabled').checked = s.enabled === true;
     $('shellGatherShells').checked = s.includeShells !== false;
     $('shellGatherCorals').checked = s.includeCorals !== false;
-    $('shellGatherTeleport').checked = s.teleport !== false;
     $('shellGatherBatch990').checked = s.batch990 !== false;
     $('shellGatherCatchSea').checked = s.catchSea === true;
     if (s.rangeM !== undefined) $('shellGatherRangeM').value = String(s.rangeM);
     if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
   }
+  if ($('shellLive')) $('shellLive').textContent = '场上贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0);
   const parts = [];
   parts.push(s.enabled ? '已开启' : '已关闭');
-  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
   parts.push('拾取贝壳/珊瑚 ' + (s.picked || 0));
   if (s.batch990Sent) parts.push('990批量包 ' + s.batch990Sent);
   if (s.catchSea) parts.push('抓海岸生物 ' + (s.seaCaught || 0) + '（出钳 ' + (s.seaAttempts || 0) + ' 次）');
   if (s.seaPaused) parts.push('体力 0：抓生物暂停，拾取继续');
   parts.push('被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
-  parts.push('场上：贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚枝 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0));
   if (s.lastError) parts.push(s.lastError);
   $('shellGatherStateText').textContent = parts.join(' · ');
 }
@@ -2024,13 +2053,13 @@ function renderSnowdrift(s) {
   if (!$('snowdriftStateText')) return;
   if (!busySnowdrift) {
     $('snowdriftEnabled').checked = s.enabled === true;
-    $('snowdriftTeleport').checked = s.teleport !== false;
     if (s.rangeM !== undefined) $('snowdriftRangeM').value = String(s.rangeM);
     if (s.gatherRangeM !== undefined) $('snowdriftGatherRangeM').value = String(s.gatherRangeM);
   }
+  if ($('snowdriftLive')) $('snowdriftLive').textContent = '场上雪堆 ' + (s.snowdriftsLive || 0);
   const parts = [];
   parts.push(s.enabled ? '已开启' : '已关闭');
-  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
   parts.push('已扫雪堆 ' + (s.swept || 0));
   parts.push('雪晶 +' + (s.crystals || 0));
@@ -2038,7 +2067,6 @@ function renderSnowdrift(s) {
   if (s.refused) parts.push('被拒 ' + s.refused);
   if (s.timeouts) parts.push('超时 ' + s.timeouts);
   if (s.lastRewards && s.lastRewards.length) parts.push('上次奖励 ' + s.lastRewards.map((r) => r.configId + '×' + r.count).join('、'));
-  parts.push('场上雪堆 ' + (s.snowdriftsLive || 0));
   if (s.lastError) parts.push(s.lastError);
   $('snowdriftStateText').textContent = parts.join(' · ');
 }
@@ -2048,17 +2076,16 @@ function renderMushroom(s) {
     $('mushroomEnabled').checked = s.enabled === true;
     $('mushroomIncMush').checked = s.includeMushrooms !== false;
     $('mushroomIncWeed').checked = s.includeWeeds !== false;
-    $('mushroomTeleport').checked = s.teleport !== false;
     $('mushroomUse992').checked = s.use992Prefix !== false;
     if (s.rangeM !== undefined) $('mushroomRangeM').value = String(s.rangeM);
     if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
   }
+  if ($('mushroomLive')) $('mushroomLive').textContent = '场上蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0);
   const parts = [];
   parts.push(s.enabled ? '已开启' : '已关闭');
-  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
   parts.push('已采：蘑菇 ' + (s.mushroomPicked || 0) + ' · 杂草 ' + (s.weedPicked || 0) + '（总 ' + (s.picked || 0) + '）· 被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
-  parts.push('场上：蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0));
   if (s.lastError) parts.push(s.lastError);
   $('mushroomStateText').textContent = parts.join(' · ');
 }
@@ -2066,18 +2093,17 @@ function renderLootPickup(s) {
   if (!$('lootStateText')) return;
   if (!busyLoot) {
     $('lootEnabled').checked = s.enabled === true;
-    $('lootTeleport').checked = s.teleport !== false;
     $('lootIgnoreDropped').checked = s.ignoreDropped !== false;
     if (document.activeElement !== $('lootFilterText')) $('lootFilterText').value = s.filterText || '';
     if (s.rangeM !== undefined) $('lootRangeM').value = String(s.rangeM);
     if (s.gatherRangeM !== undefined) $('lootGatherRangeM').value = String(s.gatherRangeM);
   }
+  if ($('lootLive')) $('lootLive').textContent = '场上掉落 ' + (s.dropsLive || 0);
   const parts = [];
   parts.push(s.enabled ? '已开启' : '已关闭');
-  if (s.teleport !== false) parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
+  parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中');
   parts.push('已发 ' + (s.attempts || 0) + ' · 已拾 ' + (s.picked || 0) + ' · 被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
-  parts.push('场上掉落 ' + (s.dropsLive || 0) + ' 个');
   if (s.lastError) parts.push(s.lastError);
   $('lootStateText').textContent = parts.join(' · ');
 }
@@ -2086,7 +2112,7 @@ function isAutomationEnableCall(url, body) {
   if (url === '/api/auto-capture' || url === '/api/auto-gather' || url === '/api/auto-water' || url === '/api/auto-eat' || url === '/api/auto-cook' || url === '/api/auto-refresh') return body.enabled === true;
   if (url === '/api/shell-gather' || url === '/api/snowdrift-gather' || url === '/api/mushroom-gather' || url === '/api/loot-pickup') return body.enabled === true;
   if (url === '/api/star-events') return body.catchShootingStar === true || body.pickDriftingStar === true;
-  if (url === '/api/chop/all' || url === '/api/mining/all') return true;
+  if (url === '/api/chop/all' || url === '/api/mining/all' || url === '/api/meteorite/all') return true;
   return false;
 }
 let multiGuardModalResolve = null;
@@ -2172,6 +2198,7 @@ function renderAuto(st) {
     if (ac.depth) $('autoDepth').value = String(ac.depth);
   }
   const positioned = Array.isArray(st.creatures) ? st.creatures.filter((c) => c.x !== null && c.z !== null).length : 0;
+  if ($('autoCaptureLive')) $('autoCaptureLive').textContent = '场上生物 ' + positioned;
   let s = '已关闭';
   if (ac.enabled) {
     if (ac.currentTarget) s = '正在捕捉 ' + (ac.currentTarget.nameZh || ac.currentTarget.name || ac.currentTarget.guid);
@@ -2209,6 +2236,11 @@ function renderAuto(st) {
   if (ar.lastError) r += ' · ' + zhMsg(ar.lastError);
   $('autoRefreshState').textContent = r;
   if (!busyEat) { $('autoEat').checked = ae.enabled === true; if ($('autoEatThreshold') && ae.threshold !== undefined) $('autoEatThreshold').value = String(ae.threshold); }
+  if ($('autoEatLive')) {
+    const sp = (ae.staminaPoints === null || ae.staminaPoints === undefined) ? '-' : ae.staminaPoints;
+    const sl = ae.staminaLimit === null || ae.staminaLimit === undefined ? '-' : ae.staminaLimit;
+    $('autoEatLive').textContent = '体力 ' + sp + '/' + sl + ' · 食物 ' + (ae.knownFoods || 0);
+  }
   let e = ae.enabled ? '已开启' : '已关闭';
   e += ' · 已进食 ' + (ae.fed || 0) + ' 次';
   if (ae.staminaPoints !== null && ae.staminaPoints !== undefined) e += ' · 力气 ' + ae.staminaPoints + (ae.staminaLimit ? '/' + ae.staminaLimit : '');
@@ -2564,68 +2596,125 @@ $('creatureStarFilter').addEventListener('change', () => {
 $('creatureRegionFilter').addEventListener('change', () => {
   if (lastState) renderCreatures(lastState.creatures || []);
 });
-$('chopStartBtn').addEventListener('click', async () => {
-  if ($('chopStartBtn').disabled) return;
+async function saveChopToggle(ev) {
+  if (busyChop) return;
+  busyChop = true;
   try {
-    const data = await post('/api/chop/all', { max_trees: Number($('chopMaxTrees').value) || 0, max_hits: Number($('chopMaxHits').value) || 4, rangeM: Number($('chopRangeM').value) || 120, gatherRangeM: Number($('chopGatherRangeM').value) || 6.5, teleport: $('chopTeleport').checked });
-    if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
-  } catch (e) { $('chopState').textContent = '错误：' + e.message; }
-});
-$('chopStopBtn').addEventListener('click', async () => {
+    if (ev.target.checked) {
+      const data = await post('/api/chop/all', {
+        max_trees: Number($('chopMaxTrees').value) || 0,
+        max_hits: Number($('chopMaxHits').value) || 4,
+        rangeM: Number($('chopRangeM').value) || 120,
+        gatherRangeM: Number($('chopGatherRangeM').value) || 6.5,
+        teleport: true,
+      });
+      if (data && data.cancelled) { $('chopEnabled').checked = false; busyChop = false; return; }
+      if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
+    } else {
+      const data = await post('/api/chop/stop', {});
+      if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
+    }
+  } catch (e) {
+    $('chopEnabled').checked = false;
+    $('chopState').textContent = '错误：' + e.message;
+  }
+  busyChop = false;
+}
+$('chopEnabled').addEventListener('change', saveChopToggle);
+async function saveMineToggle(ev) {
+  if (busyMine) return;
+  busyMine = true;
   try {
-    const data = await post('/api/chop/stop', {});
-    if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
-  } catch (e) { $('chopState').textContent = '错误：' + e.message; }
-});
-$('mineStartBtn').addEventListener('click', async () => {
-  if ($('mineStartBtn').disabled) return;
+    if (ev.target.checked) {
+      const data = await post('/api/mining/all', {
+        max_ores: Number($('mineMaxOres').value) || 0,
+        max_hits: Number($('mineMaxHits').value) || 6,
+        rangeM: Number($('mineRangeM').value) || 120,
+        gatherRangeM: Number($('mineGatherRangeM').value) || 6.5,
+        teleport: true,
+      });
+      if (data && data.cancelled) { $('mineEnabled').checked = false; busyMine = false; return; }
+      if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
+    } else {
+      const data = await post('/api/mining/stop', {});
+      if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
+    }
+  } catch (e) {
+    $('mineEnabled').checked = false;
+    $('mineState').textContent = '错误：' + e.message;
+  }
+  busyMine = false;
+}
+$('mineEnabled').addEventListener('change', saveMineToggle);
+async function saveMeteoriteToggle(ev) {
+  if (busyMeteorite) return;
+  busyMeteorite = true;
   try {
-    const data = await post('/api/mining/all', { max_ores: Number($('mineMaxOres').value) || 0, max_hits: Number($('mineMaxHits').value) || 6, rangeM: Number($('mineRangeM').value) || 120, gatherRangeM: Number($('mineGatherRangeM').value) || 6.5, teleport: $('mineTeleport').checked, onlyMeteorite: $('mineOnlyMeteorite').checked });
-    if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
-  } catch (e) { $('mineState').textContent = '错误：' + e.message; }
-});
-$('mineStopBtn').addEventListener('click', async () => {
-  try {
-    const data = await post('/api/mining/stop', {});
-    if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
-  } catch (e) { $('mineState').textContent = '错误：' + e.message; }
-});
+    if (ev.target.checked) {
+      const data = await post('/api/meteorite/all', {
+        max_ores: Number($('meteoriteMaxOres').value) || 0,
+        rangeM: Number($('meteoriteRangeM').value) || 120,
+        gatherRangeM: Number($('meteoriteGatherRangeM').value) || 6.5,
+        teleport: true,
+      });
+      if (data && data.cancelled) { $('meteoriteEnabled').checked = false; busyMeteorite = false; return; }
+      if (lastState && data.meteorite) { lastState.meteoriteDig = data.meteorite; renderMeteoriteState(data.meteorite); }
+    } else {
+      const data = await post('/api/meteorite/stop', {});
+      if (lastState && data.meteorite) { lastState.meteoriteDig = data.meteorite; renderMeteoriteState(data.meteorite); }
+    }
+  } catch (e) {
+    $('meteoriteEnabled').checked = false;
+    $('meteoriteState').textContent = '错误：' + e.message;
+  }
+  busyMeteorite = false;
+}
+$('meteoriteEnabled').addEventListener('change', saveMeteoriteToggle);
 $('starCatchFlying').addEventListener('change', async (ev) => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { catchShootingStar: ev.target.checked, rangeM: Number($('starRangeM').value) || 120 });
+    const data = await post('/api/star-events', { catchShootingStar: ev.target.checked, catchRangeM: Number($('starCatchRangeM').value) || 120 });
+    if (data && data.cancelled) { $('starCatchFlying').checked = false; busyStarEvents = false; return; }
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
-  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  } catch (e) {
+    $('starCatchFlying').checked = false;
+    $('starFlyingStateText').textContent = '错误：' + e.message;
+  }
   busyStarEvents = false;
 });
 $('starPickDrifting').addEventListener('change', async (ev) => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: $('starPickTeleport').checked, rangeM: Number($('starRangeM').value) || 120 });
+    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: true, rangeM: Number($('starPickRangeM').value) || 120 });
+    if (data && data.cancelled) { $('starPickDrifting').checked = false; busyStarEvents = false; return; }
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
-  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  } catch (e) {
+    $('starPickDrifting').checked = false;
+    $('starDriftingStateText').textContent = '错误：' + e.message;
+  }
   busyStarEvents = false;
 });
-$('starPickTeleport').addEventListener('change', async (ev) => {
+$('starCatchRangeM').addEventListener('change', async () => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { pickTeleport: ev.target.checked, rangeM: Number($('starRangeM').value) || 120 });
+    const data = await post('/api/star-events', { catchRangeM: Number($('starCatchRangeM').value) || 120 });
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
-  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  } catch (e) { $('starFlyingStateText').textContent = '错误：' + e.message; }
   busyStarEvents = false;
 });
-$('starRangeM').addEventListener('change', async () => {
+$('starPickRangeM').addEventListener('change', async () => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { catchShootingStar: $('starCatchFlying').checked, pickDriftingStar: $('starPickDrifting').checked, rangeM: Number($('starRangeM').value) || 120 });
+    const data = await post('/api/star-events', { rangeM: Number($('starPickRangeM').value) || 120 });
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
-  } catch (e) { $('starEventsStateText').textContent = '错误：' + e.message; }
+  } catch (e) { $('starDriftingStateText').textContent = '错误：' + e.message; }
   busyStarEvents = false;
 });
+
 async function saveShellGather() {
   if (busyShellGather) return;
   busyShellGather = true;
@@ -2634,17 +2723,18 @@ async function saveShellGather() {
       enabled: $('shellGatherEnabled').checked,
       includeShells: $('shellGatherShells').checked,
       includeCorals: $('shellGatherCorals').checked,
-      teleport: $('shellGatherTeleport').checked,
+      teleport: true,
       batch990: $('shellGatherBatch990').checked,
       catchSea: $('shellGatherCatchSea').checked,
       rangeM: Number($('shellGatherRangeM').value) || 120,
       standoffM: Number($('shellGatherStandoffM').value) || 1.6,
     });
+    if (data && data.cancelled) { $('shellGatherEnabled').checked = false; busyShellGather = false; return; }
     if (lastState && data.shellGather) { lastState.shellGather = data.shellGather; renderShellGather(data.shellGather); }
   } catch (e) { $('shellGatherStateText').textContent = '错误：' + e.message; }
   busyShellGather = false;
 }
-for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherTeleport', 'shellGatherCatchSea', 'shellGatherBatch990', 'shellGatherRangeM', 'shellGatherStandoffM']) {
+for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherBatch990', 'shellGatherRangeM', 'shellGatherStandoffM']) {
   $(id).addEventListener('change', saveShellGather);
 }
 async function saveSnowdrift() {
@@ -2653,15 +2743,16 @@ async function saveSnowdrift() {
   try {
     const data = await post('/api/snowdrift-gather', {
       enabled: $('snowdriftEnabled').checked,
-      teleport: $('snowdriftTeleport').checked,
+      teleport: true,
       rangeM: Number($('snowdriftRangeM').value) || 120,
       gatherRangeM: Number($('snowdriftGatherRangeM').value) || 4,
     });
+    if (data && data.cancelled) { $('snowdriftEnabled').checked = false; busySnowdrift = false; return; }
     if (lastState && data.snowdriftGather) { lastState.snowdriftGather = data.snowdriftGather; renderSnowdrift(data.snowdriftGather); }
   } catch (e) { $('snowdriftStateText').textContent = '错误：' + e.message; }
   busySnowdrift = false;
 }
-for (const id of ['snowdriftEnabled', 'snowdriftTeleport', 'snowdriftRangeM', 'snowdriftGatherRangeM']) {
+for (const id of ['snowdriftEnabled', 'snowdriftRangeM', 'snowdriftGatherRangeM']) {
   $(id).addEventListener('change', saveSnowdrift);
 }
 async function saveMushroom() {
@@ -2672,16 +2763,17 @@ async function saveMushroom() {
       enabled: $('mushroomEnabled').checked,
       includeMushrooms: $('mushroomIncMush').checked,
       includeWeeds: $('mushroomIncWeed').checked,
-      teleport: $('mushroomTeleport').checked,
+      teleport: true,
       use992Prefix: $('mushroomUse992').checked,
       rangeM: Number($('mushroomRangeM').value) || 120,
       standoffM: Number($('mushroomStandoffM').value) || 1.6,
     });
+    if (data && data.cancelled) { $('mushroomEnabled').checked = false; busyMushroom = false; return; }
     if (lastState && data.mushroomGather) { lastState.mushroomGather = data.mushroomGather; renderMushroom(data.mushroomGather); }
   } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
   busyMushroom = false;
 }
-for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomTeleport', 'mushroomUse992', 'mushroomRangeM', 'mushroomStandoffM']) {
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomRangeM', 'mushroomStandoffM']) {
   $(id).addEventListener('change', saveMushroom);
 }
 async function saveLootPickup() {
@@ -2690,19 +2782,21 @@ async function saveLootPickup() {
   try {
     const data = await post('/api/loot-pickup', {
       enabled: $('lootEnabled').checked,
-      teleport: $('lootTeleport').checked,
+      teleport: true,
       ignoreDropped: $('lootIgnoreDropped').checked,
       filterText: $('lootFilterText').value,
       rangeM: Number($('lootRangeM').value) || 120,
       gatherRangeM: Number($('lootGatherRangeM').value) || 6.5,
     });
+    if (data && data.cancelled) { $('lootEnabled').checked = false; busyLoot = false; return; }
     if (lastState && data.lootPickup) { lastState.lootPickup = data.lootPickup; renderLootPickup(data.lootPickup); }
   } catch (e) { $('lootStateText').textContent = '错误：' + e.message; }
   busyLoot = false;
 }
-for (const id of ['lootEnabled', 'lootTeleport', 'lootIgnoreDropped', 'lootFilterText', 'lootRangeM', 'lootGatherRangeM']) {
+for (const id of ['lootEnabled', 'lootIgnoreDropped', 'lootFilterText', 'lootRangeM', 'lootGatherRangeM']) {
   $(id).addEventListener('change', saveLootPickup);
 }
+
 async function saveRapidSettings() {
   if (busyRapid) return;
   busyRapid = true;
@@ -3130,6 +3224,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         autoCapture: decoder?.autoCaptureState || {},
         autoChop: relay.autoChopState || {},
         autoMining: relay.autoMiningState || {},
+        meteoriteDig: relay.autoMeteoriteState || {},
         starEvents: relay.starEventsState || {},
         shellGather: relay.shellGatherState || {},
         snowdriftGather: relay.snowdriftGatherState || {},
@@ -3193,6 +3288,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         catchShootingStar: optBoundaryBool(body.catchShootingStar, 'catchShootingStar'),
         pickDriftingStar: optBoundaryBool(body.pickDriftingStar, 'pickDriftingStar'),
         pickTeleport: optBoundaryBool(body.pickTeleport, 'pickTeleport'),
+        catchRangeM: optBoundaryNumber(body.catchRangeM, 'catchRangeM', 1, 500, false),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
       };
       let state = null;
@@ -3334,7 +3430,6 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
         teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
-        onlyMeteorite: optBoundaryBool(body.onlyMeteorite, 'onlyMeteorite') === true,
       };
       let res = { ok: false, error: '解码器尚未就绪' };
       if (relay.startMiningJob) res = relay.startMiningJob(opts);
@@ -3345,6 +3440,27 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/mining/stop' && req.method === 'POST') {
       const res = relay.stopMiningJob ? relay.stopMiningJob() : { ok: false, error: 'decoder not ready' };
       json(res && res.ok ? 200 : 400, { ...res, mining: relay.autoMiningState || null });
+      return;
+    }
+    if (url.pathname === '/api/meteorite/all' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      let maxOres = body.max_ores;
+      if (maxOres === undefined) maxOres = body.maxOres;
+      const opts = {
+        maxTargets: optBoundaryNumber(maxOres, 'max_ores', 0, 10000, true),
+        rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
+        gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
+        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+      };
+      let res = { ok: false, error: '解码器尚未就绪' };
+      if (relay.startMeteoriteDig) res = relay.startMeteoriteDig(opts);
+      if (!res || !res.ok) { json(400, { error: (res && res.error) || 'could not start meteorite dig job', meteorite: relay.autoMeteoriteState || null }); return; }
+      json(200, { meteorite: relay.autoMeteoriteState || res.state });
+      return;
+    }
+    if (url.pathname === '/api/meteorite/stop' && req.method === 'POST') {
+      const res = relay.stopMeteoriteDig ? relay.stopMeteoriteDig() : { ok: false, error: 'decoder not ready' };
+      json(res && res.ok ? 200 : 400, { ...res, meteorite: relay.autoMeteoriteState || null });
       return;
     }
     if (url.pathname === '/api/key/reload' && req.method === 'POST') {
