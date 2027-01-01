@@ -606,14 +606,14 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <h2>无需瞬移 · 不消耗体力</h2>
-          <span class='sub'>自动进食 · 随时监视</span>
+          <span class='sub'>自动进食 · 自动浇水</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动进食</strong><span class='tool-live' id='autoEatLive'>体力 -/- · 食物 0</span></div>
-            <span>自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
+            <span>静默进食：先消耗 0–2 号便携餐食包，用尽后自动转用背包食物；直接发送 1619，不播进食动画，带力气恢复确认与熔断保护</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
         </div>
@@ -624,6 +624,28 @@ const PAGE = `<!doctype html>
           <span class='sub' style='margin:0'>时进食</span>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
+            <span>直接发送 1619 UseItemWateringCanParam，为范围内的未浇花浇水，不耗体力</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>范围 (米)
+            <input type='number' id='autoWaterRangeM' min='1' max='60' step='1' value='8' style='width:76px'>
+          </label>
+          <label class='field'>每轮最多
+            <input type='number' id='autoWaterBatch' min='1' max='30' step='1' value='10' style='width:66px'>
+          </label>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
+          </label>
+        </div>
+        <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
       </section>
       <section class='card'>
@@ -1313,8 +1335,8 @@ const MSG_ZH = {
   'stamina is 0 (retcode 145) - Auto capture disabled': '力气为 0（retcode 145），已关闭自动捕捉',
   'attack rejected retcode 145 (stamina is 0) - Auto capture disabled': '攻击被拒：力气为 0（retcode 145），已关闭自动捕捉',
   'attack rejected retcode 145': '攻击被拒（retcode 145，力气不足）',
-  'no PlayEateReq seen yet (eat a food item once)': '尚未学习到进食请求包（请先手动吃一次食物）',
-  'no eat template learned yet': '尚未学习到进食包模板',
+  'no PlayEateReq seen yet (eat a food item once)': '直接进食请求未就绪（1619）',
+  'no eat template learned yet': '直接进食请求未就绪（1619）',
   'ingredient list unknown for this recipe (cook it once manually to learn it)': '该菜谱配料未知（请手动烹饪一次以学习）',
   'cook result timeout': '烹饪结果超时', 'eat result timeout': '进食结果超时',
   'waiting for current scene': '等待当前场景信息', 'scene is loading, try again in a moment': '场景加载中，请稍后再试',
@@ -2215,6 +2237,19 @@ function renderAuto(st) {
   if (ac.rateLimited) s += ' · 限速 ' + ac.rateLimited;
   if (ac.lastError) s += ' · ' + zhMsg(ac.lastError);
   $('autoCaptureState').textContent = s;
+  const aw = st.autoWater || {};
+  if (!busyWater) {
+    if ($('autoWater')) $('autoWater').checked = aw.enabled === true;
+    if ($('autoWaterRangeM') && aw.rangeM !== undefined) $('autoWaterRangeM').value = String(aw.rangeM);
+    if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
+    if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
+  }
+  if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.pendingTargets || aw.batch || 0);
+  let awTxt = aw.enabled ? '已开启' : '已关闭';
+  if (aw.watered) awTxt += ' · 已浇水 ' + aw.watered;
+  if (aw.failed) awTxt += ' · 失败 ' + aw.failed;
+  if (aw.lastError) awTxt += ' · ' + escHtml(zhMsg(aw.lastError));
+  setHtmlIfChanged($('autoWaterState'), awTxt);
   const ar = st.autoRefresh || {};
   if (!busyRefresh) {
     $('autoRefresh').checked = ar.enabled === true;
@@ -2313,7 +2348,7 @@ function renderAuto(st) {
   } else if (asl.last) {
     asTxt = escHtml(zhMsg(asl.last.detail || (asl.last.ok ? '完成' : '失败')));
   } else if (asl.hasNpc === false) {
-    asTxt = '尚未记录出售商店 NPC（去格连商店或手动出售一次）';
+    asTxt = '附近暂无商店价格表（靠近商店/集市后自动获取出售 NPC 与价格）';
   }
   setHtmlIfChanged($('autoSellState'), asTxt);
   if (!busyAutoSellPeriodic) {
@@ -2336,7 +2371,7 @@ function renderAuto(st) {
   else {
     const npcs = asl.sceneNpcs || [];
     if (npcs.length) asDetail += '出售商店：' + escHtml(npcs[0].nameZh || npcs[0].name || ('#' + npcs[0].npcConfigId)) + '（' + (npcs[0].itemCount || 0) + ' 种商品配置）';
-    else if (asl.learnedNpcConfigId) asDetail += '出售商店：' + escHtml(asl.learnedNpcNameZh || asl.learnedNpcName || ('#' + asl.learnedNpcConfigId)) + '（已学习）';
+    else if (asl.learnedNpcConfigId) asDetail += '最近出售商店：' + escHtml(asl.learnedNpcNameZh || asl.learnedNpcName || ('#' + asl.learnedNpcConfigId));
     if (asl.skippedUnsellable) asDetail += (asDetail ? ' · ' : '') + '已跳过 ' + asl.skippedUnsellable + ' 个不可出售/已装备物品';
     if (asl.totalUnits || asl.estimatedGold || asl.earnedGold) {
       let gold = '数量 ' + (asl.soldUnits || 0) + '/' + (asl.totalUnits || 0);
@@ -2889,6 +2924,25 @@ async function saveAutoEat() {
 }
 $('autoEat').addEventListener('change', saveAutoEat);
 $('autoEatThreshold').addEventListener('change', saveAutoEat);
+
+async function saveAutoWater() {
+  if (busyWater) return;
+  busyWater = true;
+  try {
+    const data = await post('/api/auto-water', {
+      enabled: $('autoWater').checked,
+      rangeM: Number($('autoWaterRangeM').value) || 8,
+      batch: Number($('autoWaterBatch').value) || 10,
+      intervalMs: Number($('autoWaterIntervalMs').value) || 350,
+    });
+    if (lastState && data && data.autoWater) lastState.autoWater = data.autoWater;
+  } catch (e) { $('autoWaterState').textContent = '错误：' + e.message; }
+  busyWater = false;
+}
+if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
+if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
+if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
+if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
 async function saveAutoCook() {
   if (busyCook) return;
   busyCook = true;

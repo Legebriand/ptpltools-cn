@@ -221,21 +221,18 @@ test('catchSea=true hunts far shore creature by teleport then pliers 125 after s
   assert.ok(sw.at >= tp.at + 350, 'pliers swing only after settleMs');
   assert.equal(numOf(pfield(parseDeep(sw.frame.body), 2)), 520);
 });
-test('pit/shovel dig cmd 125 never overwrites learned capture template (27-field grid or shovel f2=5628)', (t) => {
+test('manual cmd 125 packets (capture, pit dig, shovel) are never learned as templates in direct mode', (t) => {
   const { h } = setup(t);
   h.dec.setDebug({ enabled: true });
   learnCaptureTemplate(h);
   const learnedCount = () => h.dec.debugState.logs.filter((e) => String(e.msg).startsWith('learned capture template (')).length;
-  assert.equal(learnedCount(), 1, 'baseline capture template learned once');
-  // Pit dig like live 09:59:46: 24 f14 posInList cells, no f4/f16, no f2
+  assert.equal(learnedCount(), 0, 'manual capture packet is not learned');
   const parts = [pbVarint(1, 1152921505033740001n), pbVarint(3, 46365), pbVarint(11, 1)];
   for (let i = 0; i < 24; i += 1) parts.push(pbMessage(14, [pbVarint(1, 700 + i * 2), pbVarint(2, 440)]));
   h.c2s(125, Buffer.concat(parts));
-  // Short shovel dig: f2=5628 + single f14 aux
   h.c2s(125, Buffer.concat([pbVarint(1, 1152921505033740001n), pbVarint(2, 5628), pbVarint(3, 46365), pbVarint(11, 1), pbMessage(14, [pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)])]));
-  assert.equal(learnedCount(), 1, 'pit dig and shovel dig did not overwrite capture template');
-  const ignored = h.dec.debugState.logs.filter((e) => String(e.msg).includes('ignored pit/shovel dig cmd 125')).length;
-  assert.equal(ignored, 2);
+  assert.equal(learnedCount(), 0, 'pit dig and shovel dig are not learned either');
+  assert.equal(h.dec.autoCaptureState.hasTemplate, false);
 });
 
 test('batch990=true packs nearby shells into ONE cmd 990 with packed guids (never sea creatures) and confirms via 5017', (t) => {

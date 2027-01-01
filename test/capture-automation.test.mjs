@@ -2,13 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHarness, spawnEntities, learnCaptureTemplate, fieldNum, bodyOfCmd } from './helpers.mjs';
+import { createHarness, spawnEntities, fieldNum, bodyOfCmd } from './helpers.mjs';
 import { pbVarint, pbMessage } from '../server/src/proto-build.js';
 
 function ready(t, opts = {}) {
   const h = createHarness(t, opts);
-  learnCaptureTemplate(h);
-  assert.equal(h.dec.autoCaptureState.hasTemplate, true);
+  assert.equal(h.dec.autoCaptureState.hasTemplate, false, 'direct protocol capture does not require a learned template');
   return h;
 }
 
