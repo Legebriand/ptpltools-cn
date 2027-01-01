@@ -809,6 +809,8 @@ const PAGE = `<!doctype html>
           <input type='number' id='grpNoStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
           <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='瞬移靠近目标后距离目标多远站位作业（统一作用于本组模块，默认抄 Photon 1.6m）'>站位距离
+          <input type='number' id='grpNoStaminaStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:58px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
           <input type='checkbox' id='grpNoStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
@@ -883,9 +885,6 @@ const PAGE = `<!doctype html>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='shellGatherCatchSea'> <span>赶海钳模式（贝壳/珊瑚仍用 943 拾取；另用钳子抓附近刷出的海岸生物，耗体力）</span>
           </label>
-          <label class='field'>站位距离 (米)
-            <input type='number' id='shellGatherStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
-          </label>
         </div>
         <div class='sub' id='shellGatherStateText'>已关闭</div>
       </div>
@@ -905,9 +904,6 @@ const PAGE = `<!doctype html>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomUse992' checked> <span>复刻完整交互（先 992 后 943，取消勾选则只发 943）</span>
-          </label>
-          <label class='field'>站位距离 (米)
-            <input type='number' id='mushroomStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
           </label>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
@@ -2346,7 +2342,6 @@ function renderShellGather(s) {
     $('shellGatherShells').checked = s.includeShells !== false;
     $('shellGatherCorals').checked = s.includeCorals !== false;
     $('shellGatherCatchSea').checked = s.catchSea === true;
-      if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
   }
   if ($('shellLive')) $('shellLive').textContent = '场上贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0);
   const parts = [];
@@ -2388,7 +2383,6 @@ function renderMushroom(s) {
     $('mushroomIncMush').checked = s.includeMushrooms !== false;
     $('mushroomIncWeed').checked = s.includeWeeds !== false;
     $('mushroomUse992').checked = s.use992Prefix !== false;
-      if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
   }
   if ($('mushroomLive')) $('mushroomLive').textContent = '场上蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0);
   const parts = [];
@@ -3036,14 +3030,13 @@ async function saveShellGather() {
       includeShells: $('shellGatherShells').checked,
       includeCorals: $('shellGatherCorals').checked,
       catchSea: $('shellGatherCatchSea').checked,
-      standoffM: Number($('shellGatherStandoffM').value) || 1.6,
     });
     if (data && data.cancelled) { $('shellGatherEnabled').checked = false; busyShellGather = false; return; }
     if (lastState && data.shellGather) { lastState.shellGather = data.shellGather; renderShellGather(data.shellGather); }
   } catch (e) { $('shellGatherStateText').textContent = '错误：' + e.message; }
   busyShellGather = false;
 }
-for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherStandoffM']) {
+for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea']) {
   $(id).addEventListener('change', saveShellGather);
 }
 async function saveSnowdrift() {
@@ -3072,14 +3065,13 @@ async function saveMushroom() {
       includeMushrooms: $('mushroomIncMush').checked,
       includeWeeds: $('mushroomIncWeed').checked,
       use992Prefix: $('mushroomUse992').checked,
-      standoffM: Number($('mushroomStandoffM').value) || 1.6,
     });
     if (data && data.cancelled) { $('mushroomEnabled').checked = false; busyMushroom = false; return; }
     if (lastState && data.mushroomGather) { lastState.mushroomGather = data.mushroomGather; renderMushroom(data.mushroomGather); }
   } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
   busyMushroom = false;
 }
-for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomStandoffM']) {
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992']) {
   $(id).addEventListener('change', saveMushroom);
 }
 async function saveLootPickup() {
@@ -3323,16 +3315,19 @@ async function saveCollectGroup(gk) {
   if (grpBusy[gk]) return;
   const ids = grpIds(gk);
   const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
+  const elS = gk === 'noStamina' ? $('grpNoStaminaStandoffM') : null;
   if (!elR || !elN || !elB || !elT) return;
   grpBusy[gk] = true;
   try {
-    const r = await post('/api/collect-group', {
+    const body = {
       group: gk,
       rangeM: Number(elR.value) || 120,
       gatherRangeM: Number(elN.value) || 6.5,
       batch990: elB.checked === true,
       teleport: elT.checked === true,
-    });
+    };
+    if (elS) body.standoffM = Number(elS.value) || 1.6;
+    const r = await post('/api/collect-group', body);
     if (r && r.collectGroups && lastState) lastState.collectGroups = r.collectGroups;
   } catch { /* ignore transient post error; next poll restores */ }
   grpBusy[gk] = false;
@@ -3340,6 +3335,7 @@ async function saveCollectGroup(gk) {
 function initCollectUnifiedBar() {
   for (const gk of ['stamina', 'noStamina']) {
     for (const id of grpIds(gk)) { const el = $(id); if (el && el.addEventListener) el.addEventListener('change', () => saveCollectGroup(gk)); }
+    if (gk === 'noStamina') { const es = $('grpNoStaminaStandoffM'); if (es && es.addEventListener) es.addEventListener('change', () => saveCollectGroup('noStamina')); }
   }
 }
 function renderSpeciesFilterBox(boxId, opts, selectedArr, kind, countId) {
@@ -3392,6 +3388,8 @@ function renderCollectUnified(st) {
     const ids = grpIds(gk);
     const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
     if (elT && document.activeElement !== elT) elT.checked = cfg.teleport !== false;
+    const elS = gk === 'noStamina' ? $('grpNoStaminaStandoffM') : null;
+    if (elS && document.activeElement !== elS && cfg.standoffM !== undefined) elS.value = String(cfg.standoffM);
     if (elR && document.activeElement !== elR && cfg.rangeM !== undefined) elR.value = String(cfg.rangeM);
     if (elN && document.activeElement !== elN && cfg.gatherRangeM !== undefined) elN.value = String(cfg.gatherRangeM);
     if (elB && document.activeElement !== elB) elB.checked = cfg.batch990 !== false;
