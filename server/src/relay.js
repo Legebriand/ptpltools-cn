@@ -785,6 +785,8 @@ export function createRelay(args) {
     get autoMiningState() { return decoder?.autoMiningState || null; },
     get autoMeteoriteState() { return decoder?.autoMeteoriteState || null; },
     setAutoGather: (opts) => (decoder?.setAutoGather ? decoder.setAutoGather(opts) : null),
+  setTemplateLearn: (v) => (decoder?.setTemplateLearn ? decoder.setTemplateLearn(v) : null),
+  get templateLearnEnabled() { return decoder?.templateLearnEnabled === true; },
     get autoGatherState() { return decoder?.autoGatherState || null; },
     setAutoWater: (opts) => (decoder?.setAutoWater ? decoder.setAutoWater(opts) : null),
     setFlowerPick: (opts) => (decoder?.setFlowerPick ? decoder.setFlowerPick(opts) : null),

@@ -748,6 +748,7 @@ export function createDecoder(options = {}) {
   };
   let chopFilterIds = [];
   let waterFilterIds = [];
+  let gatherTemplateLearn = false;
   const STATE_FILE = options.stateFile === undefined
     ? path.join(HEREDIR, '..', 'state-cache.json')
     : options.stateFile;
@@ -3980,10 +3981,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       return;
     }
     if (direction === 'c2s' && GATHER_CMDS.has(cmd)) {
-      // Gather commands (943 PickUpEntity, 990 BatchPickUp, 3601 HarvestPlant,
-      // 992 InteractEntityStart, 348 PickTemporaryItem): learn the real
-      // client's request bodies so auto gather can replay/adapt them.
-      learnGatherTemplate(cmd, frame.body);
+      // 模板学习默认关闭：仅在用户在系统设置中显式开启时才学习客户端采集请求。
+      if (gatherTemplateLearn) learnGatherTemplate(cmd, frame.body);
       return;
     }
     if (cmd === 125 && direction === 'c2s') {
@@ -6368,6 +6367,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
 
   const learnGatherTemplate = (cmd, body) => {
     try {
+      if (!gatherTemplateLearn) return;
       if (cmd === 1619) return;
       const root = parseDeep(body);
       let guids = [];
@@ -7510,6 +7510,7 @@ const saveState = () => {
         quickFoodSlots: [...quickFoodSlots].map(([idx, slot]) => [idx, slot.guid, slot.at]),
         savedTpPoints: savedTpPoints.map((p) => ({ ...p })),
         collectGroups: { stamina: { ...collectGroups.stamina }, noStamina: { ...collectGroups.noStamina } },
+        gatherTemplateLearn,
         chopFilterIds: [...chopFilterIds], waterFilterIds: [...waterFilterIds],
         tpTaskCache: [...taskTargets.values()].slice(-400),
         npcNodeCache: [...radarNpcNodes.values()].slice(0, 200).map((n) => ({ guid: n.guid, configId: n.configId, x: n.x, y: n.y, z: n.z })),
@@ -7760,6 +7761,7 @@ const saveState = () => {
           if (typeof src.teleport === 'boolean') collectGroups[gk].teleport = src.teleport;
         }
       }
+      if (typeof data.gatherTemplateLearn === 'boolean') gatherTemplateLearn = data.gatherTemplateLearn;
       if (Array.isArray(data.chopFilterIds)) chopFilterIds = data.chopFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
       if (Array.isArray(data.waterFilterIds)) waterFilterIds = data.waterFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
@@ -12849,6 +12851,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           })),
       };
     },
+    setTemplateLearn(v) { gatherTemplateLearn = v === true; stateDirty = true; return { enabled: gatherTemplateLearn }; },
+    get templateLearnEnabled() { return gatherTemplateLearn; },
     setAutoGather({ enabled, drops, shells, trees, plants, minerals, chests, rangeM, swingMs, forget } = {}) {
       if (forget === true) {
         autoGather.actions.clear();
