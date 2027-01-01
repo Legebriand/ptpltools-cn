@@ -725,6 +725,7 @@ const PAGE = `<!doctype html>
             <input type='number' id='chopGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
         </div>
+        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='chopBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包木材掉落，最多 16 个）</span></label></div>
         <div class='sub' id='chopState'>空闲</div>
       </div>
       <div class='tool'>
@@ -750,6 +751,7 @@ const PAGE = `<!doctype html>
             <input type='number' id='mineGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
         </div>
+        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='mineBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包矿石掉落，最多 16 个）</span></label></div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
       <div class='tool'>
@@ -861,6 +863,7 @@ const PAGE = `<!doctype html>
           <label class='field'>站位距离 (米)
             <input type='number' id='mushroomStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
           </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='mushroomBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包拾取，最多 16 个）</span></label>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
       </div>
@@ -886,6 +889,7 @@ const PAGE = `<!doctype html>
           <label class='field'>原地拾取半径 (米)
             <input type='number' id='lootGatherRangeM' min='2' max='15' step='0.5' value='6.5' style='width:70px'>
           </label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='lootBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包，最多 16 个）</span></label>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
@@ -1965,6 +1969,7 @@ function renderChopState(j) {
   if (!$('chopState')) return;
   if ($('chopLive')) $('chopLive').textContent = '场上树木 ' + (j.treesLive || 0);
   if ($('chopEnabled') && !busyChop) $('chopEnabled').checked = j.active === true;
+  if ($('chopBatch990')) $('chopBatch990').checked = j.batch990 !== false;
   const parts = [];
   if (j.active) {
     const tName = j.target ? (j.target.nameZh || j.target.name || ('#' + j.target.guid)) : '';
@@ -1985,6 +1990,7 @@ function renderMiningState(j) {
   if (!$('mineState')) return;
   if ($('mineLive')) $('mineLive').textContent = '场上矿点 ' + (j.oresLive || 0);
   if ($('mineEnabled') && !busyMine) $('mineEnabled').checked = j.active === true;
+  if ($('mineBatch990')) $('mineBatch990').checked = j.batch990 !== false;
   const parts = [];
   if (j.active) {
     const t = j.target;
@@ -2109,6 +2115,7 @@ function renderMushroom(s) {
     $('mushroomIncMush').checked = s.includeMushrooms !== false;
     $('mushroomIncWeed').checked = s.includeWeeds !== false;
     $('mushroomUse992').checked = s.use992Prefix !== false;
+    if ($('mushroomBatch990')) $('mushroomBatch990').checked = s.batch990 !== false;
     if (s.rangeM !== undefined) $('mushroomRangeM').value = String(s.rangeM);
     if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
   }
@@ -2126,6 +2133,7 @@ function renderLootPickup(s) {
   if (!busyLoot) {
     $('lootEnabled').checked = s.enabled === true;
     $('lootIgnoreDropped').checked = s.ignoreDropped !== false;
+    if ($('lootBatch990')) $('lootBatch990').checked = s.batch990 !== false;
     if (document.activeElement !== $('lootFilterText')) $('lootFilterText').value = s.filterText || '';
     if (s.rangeM !== undefined) $('lootRangeM').value = String(s.rangeM);
     if (s.gatherRangeM !== undefined) $('lootGatherRangeM').value = String(s.gatherRangeM);
@@ -2703,6 +2711,14 @@ async function saveMineToggle(ev) {
   busyMine = false;
 }
 $('mineEnabled').addEventListener('change', saveMineToggle);
+async function saveToolBatch990(sourceEl) {
+  const val = sourceEl.checked !== false;
+  if ($('chopBatch990')) $('chopBatch990').checked = val;
+  if ($('mineBatch990')) $('mineBatch990').checked = val;
+  try { await post('/api/tool-batch990', { batch990: val }); } catch (e) { /* ignore */ }
+}
+if ($('chopBatch990')) $('chopBatch990').addEventListener('change', (e) => saveToolBatch990(e.target));
+if ($('mineBatch990')) $('mineBatch990').addEventListener('change', (e) => saveToolBatch990(e.target));
 async function saveMeteoriteToggle(ev) {
   if (busyMeteorite) return;
   busyMeteorite = true;
@@ -2822,6 +2838,7 @@ async function saveMushroom() {
       includeWeeds: $('mushroomIncWeed').checked,
       teleport: true,
       use992Prefix: $('mushroomUse992').checked,
+      batch990: $('mushroomBatch990') ? $('mushroomBatch990').checked !== false : true,
       rangeM: Number($('mushroomRangeM').value) || 120,
       standoffM: Number($('mushroomStandoffM').value) || 1.6,
     });
@@ -2830,7 +2847,7 @@ async function saveMushroom() {
   } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
   busyMushroom = false;
 }
-for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomRangeM', 'mushroomStandoffM']) {
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomBatch990', 'mushroomRangeM', 'mushroomStandoffM']) {
   $(id).addEventListener('change', saveMushroom);
 }
 async function saveLootPickup() {
@@ -2841,6 +2858,7 @@ async function saveLootPickup() {
       enabled: $('lootEnabled').checked,
       teleport: true,
       ignoreDropped: $('lootIgnoreDropped').checked,
+      batch990: $('lootBatch990') ? $('lootBatch990').checked !== false : true,
       filterText: $('lootFilterText').value,
       rangeM: Number($('lootRangeM').value) || 120,
       gatherRangeM: Number($('lootGatherRangeM').value) || 6.5,
@@ -2850,7 +2868,7 @@ async function saveLootPickup() {
   } catch (e) { $('lootStateText').textContent = '错误：' + e.message; }
   busyLoot = false;
 }
-for (const id of ['lootEnabled', 'lootIgnoreDropped', 'lootFilterText', 'lootRangeM', 'lootGatherRangeM']) {
+for (const id of ['lootEnabled', 'lootIgnoreDropped', 'lootFilterText', 'lootBatch990', 'lootRangeM', 'lootGatherRangeM']) {
   $(id).addEventListener('change', saveLootPickup);
 }
 
@@ -3434,9 +3452,17 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       json(200, { snowdriftGather: state });
       return;
     }
+    if (url.pathname === '/api/tool-batch990' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body && body.batch990 !== undefined && typeof body.batch990 !== 'boolean') { json(400, { error: 'batch990 must be boolean' }); return; }
+      const state = relay.setToolJobBatch990 ? relay.setToolJobBatch990({ batch990: body && body.batch990 }) : null;
+      json(200, { toolBatch990: state });
+      return;
+    }
     if (url.pathname === '/api/mushroom-gather' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const opts = {
+        batch990: optBoundaryBool(body.batch990, 'batch990'),
         enabled: optBoundaryBool(body.enabled, 'enabled'),
         includeMushrooms: optBoundaryBool(body.includeMushrooms, 'includeMushrooms'),
         includeWeeds: optBoundaryBool(body.includeWeeds, 'includeWeeds'),
@@ -3479,6 +3505,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         filterText = body.filterText;
       }
       const opts = {
+        batch990: optBoundaryBool(body.batch990, 'batch990'),
         enabled: optBoundaryBool(body.enabled, 'enabled'),
         teleport: optBoundaryBool(body.teleport, 'teleport'),
         ignoreDropped: optBoundaryBool(body.ignoreDropped, 'ignoreDropped'),

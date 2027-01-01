@@ -1001,6 +1001,8 @@ export function createDecoder(options = {}) {
     includeWeeds: true,
     teleport: true,
     use992Prefix: true,
+    batch990: true,
+    batch990Sent: 0,
     rangeM: 120,
     standoffM: 1.6,
     gatherRangeM: 4,
@@ -1017,6 +1019,7 @@ export function createDecoder(options = {}) {
     lastError: null, lastRet: null,
     seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
+  const batch990Owners = new Map(); // guid -> 'toolJob'|'mushroom'|'loot' awaiting our cmd 990 result
   const lootPickup = {
     enabled: false,
     teleport: true,
@@ -1028,6 +1031,8 @@ export function createDecoder(options = {}) {
     idleRestoreMs: 4000,
     intervalMs: 300,
     batchMax: 3,
+    batch990: true,
+    batch990Sent: 0,
     filterText: '',
     teleports: 0, attempts: 0, picked: 0, refused: 0, timeouts: 0,
     pend: new Map(),
@@ -3959,6 +3964,65 @@ export function createDecoder(options = {}) {
       } catch { /* malformed 944 */ }
       return;
     }
+    if (cmd === 991 && direction === 's2c') {
+      // BatchPickUpEntityRsp: f1 retcode, f2 succ_guid_list, f3 fail_guid_list.
+      // Only handles guids belonging to our 4 batch-990 loops (shell keeps its own flow).
+      try {
+        const root = parseDeep(frame.body);
+        const retRaw = numOf(pfield(root, 1));
+        const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
+        const readGuids = (fno) => {
+          const out = [];
+          for (const e of pfields(root, fno)) {
+            if (e.w === 0) { const b = varintBigOf(e); if (b !== null) out.push(String(b)); continue; }
+            if (e.w !== 2 || !e.raw) continue;
+            let pos = 0;
+            while (pos < e.raw.length) { const v = readVarintBig(e.raw, pos); if (!v) break; pos = v.pos; out.push(v.value.toString()); }
+          }
+          return out;
+        };
+        const succ = new Set(readGuids(2));
+        const fail = new Set(readGuids(3));
+        const nowB = Date.now();
+        for (const [guid, owner] of [...batch990Owners.entries()]) {
+          const listed = succ.has(guid) || fail.has(guid) || (succ.size === 0 && fail.size === 0);
+          if (!listed) continue;
+          batch990Owners.delete(guid);
+          const ok = succ.has(guid) || (!fail.has(guid) && ret === 0 && succ.size === 0);
+          if (owner === 'toolJob') {
+            if (toolJob.batchPend && toolJob.batchPend.has(guid)) {
+              toolJob.batchPend.delete(guid);
+              toolJob.knownDrops.add(guid);
+              if (ok) { toolJob.stats.picks += 1; gatherNodes.delete(guid); }
+            }
+          } else if (owner === 'mushroom') {
+            const p = mushroomGather.pend.get(guid);
+            if (p) {
+              if (ok) {
+                if (!p.confirmed) { p.confirmed = true; p.at = nowB; mushroomCreditConfirmed(p); }
+                mushroomGather.backOff.set(guid, { n: 1, until: nowB + 3000 });
+              } else {
+                mushroomGather.pend.delete(guid);
+                mushroomNoteBackOff(guid, 2000, nowB);
+                mushroomGather.lastRet = ret || 1;
+              }
+            }
+          } else if (owner === 'loot') {
+            if (lootPickup.pend.has(guid)) {
+              lootPickup.pend.delete(guid);
+              if (ok) {
+                lootPickup.picked += 1; lootPickup.lastRet = 0; lootPickup.lastError = null;
+                gatherNodes.delete(guid); lootPickup.backOff.set(guid, { n: 1, until: nowB + 2000 });
+              } else {
+                lootPickup.refused += 1; lootNoteBackOff(guid, 1500, nowB); lootPickup.lastRet = ret || 1;
+              }
+            }
+          }
+        }
+        stateDirty = true;
+      } catch { /* malformed 991 */ }
+      return;
+    }
     if (cmd === 4326 && direction === 's2c') {
       // WeatherActivitySnowdriftInteractRsp: f1 retcode (0 omitted),
       // f2 snowdrift_guid, f3 repeated RewardItemData { f1 item_config_id, f2 count }.
@@ -6402,6 +6466,7 @@ export function createDecoder(options = {}) {
           chefLevel: dailyChefLevelCache || 0,
         },
         toolSwingTemplates: learnedSwingTemplates,
+        toolBatch990: toolJob.batch990 !== false,
         attackTemplateAt,
         eatCmd,
         eatTemplate: eatTemplate ? eatTemplate.toString('hex') : null,
@@ -6477,6 +6542,7 @@ export function createDecoder(options = {}) {
           includeWeeds: mushroomGather.includeWeeds,
           teleport: mushroomGather.teleport,
           use992Prefix: mushroomGather.use992Prefix,
+          batch990: mushroomGather.batch990 !== false,
           rangeM: mushroomGather.rangeM,
           standoffM: mushroomGather.standoffM,
         },
@@ -6488,6 +6554,7 @@ export function createDecoder(options = {}) {
           rangeM: lootPickup.rangeM,
           gatherRangeM: lootPickup.gatherRangeM,
           filterText: lootPickup.filterText,
+          batch990: lootPickup.batch990 !== false,
         },
         shellGather: {
           enabled: shellGather.enabled,
@@ -6570,6 +6637,7 @@ export function createDecoder(options = {}) {
     } catch { /* cache is best-effort */ }
   };
 
+  let savedToolBatch990 = null;
   const loadState = () => {
     if (!STATE_FILE) return;
     try {
@@ -6580,6 +6648,7 @@ export function createDecoder(options = {}) {
       if (typeof data.playerName === 'string') { playerName = data.playerName; counters.playerName = data.playerName; }
       if (typeof data.playerGuid === 'string' && /^\d+$/.test(data.playerGuid)) playerGuid = BigInt(data.playerGuid);
       if (data.playerPos && typeof data.playerPos.x === 'number' && typeof data.playerPos.z === 'number') playerPos = data.playerPos;
+      if (typeof data.toolBatch990 === 'boolean') savedToolBatch990 = data.toolBatch990;
       if (Number.isFinite(data.sceneId)) { semantic.sceneId = data.sceneId; counters.sceneId = data.sceneId; }
       if (Number.isFinite(data.sceneConfigId)) semantic.sceneConfigId = data.sceneConfigId;
       if (Number.isFinite(data.sceneEntities)) sceneEntities = data.sceneEntities;
@@ -6871,6 +6940,7 @@ export function createDecoder(options = {}) {
           if (typeof mg.includeWeeds === 'boolean') mushroomGather.includeWeeds = mg.includeWeeds;
           if (typeof mg.teleport === 'boolean') mushroomGather.teleport = mg.teleport;
           if (typeof mg.use992Prefix === 'boolean') mushroomGather.use992Prefix = mg.use992Prefix;
+          if (typeof mg.batch990 === 'boolean') mushroomGather.batch990 = mg.batch990;
           if (Number.isFinite(Number(mg.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(mg.rangeM)));
           if (Number.isFinite(Number(mg.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(mg.standoffM)));
         }
@@ -6882,6 +6952,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           if (Number.isFinite(Number(lp.rangeM))) lootPickup.rangeM = Math.max(1, Math.min(500, Number(lp.rangeM)));
           if (Number.isFinite(Number(lp.gatherRangeM))) lootPickup.gatherRangeM = Math.max(2, Math.min(15, Number(lp.gatherRangeM)));
           if (typeof lp.filterText === 'string') lootPickup.filterText = lp.filterText.slice(0, 200);
+          if (typeof lp.batch990 === 'boolean') lootPickup.batch990 = lp.batch990;
         }
         if (data.multiGuard && typeof data.multiGuard === 'object') {
           if (typeof data.multiGuard.enabled === 'boolean') multiGuard.enabled = data.multiGuard.enabled;
@@ -7280,11 +7351,13 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     active: false, kind: null, phase: 'idle', targets: [], index: 0, target: null,
     rangeM: 120, gatherRangeM: 6.5, standoffM: 2.0, settleMs: 350, teleport: true, stands: [], standIndex: 0, stand: null,
     maxHits: 4, hitsThisTarget: 0, swing: null, pick: null, lastPickAt: 0, onlyMeteorite: false,
+    batch990: true, batch990Sent: 0, batchPend: new Map(),
     knownDrops: new Set(), countedDrops: new Set(), cooldowns: new Map(),
     realPos: null, serverPos: null, stats: newToolStats(), startedAt: 0, nextAt: 0,
     lastSwingAt: 0, swingGapMs: 900, collectUntil: 0, targetGone: false, digFallback: false,
     refuseStreak: 0, reason: null, lastError: null, lastRet: null,
   };
+  if (savedToolBatch990 !== null) { toolJob.batch990 = savedToolBatch990; savedToolBatch990 = null; }
   const standCandidatesFor = (target, fromPos, offset = 1.8) => {
     const tx = Number(target.x), tz = Number(target.z);
     const fx = fromPos ? Number(fromPos.x) : tx, fz = fromPos ? Number(fromPos.z) : tz;
@@ -7312,7 +7385,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (!t || !playerPos) return [];
     const out = [];
     for (const n of gatherNodes.values()) {
-      if (n.category !== 'drop' || toolJob.knownDrops.has(String(n.guid))) continue;
+      if (n.category !== 'drop' || toolJob.knownDrops.has(String(n.guid)) || (toolJob.batchPend && toolJob.batchPend.has(String(n.guid)))) continue;
       const bySource = n.sourceGuid !== null && n.sourceGuid !== undefined && String(n.sourceGuid) === String(t.guid);
       const nearTarget = n.x !== null && n.z !== null && Math.hypot(n.x - t.x, n.z - t.z) <= 5.0;
       const nearPlayer = n.x !== null && n.z !== null && n.addedAt >= toolJob.startedAt - 1000
@@ -7339,6 +7412,24 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     dlog('gather', 'job pickup drop ' + node.guid);
     return true;
   };
+  const jobSendBatch990 = (nodes, now) => {
+    if (!playerGuid || !nodes || !nodes.length) return false;
+    if (now - (toolJob.lastPickAt || 0) < 350) return false;
+    const slice = nodes.slice(0, 16);
+    const packed = [];
+    for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
+    const r = injectCommand(990, pbBytes(1, Buffer.from(packed)));
+    if (!r) return false;
+    for (const n of slice) {
+      const key = String(n.guid);
+      toolJob.batchPend.set(key, { at: now });
+      batch990Owners.set(key, 'toolJob');
+    }
+    toolJob.lastPickAt = now;
+    toolJob.batch990Sent += 1;
+    dlog('gather', 'job batch990 pickup drops=' + slice.length);
+    return true;
+  };
   const jobFinish = (reason) => {
     if (!toolJob.active) return;
     const kind = toolJob.kind;
@@ -7357,6 +7448,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     toolJob.reason = reason || 'done';
     toolJob.swing = null;
     toolJob.pick = null;
+    if (toolJob.batchPend) { for (const g of toolJob.batchPend.keys()) batch990Owners.delete(g); toolJob.batchPend.clear(); }
     dlog('gather', 'job ' + kind + ' finished: ' + rec.reason + ' ' + JSON.stringify(stats));
     pushEvent('gather', (kind === 'chop' ? 'tree chop' : 'mining') + ' finished: ' + rec.reason + ' (hits ' + stats.hits + ', picks ' + stats.picks + ')');
     stateDirty = true;
@@ -7410,6 +7502,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     toolJob.hitsThisTarget = 0;
     toolJob.swing = null;
     toolJob.pick = null;
+    if (toolJob.batchPend) { for (const g of toolJob.batchPend.keys()) batch990Owners.delete(g); toolJob.batchPend.clear(); }
     toolJob.lastPickAt = 0;
     toolJob.cooldowns = new Map();
     toolJob.stats = newToolStats();
@@ -7494,6 +7587,13 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
             toolJob.knownDrops.add(guid);
             toolJob.pick = null;
           }
+          if (toolJob.batchPend && toolJob.batchPend.has(guid)) {
+            toolJob.batchPend.delete(guid);
+            batch990Owners.delete(guid);
+            toolJob.stats.picks += 1;
+            toolJob.knownDrops.add(guid);
+            gatherNodes.delete(guid);
+          }
         }
       }
     } catch { /* ignore */ }
@@ -7510,6 +7610,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (now - toolJob.pick.at > 1200) {
         toolJob.knownDrops.add(String(toolJob.pick.guid));
         toolJob.pick = null;
+      }
+    }
+    if (toolJob.batchPend && toolJob.batchPend.size) {
+      for (const [g, bp] of toolJob.batchPend.entries()) {
+        if (now - bp.at > 1400) { toolJob.batchPend.delete(g); batch990Owners.delete(g); toolJob.knownDrops.add(g); }
       }
     }
     if (toolJob.phase === 'next') {
@@ -7706,10 +7811,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
     if (toolJob.phase === 'collect') {
       const drops = jobDropCandidates();
-      if (!toolJob.pick && drops.length) {
-        if (jobSendPickup(drops[0])) return;
+      const batchBusy = toolJob.batchPend && toolJob.batchPend.size > 0;
+      if (!toolJob.pick && !batchBusy && drops.length) {
+        if (toolJob.batch990 !== false ? jobSendBatch990(drops, now) : jobSendPickup(drops[0])) return;
       }
-      if (now >= toolJob.collectUntil && !toolJob.pick) {
+      if (now >= toolJob.collectUntil && !toolJob.pick && !batchBusy) {
         toolJob.stats[toolJob.kind === 'chop' ? 'trees' : 'ores'] += 1;
         advanceToolTarget(now);
         stateDirty = true;
@@ -7760,6 +7866,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
     const common = {
       active,
+      batch990: toolJob.batch990 !== false,
+      batch990Sent: toolJob.batch990Sent || 0,
       phase: active ? toolJob.phase : null,
       rangeM,
       maxHits,
@@ -9696,6 +9804,11 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   }
 
   function mushroomSendBatch(list, now) {
+    if (mushroomGather.batch990 && !mushroomGather.use992Prefix) {
+      const keys = list.slice(0, 16).map((n) => String(n.guid));
+      for (const key of keys) mushroomNoteBackOff(key, 1400, now);
+      if (mushroomSendBatch990Guids(keys, now)) { mushroomGather.nextAt = now + mushroomGather.intervalMs; return; }
+    }
     let sent = 0;
     for (const n of list) {
       if (sent >= mushroomGather.batchMax) break;
@@ -9736,7 +9849,34 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return true;
   }
 
+  function mushroomSendBatch990Guids(guids, now) {
+    const slice = guids.map(String).slice(0, 16);
+    if (!slice.length) return false;
+    const packed = [];
+    for (const g of slice) writeVarint(packed, BigInt(g));
+    const r = injectCommand(990, pbBytes(1, Buffer.from(packed)));
+    if (!r) return false;
+    for (const key of slice) {
+      const p = mushroomGather.pend.get(key) || { stage: '943', confirmed: false };
+      p.stage = '943'; p.at = now; p.confirmed = false;
+      mushroomGather.pend.set(key, p);
+      batch990Owners.set(key, 'mushroom');
+    }
+    mushroomGather.attempts += slice.length;
+    mushroomGather.batch990Sent = (mushroomGather.batch990Sent || 0) + 1;
+    dlog('gather', 'mushroom batch990 guids=' + slice.length);
+    return true;
+  }
+
   function mushroomAdvancePend(now) {
+    if (mushroomGather.batch990) {
+      const due = [];
+      for (const [key, p] of mushroomGather.pend.entries()) {
+        if (p.stage === '992' && now - p.at >= mushroomGather.interactDelayMs) due.push(key);
+        if (due.length >= 16) break;
+      }
+      if (due.length && mushroomSendBatch990Guids(due, now)) { /* merged into 990 */ }
+    }
     for (const [key, p] of mushroomGather.pend.entries()) {
       if (p.stage === '992') {
         if (now - p.at >= mushroomGather.interactDelayMs) {
@@ -9932,6 +10072,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       includeWeeds: mushroomGather.includeWeeds,
       teleport: mushroomGather.teleport,
       use992Prefix: mushroomGather.use992Prefix,
+      batch990: mushroomGather.batch990 !== false,
+      batch990Sent: mushroomGather.batch990Sent || 0,
       rangeM: mushroomGather.rangeM,
       standoffM: mushroomGather.standoffM,
       gatherRangeM: mushroomGather.gatherRangeM,
@@ -9960,6 +10102,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (typeof opts.includeWeeds === 'boolean') mushroomGather.includeWeeds = opts.includeWeeds;
     if (typeof opts.teleport === 'boolean') mushroomGather.teleport = opts.teleport;
     if (typeof opts.use992Prefix === 'boolean') mushroomGather.use992Prefix = opts.use992Prefix;
+    if (typeof opts.batch990 === 'boolean') mushroomGather.batch990 = opts.batch990;
     if (Number.isFinite(Number(opts.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
     if (Number.isFinite(Number(opts.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));
     if (Number.isFinite(Number(opts.gatherRangeM))) mushroomGather.gatherRangeM = Math.max(2, Math.min(10, Number(opts.gatherRangeM)));
@@ -10066,7 +10209,30 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return true;
   }
 
+  function lootSendBatch990(list, now) {
+    const slice = list.slice(0, 16);
+    if (!slice.length) return false;
+    const packed = [];
+    for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
+    const r = injectCommand(990, pbBytes(1, Buffer.from(packed)));
+    if (!r) return false;
+    for (const n of slice) {
+      const key = String(n.guid);
+      lootPickup.pend.set(key, { at: now, confirmed: false, cmd: 990 });
+      lootNoteBackOff(key, 1300, now);
+      batch990Owners.set(key, 'loot');
+    }
+    lootPickup.attempts += slice.length;
+    lootPickup.batch990Sent = (lootPickup.batch990Sent || 0) + 1;
+    dlog('gather', 'loot batch990 count=' + slice.length);
+    return slice.length;
+  }
+
   function lootSendBatch(list, now) {
+    if (lootPickup.batch990 && list.length) {
+      const s = lootSendBatch990(list, now);
+      if (s > 0) { lootPickup.nextAt = now + lootPickup.intervalMs; return; }
+    }
     let sent = 0;
     for (const n of list) {
       if (sent >= lootPickup.batchMax) break;
@@ -10279,6 +10445,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       standoffM: lootPickup.standoffM,
       intervalMs: lootPickup.intervalMs,
       batchMax: lootPickup.batchMax,
+      batch990: lootPickup.batch990 !== false,
+      batch990Sent: lootPickup.batch990Sent || 0,
       filterText: lootPickup.filterText,
       teleports: lootPickup.teleports,
       attempts: lootPickup.attempts,
@@ -10299,6 +10467,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (typeof opts.enabled === 'boolean') lootPickup.enabled = opts.enabled;
     if (typeof opts.teleport === 'boolean') lootPickup.teleport = opts.teleport;
     if (typeof opts.ignoreDropped === 'boolean') lootPickup.ignoreDropped = opts.ignoreDropped;
+    if (typeof opts.batch990 === 'boolean') lootPickup.batch990 = opts.batch990;
     if (typeof opts.filterText === 'string') lootPickup.filterText = opts.filterText.slice(0, 200);
     if (Number.isFinite(Number(opts.rangeM))) lootPickup.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
     if (Number.isFinite(Number(opts.gatherRangeM))) lootPickup.gatherRangeM = Math.max(2, Math.min(15, Number(opts.gatherRangeM)));
@@ -11252,6 +11421,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     get shellGatherState() { return shellGatherState(); },
     setSnowdriftGather,
     get snowdriftGatherState() { return snowdriftGatherState(); },
+    setToolJobBatch990({ batch990 } = {}) {
+      if (typeof batch990 === 'boolean') { toolJob.batch990 = batch990; stateDirty = true; }
+      return { batch990: toolJob.batch990 !== false, batch990Sent: toolJob.batch990Sent || 0 };
+    },
     setMushroomGather,
     get mushroomGatherState() { return mushroomGatherState(); },
     setLootPickup,
