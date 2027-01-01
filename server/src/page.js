@@ -3261,7 +3261,7 @@ function renderFlowerPickShake(st) {
     if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').checked = fp.skipHybrid !== false;
       }
   if ($('flowerPickLive')) $('flowerPickLive').textContent = '可摘花 ' + (fp.candidates || 0);
-  let ft = fp.enabled ? '已开启' : '已关闭';
+  let ft = fp.enabled ? '已开启' : (fp.lastRunFinished ? '已完成，已自动关闭' : '已关闭');
   if (fp.picked) ft += ' · 已摘 ' + fp.picked + ' 朵';
   if (fp.teleports) ft += ' · 瞬移 ' + fp.teleports;
   if (fp.seekPhase === 'settle') ft += ' · 落点就位中';
