@@ -240,6 +240,12 @@ function rawFields(buf) {
 // swings share cmd 125 but omit posInList, so never let them overwrite the
 // capture template.
 const SHELL_GATHER_IDS = new Set([42014, 42015, 42016, 42017, 42018]);
+// Seasonal snowdrift entities: 30269/30270 (entityType 82) and 30271/30272 (entityType 6).
+// PetitPlanetServer proto/cmd/cmd_world.proto: 4325 WeatherActivitySnowdriftInteractReq
+// { snowdrift_guid = 1 } -> 4326 Rsp { retcode, snowdrift_guid, reward_item_list }.
+// Snow Crystal item configId = 30299.
+const SNOWDRIFT_CONFIG_IDS = new Set([30269, 30270, 30271, 30272]);
+const SNOW_CRYSTAL_CONFIG_ID = 30299;
 const CORAL_BRANCH_IDS = new Set([42017, 42018]);
 const MUSHROOM_GATHER_IDS = new Set([50130, 50131, 50132, 50138, 50139]);
 // Weed plant configIds (all have entityType 3 rows; rule: zh name ends with 杂草株
@@ -961,6 +967,28 @@ export function createDecoder(options = {}) {
     lastError: null, lastRet: null,
     seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
+  // Seasonal snowdrift sweep: interact via cmd 4325 -> 4326 (reward_item_list,
+  // e.g. Snow Crystal 30299), optional teleport to a 1.6m stand point.
+  const snowdriftGather = {
+    enabled: false,
+    teleport: true,
+    rangeM: 120,
+    standoffM: 1.6,
+    gatherRangeM: 4,
+    settleMs: 350,
+    idleRestoreMs: 4000,
+    intervalMs: 350,
+    teleports: 0, attempts: 0, swept: 0, refused: 0, timeouts: 0,
+    crystals: 0,
+    rewardTotals: {},
+    lastRewards: [],
+    pend: new Map(),
+    backOff: new Map(),
+    seekCd: new Map(),
+    nextAt: 0,
+    lastError: null, lastRet: null,
+    seek: { phase: 'idle', targetGuid: null, stand: null, originPos: null, serverPos: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
   const mushroomGather = {
     enabled: false,
     includeMushrooms: true,
@@ -1443,6 +1471,7 @@ export function createDecoder(options = {}) {
     if (flowerInfo && flowerInfo.m) return 'plant';
     const entityConfigId = numOf(pfield(m, 3));
     if (entityConfigId !== null && SHELL_GATHER_IDS.has(Number(entityConfigId)) && !droppedByPlayer) return 'shell';
+    if (entityConfigId !== null && SNOWDRIFT_CONFIG_IDS.has(Number(entityConfigId))) return 'snowdrift';
     // Placed furniture/decor is also type 101 and often isAllowedPickup, so
     // the pickup flag alone is NOT enough: true loot carries a drop payload,
     // was dropped by a player, or has a drop source type (909 overrides this).
@@ -1655,6 +1684,7 @@ export function createDecoder(options = {}) {
       ghostStrikes.clear();
       gatherNodes.clear();     // scene resources are rebuilt too
       shellGatherResetForScene();
+      snowdriftGatherResetForScene();
       mushroomGatherResetForScene();
       lootPickupResetForScene();
       otherPlayers.clear();
@@ -3217,6 +3247,7 @@ export function createDecoder(options = {}) {
       starEventOnRemoveBody(frame.body);
       toolJobOnEntityRemove(frame.body);
       shellGatherOnRemoveBody(frame.body);
+      snowdriftOnRemoveBody(frame.body);
       mushroomGatherOnRemoveBody(frame.body);
       lootPickupOnRemoveBody(frame.body);
       const removed = applyEntityRemoveNotify(frame.body);
@@ -4012,6 +4043,23 @@ export function createDecoder(options = {}) {
           }
         }
       } catch { /* malformed 944 */ }
+      return;
+    }
+    if (cmd === 4326 && direction === 's2c') {
+      // WeatherActivitySnowdriftInteractRsp: f1 retcode (0 omitted),
+      // f2 snowdrift_guid, f3 repeated RewardItemData { f1 item_config_id, f2 count }.
+      try {
+        const root = parseDeep(frame.body);
+        const retRaw = numOf(pfield(root, 1));
+        const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
+        const guid = varintBigOf(pfield(root, 2));
+        const rewards = [];
+        for (const r of pfields(root, 3)) {
+          if (!r || !r.m) continue;
+          rewards.push({ configId: numOf(pfield(r.m, 1), 0), count: numOf(pfield(r.m, 2), 0) });
+        }
+        snowdriftOnInteractAck(ret, guid, rewards);
+      } catch { /* malformed 4326 */ }
       return;
     }
     if (cmd === 993 && direction === 's2c') {
@@ -6636,6 +6684,13 @@ export function createDecoder(options = {}) {
           rangeM: shellGather.rangeM,
           standoffM: shellGather.standoffM,
         },
+        snowdriftGather: {
+          enabled: snowdriftGather.enabled,
+          teleport: snowdriftGather.teleport,
+          rangeM: snowdriftGather.rangeM,
+          standoffM: snowdriftGather.standoffM,
+          gatherRangeM: snowdriftGather.gatherRangeM,
+        },
         autoGather: {
           enabled: autoGather.enabled,
           drops: autoGather.drops,
@@ -7029,6 +7084,14 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           if (typeof sg.batch990 === 'boolean') shellGather.batch990 = sg.batch990;
           if (Number.isFinite(Number(sg.rangeM))) shellGather.rangeM = Math.max(1, Math.min(500, Number(sg.rangeM)));
           if (Number.isFinite(Number(sg.standoffM))) shellGather.standoffM = Math.max(0.8, Math.min(4, Number(sg.standoffM)));
+        }
+        if (data.snowdriftGather && typeof data.snowdriftGather === 'object') {
+          const sd = data.snowdriftGather;
+          if (typeof sd.enabled === 'boolean') snowdriftGather.enabled = sd.enabled;
+          if (typeof sd.teleport === 'boolean') snowdriftGather.teleport = sd.teleport;
+          if (Number.isFinite(Number(sd.rangeM))) snowdriftGather.rangeM = Math.max(1, Math.min(500, Number(sd.rangeM)));
+          if (Number.isFinite(Number(sd.standoffM))) snowdriftGather.standoffM = Math.max(0.8, Math.min(4, Number(sd.standoffM)));
+          if (Number.isFinite(Number(sd.gatherRangeM))) snowdriftGather.gatherRangeM = Math.max(2, Math.min(15, Number(sd.gatherRangeM)));
         }
         if (data.autoGather && typeof data.autoGather === 'object') {
         const g = data.autoGather;
@@ -8950,6 +9013,335 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     stateDirty = true;
     return shellGatherState();
   };
+
+  // ---- Seasonal snowdrift sweep (cmd 4325 / 4326) ----
+  function snowdriftNodes() {
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (!SNOWDRIFT_CONFIG_IDS.has(Number(n.configId))) continue;
+      if (n.x === null || n.z === null) continue;
+      out.push({
+        guid: String(n.guid),
+        configId: n.configId,
+        name: n.name,
+        x: n.x, y: n.y, z: n.z,
+      });
+    }
+    return out;
+  }
+
+  function snowdriftResetSeek() {
+    const s = snowdriftGather.seek;
+    s.phase = 'idle';
+    s.targetGuid = null;
+    s.stand = null;
+    s.originPos = null;
+    s.serverPos = null;
+    s.nextAt = 0;
+    s.idleSince = 0;
+    s.lastMoveAt = lastMoveReportAt;
+  }
+
+  function snowdriftGatherResetForScene() {
+    snowdriftResetSeek();
+    snowdriftGather.pend.clear();
+    snowdriftGather.backOff.clear();
+    snowdriftGather.seekCd.clear();
+    snowdriftGather.nextAt = 0;
+  }
+
+  function snowdriftReportPos(pos, snapY = true) {
+    if (!playerGuid || !pos) return false;
+    let y = Number(pos.y) || 0;
+    if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
+    const r = injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+    return !!r;
+  }
+
+  function snowdriftRestoreOrigin() {
+    const origin = snowdriftGather.seek.originPos;
+    const wasAway = snowdriftGather.seek.phase !== 'idle';
+    snowdriftResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = snowdriftReportPos(origin, false);
+    if (ok) dlog('gather', 'snowdrift sweep restored real player pos (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  }
+
+  function snowdriftNoteBackOff(guid, baseMs, now) {
+    const key = String(guid);
+    const prev = snowdriftGather.backOff.get(key);
+    const n = prev && prev.until + 2000 > now ? prev.n + 1 : 1;
+    const wait = Math.min(30000, baseMs * Math.pow(2, n - 1));
+    snowdriftGather.backOff.set(key, { n, until: now + wait });
+  }
+
+  function snowdriftAllowed(guid, now) {
+    const key = String(guid);
+    if (snowdriftGather.pend.has(key)) return false;
+    const b = snowdriftGather.backOff.get(key);
+    if (b && b.until > now) return false;
+    return true;
+  }
+
+  function snowdriftSendOne(cand, now) {
+    if (!playerGuid) return false;
+    const key = String(cand.guid);
+    // WeatherActivitySnowdriftInteractReq: uint64 snowdrift_guid = 1.
+    const body = pbVarint(1, BigInt(key));
+    const r = injectCommand(4325, body);
+    if (!r) { snowdriftGather.lastError = 'no injector for snowdrift sweep'; return false; }
+    snowdriftGather.pend.set(key, { at: now, rpcId: r.rpcId === undefined ? null : r.rpcId, confirmed: false });
+    snowdriftNoteBackOff(key, 1500, now);
+    snowdriftGather.attempts += 1;
+    dlog('gather', 'snowdrift interact 4325 guid=' + key);
+    return true;
+  }
+
+  function snowdriftBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * snowdriftGather.standoffM) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * snowdriftGather.standoffM) * 100) / 100,
+    };
+    let origin = snowdriftGather.seek.originPos;
+    if (!origin || snowdriftGather.seek.phase === 'idle') {
+      origin = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    }
+    const targetY = Number(target.y);
+    const reportTarget = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!snowdriftReportPos(reportTarget)) { snowdriftGather.lastError = 'no injector for snowdrift teleport'; return false; }
+    const seek = snowdriftGather.seek;
+    seek.phase = 'settle';
+    seek.originPos = origin;
+    seek.stand = stand;
+    seek.serverPos = stand;
+    seek.targetGuid = String(target.guid);
+    seek.nextAt = now + snowdriftGather.settleMs;
+    seek.idleSince = 0;
+    seek.lastMoveAt = lastMoveReportAt;
+    snowdriftGather.teleports += 1;
+    snowdriftGather.nextAt = now + snowdriftGather.settleMs;
+    snowdriftGather.seekCd.set(String(target.guid), now + 4000);
+    dlog('gather', 'snowdrift auto_seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    return true;
+  }
+
+  function snowdriftStep(now, range) {
+    const seek = snowdriftGather.seek;
+    const cands = snowdriftNodes().filter((n) => snowdriftAllowed(n.guid, now));
+    const byDistTo = (pos) => (a, b) => Math.hypot(Number(a.x) - pos.x, Number(a.z) - pos.z) - Math.hypot(Number(b.x) - pos.x, Number(b.z) - pos.z);
+    const rp = { x: Number(playerPos.x), z: Number(playerPos.z) };
+    const dist2d = (n, p) => Math.hypot(Number(n.x) - Number(p.x), Number(n.z) - Number(p.z));
+    const send = (cand) => {
+      if (snowdriftSendOne(cand, now)) snowdriftGather.nextAt = now + snowdriftGather.intervalMs;
+      else snowdriftGather.nextAt = now + 500;
+    };
+
+    if (!snowdriftGather.teleport) {
+      const near = cands.filter((n) => dist2d(n, rp) <= snowdriftGather.gatherRangeM).sort(byDistTo(rp));
+      if (near.length) send(near[0]);
+      else snowdriftGather.nextAt = now + 300;
+      return;
+    }
+
+    if (seek.phase === 'settle' && now >= seek.nextAt) {
+      seek.phase = 'anchored';
+      seek.targetGuid = null;
+      seek.idleSince = 0;
+    }
+    if (seek.phase === 'anchored') {
+      const sp = seek.serverPos || rp;
+      const near = cands.filter((n) => dist2d(n, sp) <= snowdriftGather.gatherRangeM).sort(byDistTo(sp));
+      if (near.length) {
+        send(near[0]);
+        seek.idleSince = 0;
+        return;
+      }
+      const far = cands.filter((n) => {
+        if (dist2d(n, rp) > range) return false;
+        return (snowdriftGather.seekCd.get(String(n.guid)) || 0) <= now;
+      });
+      if (far.length) {
+        far.sort(byDistTo(sp));
+        snowdriftBeginSeek(far[0], now);
+        return;
+      }
+      if (!seek.idleSince) seek.idleSince = now;
+      if (now - seek.idleSince >= snowdriftGather.idleRestoreMs) snowdriftRestoreOrigin();
+      snowdriftGather.nextAt = now + 250;
+      return;
+    }
+
+    const nearReal = cands.filter((n) => dist2d(n, rp) <= snowdriftGather.gatherRangeM).sort(byDistTo(rp));
+    if (nearReal.length) {
+      send(nearReal[0]);
+      return;
+    }
+    const farReal = cands.filter((n) => {
+      if (dist2d(n, rp) > range) return false;
+      return (snowdriftGather.seekCd.get(String(n.guid)) || 0) <= now;
+    });
+    if (farReal.length) {
+      farReal.sort(byDistTo(rp));
+      snowdriftBeginSeek(farReal[0], now);
+      return;
+    }
+    snowdriftGather.nextAt = now + 300;
+  }
+
+  function snowdriftAccumulateRewards(rewards) {
+    const list = [];
+    for (const rw of (Array.isArray(rewards) ? rewards : [])) {
+      if (!rw) continue;
+      const cid = Number(rw.configId);
+      const cnt = Number(rw.count);
+      if (!Number.isFinite(cid) || cid <= 0 || !Number.isFinite(cnt) || cnt <= 0) continue;
+      list.push({ configId: cid, count: cnt });
+      snowdriftGather.rewardTotals[cid] = (snowdriftGather.rewardTotals[cid] || 0) + cnt;
+      if (cid === SNOW_CRYSTAL_CONFIG_ID) snowdriftGather.crystals += cnt;
+    }
+    if (list.length) snowdriftGather.lastRewards = list;
+  }
+
+  function snowdriftOnInteractAck(ret, guid, rewards) {
+    let key = guid !== null && guid !== undefined ? String(guid) : null;
+    if (key) {
+      if (!snowdriftGather.pend.has(key)) return false;
+    } else {
+      for (const k of snowdriftGather.pend.keys()) { key = k; break; }
+      if (!key) return false;
+    }
+    const prev = snowdriftGather.pend.get(key);
+    snowdriftGather.pend.delete(key);
+    const now = Date.now();
+    snowdriftGather.lastRet = ret;
+    if (ret === 0) {
+      if (!prev.confirmed) {
+        snowdriftGather.swept += 1;
+        gatherNodes.delete(key);
+        snowdriftGather.backOff.set(key, { n: 1, until: now + 3000 });
+      }
+      snowdriftGather.lastError = null;
+      snowdriftAccumulateRewards(rewards);
+    } else {
+      if (!prev.confirmed) snowdriftGather.refused += 1;
+      snowdriftNoteBackOff(key, 2000, now);
+      snowdriftGather.lastError = '雪堆交互被拒（retcode ' + ret + '）';
+    }
+    stateDirty = true;
+    return true;
+  }
+
+  function snowdriftOnRemoveBody(body) {
+    if (!snowdriftGather.pend.size && !snowdriftGather.backOff.size) return;
+    try {
+      const root = parseDeep(body);
+      const now = Date.now();
+      for (const field of pfields(root, 1)) {
+        if (!field.raw || !field.raw.length) continue;
+        let pos = 0;
+        while (pos < field.raw.length) {
+          const v = readVarintBig(field.raw, pos);
+          if (!v) break;
+          pos = v.pos;
+          const guid = v.value.toString();
+          const p = snowdriftGather.pend.get(guid);
+          if (p && !p.confirmed) {
+            p.confirmed = true;
+            p.at = now;
+            snowdriftGather.swept += 1;
+            snowdriftGather.lastRet = 0;
+            snowdriftGather.lastError = null;
+            gatherNodes.delete(guid);
+          }
+          snowdriftGather.backOff.set(guid, { n: 1, until: now + (p ? 2000 : 15000) });
+        }
+      }
+      stateDirty = true;
+    } catch { /* malformed 5017 */ }
+  }
+
+  const snowdriftTick = () => {
+    const now = Date.now();
+    for (const [g, p] of snowdriftGather.pend) {
+      const limitMs = p.confirmed ? 1500 : 1800;
+      if (now - p.at > limitMs) {
+        snowdriftGather.pend.delete(g);
+        if (!p.confirmed) {
+          snowdriftGather.timeouts += 1;
+          snowdriftNoteBackOff(g, 2500, now);
+        }
+      }
+    }
+    for (const [g, b] of snowdriftGather.backOff) if (b.until < now - 60000) snowdriftGather.backOff.delete(g);
+    if (snowdriftGather.seek.phase !== 'idle' && lastMoveReportAt > (snowdriftGather.seek.lastMoveAt || 0)) snowdriftResetSeek();
+    if (sceneLoadBusy(now)) {
+      snowdriftResetSeek();
+      return;
+    }
+    if (!snowdriftGather.enabled || toolJob.active || autoRefresh.phase !== 'idle') {
+      if (snowdriftGather.seek.phase !== 'idle') snowdriftRestoreOrigin();
+      return;
+    }
+    if (!playerGuid || typeof onInject !== 'function') return;
+    if (!playerPos || playerPos.x === null || playerPos.z === null) return;
+    if (now < snowdriftGather.nextAt) return;
+    if (shellGather.seek.phase !== 'idle' || mushroomGather.seek.phase !== 'idle' || lootPickup.seek.phase !== 'idle') return;
+    if (starEvent.seek && starEvent.seek.phase !== 'idle') return;
+    const range = Number(snowdriftGather.rangeM) > 0 ? Number(snowdriftGather.rangeM) : 120;
+    snowdriftStep(now, range);
+  };
+
+  const snowdriftGatherState = () => {
+    const live = snowdriftNodes();
+    const seek = snowdriftGather.seek;
+    let target = null;
+    if (seek.targetGuid !== null) {
+      const n = gatherNodes.get(seek.targetGuid);
+      target = { guid: seek.targetGuid, configId: n ? n.configId : null, name: n ? n.name : null };
+    }
+    return {
+      enabled: snowdriftGather.enabled,
+      teleport: snowdriftGather.teleport,
+      rangeM: snowdriftGather.rangeM,
+      standoffM: snowdriftGather.standoffM,
+      gatherRangeM: snowdriftGather.gatherRangeM,
+      settleMs: snowdriftGather.settleMs,
+      teleports: snowdriftGather.teleports,
+      attempts: snowdriftGather.attempts,
+      swept: snowdriftGather.swept,
+      refused: snowdriftGather.refused,
+      timeouts: snowdriftGather.timeouts,
+      inFlight: snowdriftGather.pend.size,
+      seekPhase: seek.phase,
+      teleported: seek.phase !== 'idle',
+      snowdriftsLive: live.length,
+      crystals: snowdriftGather.crystals,
+      rewardTotals: { ...snowdriftGather.rewardTotals },
+      lastRewards: snowdriftGather.lastRewards.slice(),
+      target,
+      lastError: snowdriftGather.lastError,
+      lastRet: snowdriftGather.lastRet,
+    };
+  };
+
+  const setSnowdriftGather = (opts = {}) => {
+    if (typeof opts.enabled === 'boolean') snowdriftGather.enabled = opts.enabled;
+    if (typeof opts.teleport === 'boolean') snowdriftGather.teleport = opts.teleport;
+    if (Number.isFinite(Number(opts.rangeM))) snowdriftGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
+    if (Number.isFinite(Number(opts.standoffM))) snowdriftGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));
+    if (Number.isFinite(Number(opts.gatherRangeM))) snowdriftGather.gatherRangeM = Math.max(2, Math.min(15, Number(opts.gatherRangeM)));
+    if (Number.isFinite(Number(opts.settleMs))) snowdriftGather.settleMs = Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs))));
+    snowdriftGather.nextAt = 0;
+    if (!snowdriftGather.enabled || !snowdriftGather.teleport) snowdriftRestoreOrigin();
+    if (snowdriftGather.enabled) snowdriftGather.lastError = null;
+    stateDirty = true;
+    return snowdriftGatherState();
+  };
   // ---- Mushroom (type 69) + weed (type 3) gather via client 992 -> 943 sequence -
   // Mushroom world entities: 50130 香菇 / 50131 金针菇 / 50132 平菇 / 50138 杏鲍菇 /
   // 50139 鸡枞菌 (entityType 69) and weed plants 杂草 50000 / 杂草株 50107-50110 /
@@ -9727,6 +10119,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       ['starCatch', '捕捉飞流星', (v) => { starEvent.catchShootingStar = v; }, starEvent.catchShootingStar],
       ['starPick', '拾取漂流星', (v) => { starEvent.pickDriftingStar = v; }, starEvent.pickDriftingStar],
       ['shell', '贝壳与珊瑚采集', (v) => { shellGather.enabled = v; }, shellGather.enabled],
+      ['snowdrift', '雪堆扫除', (v) => { snowdriftGather.enabled = v; }, snowdriftGather.enabled],
       ['mushroom', '蘑菇与杂草采集', (v) => { mushroomGather.enabled = v; }, mushroomGather.enabled],
       ['loot', '杂项掉落拾取', (v) => { lootPickup.enabled = v; }, lootPickup.enabled],
     ];
@@ -9750,6 +10143,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
     starRestoreOrigin();
     shellGatherRestoreOrigin();
+    snowdriftRestoreOrigin();
     mushroomRestoreOrigin();
     lootRestoreOrigin();
     autoGather.pending = null;
@@ -9843,6 +10237,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         starEvent.catchShootingStar = pf.starCatch === true;
         starEvent.pickDriftingStar = pf.starPick === true;
         shellGather.enabled = pf.shell === true;
+        snowdriftGather.enabled = pf.snowdrift === true;
         mushroomGather.enabled = pf.mushroom === true;
         lootPickup.enabled = pf.loot === true;
       }
@@ -10058,6 +10453,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     try { toolJobTick(); } catch (error) { if (toolJob.active) toolJob.lastError = error.message; }
     try { starEventTick(); } catch (error) { starEvent.lastError = error.message; }
     try { shellGatherTick(); } catch (error) { shellGather.lastError = error.message; }
+    try { snowdriftTick(); } catch (error) { snowdriftGather.lastError = error.message; }
     try { mushroomGatherTick(); } catch (error) { mushroomGather.lastError = error.message; }
     try { lootPickupTick(); } catch (error) { lootPickup.lastError = error.message; }
     try { multiGuardTick(); } catch (error) { multiGuard.lastError = error.message; }
@@ -10594,6 +10990,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     get starEventsState() { return starEventState(); },
     setShellGather,
     get shellGatherState() { return shellGatherState(); },
+    setSnowdriftGather,
+    get snowdriftGatherState() { return snowdriftGatherState(); },
     setMushroomGather,
     get mushroomGatherState() { return mushroomGatherState(); },
     setLootPickup,

@@ -688,6 +688,8 @@ export function createRelay(args) {
     get starEventsState() { return decoder?.starEventsState || null; },
     setShellGather: (opts) => (decoder?.setShellGather ? decoder.setShellGather(opts) : null),
     get shellGatherState() { return decoder?.shellGatherState || null; },
+    setSnowdriftGather: (opts) => (decoder?.setSnowdriftGather ? decoder.setSnowdriftGather(opts) : null),
+    get snowdriftGatherState() { return decoder?.snowdriftGatherState || null; },
     setMushroomGather: (opts) => (decoder?.setMushroomGather ? decoder.setMushroomGather(opts) : null),
     get mushroomGatherState() { return decoder?.mushroomGatherState || null; },
     setLootPickup: (opts) => (decoder?.setLootPickup ? decoder.setLootPickup(opts) : null),

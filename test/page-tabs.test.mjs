@@ -39,7 +39,7 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   const pagesHtml = html.slice(html.indexOf("<div class='col page-panels'"), html.indexOf("<div class='col focus-col'"));
   const nonCollectPages = pagesHtml.split("<div class='page-panel").slice(2); // skip collect panel
   for (const panel of nonCollectPages) {
-    for (const t of ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力']) {
+    for (const t of ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力', '季节活动采集']) {
       assert.equal(panel.includes('<h2>' + t + '</h2>'), false, 'collect card title must not leak into another panel: ' + t);
     }
   }
@@ -53,11 +53,11 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
     assert.ok(i >= 0 && j > i, 'markers found: ' + a);
     return html.slice(i, j);
   };
-  // Collect page: 4 quadrant cards (teleport x stamina); star events belong to their matching quadrants
+  // Collect page: 4 quadrant cards (teleport x stamina) + seasonal activity card (snowdrift sweep)
   const collect = sliceBetween("id='page-collect'", "id='page-routes'");
   const collectCards = collect.split("      <section class='card'>").slice(1);
-  assert.equal(collectCards.length, 4, 'collect page has exactly 4 cards');
-  const expectedTitles = ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力'];
+  assert.equal(collectCards.length, 5, 'collect page has exactly 5 cards');
+  const expectedTitles = ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力', '季节活动采集'];
   collectCards.forEach((card, i) => assert.ok(card.includes('<h2>' + expectedTitles[i] + '</h2>'), 'card ' + i + ' title: ' + expectedTitles[i]));
   assert.ok(collectCards[0].includes("id='autoEat'"), 'card 1 owns autoEat');
   assert.equal(collectCards[0].includes("id='autoCapture'"), false, 'autoEat card does not include autoCapture');
@@ -69,9 +69,11 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   assert.ok(collectCards[3].includes("id='shellGatherEnabled'") && collectCards[3].includes("id='mushroomEnabled'") && collectCards[3].includes("id='lootEnabled'"), 'teleport + no-stamina card owns shell/mushroom/loot pickup');
   assert.ok(collectCards[3].includes("id='starPickDrifting'") && collectCards[3].includes("id='starPickTeleport'") && collectCards[3].includes("id='starRangeM'"), 'teleport + no-stamina card owns drifting-star pickup');
   assert.equal(collectCards[3].includes("id='starCatchFlying'"), false, 'drifting-star card must not include flying-star catch');
+  assert.ok(collectCards[4].includes("id='snowdriftEnabled'") && collectCards[4].includes("id='snowdriftTeleport'") && collectCards[4].includes("id='snowdriftRangeM'") && collectCards[4].includes("id='snowdriftGatherRangeM'"), 'seasonal card owns snowdrift controls');
+  assert.equal(collectCards[4].includes("id='autoCapture'"), false, 'seasonal card does not include autoCapture');
+  assert.ok(collectCards[4].includes('扫除雪堆') && collectCards[4].includes('雪晶'), 'seasonal card is for snowdrift -> snow crystal');
   assert.ok(collect.indexOf("id='autoEat'") < collect.indexOf("id='autoCapture'"), 'autoEat appears above autoCapture for live monitoring');
   assert.equal(collect.includes("id='autoRefresh'"), false, 'hidden refresh tool moved out of collect');
-  assert.equal(html.includes('季节活动采集'), false, 'seasonal collect card removed (star events are regular collection)');
   const cook = sliceBetween("id='page-cook'", "id='page-bag'");
   assert.ok(cook.includes("id='autoCook'") && cook.includes("id='cookOfficialRecipe'"), 'cooking page owns autoCook & recipe planner');
   assert.equal(cook.includes("id='autoEat'"), false, 'autoEat is on collect page');
