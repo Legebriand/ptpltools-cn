@@ -728,6 +728,8 @@ const PAGE = `<!doctype html>
           <input type='number' id='grpStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
           <input type='number' id='grpStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
+          <input type='checkbox' id='grpStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
           <input type='checkbox' id='grpStaminaBatch990' checked></label>
         <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
@@ -788,7 +790,6 @@ const PAGE = `<!doctype html>
           </label>
         </div>
         <div class='row'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
         </div>
         <details id='waterSpeciesDetails' style='margin:4px 0;font-size:12.5px'><summary style='cursor:pointer'>花株筛选（不勾=浇全部花株；勾选后只浇选中花株）<span class='sub' id='waterSpeciesCount'></span></summary>
           <div id='waterSpeciesBox' style='max-height:140px;overflow:auto;padding:6px;background:#fffdf6;border-radius:6px;margin-top:4px'></div>
@@ -808,6 +809,8 @@ const PAGE = `<!doctype html>
           <input type='number' id='grpNoStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
           <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
+          <input type='checkbox' id='grpNoStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
           <input type='checkbox' id='grpNoStaminaBatch990' checked></label>
         <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
@@ -824,7 +827,6 @@ const PAGE = `<!doctype html>
         <div class='row'>
         </div>
         <div class='row' style='gap:12px;flex-wrap:wrap'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='flowerPickTeleport' checked> <span>自动瞬移到花旁</span></label>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='flowerPickSkipHybrid' checked> <span>不摘杂交花（蓝/紫/金品质）</span></label>
         </div>
         <div class='sub' id='flowerPickStateText'>已关闭</div>
@@ -844,7 +846,6 @@ const PAGE = `<!doctype html>
           </label>
         </div>
         <div class='row' style='gap:12px;flex-wrap:wrap'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='shakeTreeTeleport' checked> <span>自动瞬移到树旁</span></label>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='shakeTreePickDrops' checked> <span>摇完顺手用 943 捡起掉落果实</span></label>
         </div>
         <div class='sub' id='shakeTreeStateText'>已关闭</div>
@@ -2529,7 +2530,6 @@ function renderAuto(st) {
   const aw = st.autoWater || {};
   if (!busyWater) {
     if ($('autoWater')) $('autoWater').checked = aw.enabled === true;
-        if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
@@ -2930,7 +2930,6 @@ async function saveChopToggle(ev) {
     if (ev.target.checked) {
       const data = await post('/api/chop/all', {
         max_hits: Number($('chopMaxHits').value) || 4,
-        teleport: true,
       });
       if (data && data.cancelled) { $('chopEnabled').checked = false; busyChop = false; return; }
       if (lastState && data.chop) { lastState.autoChop = data.chop; renderChopState(data.chop); }
@@ -2953,7 +2952,6 @@ async function saveMineToggle(ev) {
       const data = await post('/api/mining/all', {
         max_ores: Number($('mineMaxOres').value) || 0,
         max_hits: Number($('mineMaxHits').value) || 6,
-        teleport: true,
       });
       if (data && data.cancelled) { $('mineEnabled').checked = false; busyMine = false; return; }
       if (lastState && data.mining) { lastState.autoMining = data.mining; renderMiningState(data.mining); }
@@ -2979,7 +2977,6 @@ async function saveMeteoriteToggle(ev) {
     if (ev.target.checked) {
       const data = await post('/api/meteorite/all', {
         max_ores: Number($('meteoriteMaxOres').value) || 0,
-        teleport: true,
       });
       if (data && data.cancelled) { $('meteoriteEnabled').checked = false; busyMeteorite = false; return; }
       if (lastState && data.meteorite) { lastState.meteoriteDig = data.meteorite; renderMeteoriteState(data.meteorite); }
@@ -3011,7 +3008,7 @@ $('starPickDrifting').addEventListener('change', async (ev) => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: true });
+    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked });
     if (data && data.cancelled) { $('starPickDrifting').checked = false; busyStarEvents = false; return; }
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
   } catch (e) {
@@ -3038,7 +3035,6 @@ async function saveShellGather() {
       enabled: $('shellGatherEnabled').checked,
       includeShells: $('shellGatherShells').checked,
       includeCorals: $('shellGatherCorals').checked,
-      teleport: true,
       catchSea: $('shellGatherCatchSea').checked,
       standoffM: Number($('shellGatherStandoffM').value) || 1.6,
     });
@@ -3056,7 +3052,6 @@ async function saveSnowdrift() {
   try {
     const data = await post('/api/snowdrift-gather', {
       enabled: $('snowdriftEnabled').checked,
-      teleport: true,
       rangeM: Number($('snowdriftRangeM').value) || 120,
       gatherRangeM: Number($('snowdriftGatherRangeM').value) || 4,
     });
@@ -3076,7 +3071,6 @@ async function saveMushroom() {
       enabled: $('mushroomEnabled').checked,
       includeMushrooms: $('mushroomIncMush').checked,
       includeWeeds: $('mushroomIncWeed').checked,
-      teleport: true,
       use992Prefix: $('mushroomUse992').checked,
       standoffM: Number($('mushroomStandoffM').value) || 1.6,
     });
@@ -3094,7 +3088,6 @@ async function saveLootPickup() {
   try {
     const data = await post('/api/loot-pickup', {
       enabled: $('lootEnabled').checked,
-      teleport: true,
       ignoreDropped: $('lootIgnoreDropped').checked,
       filterText: $('lootFilterText').value,
     });
@@ -3269,7 +3262,6 @@ function renderFlowerPickShake(st) {
   const fp = (st && st.flowerPick) || {};
   if (!busyFlower) {
     if ($('flowerPickEnabled')) $('flowerPickEnabled').checked = fp.enabled === true;
-    if ($('flowerPickTeleport')) $('flowerPickTeleport').checked = fp.teleport !== false;
     if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').checked = fp.skipHybrid !== false;
       }
   if ($('flowerPickLive')) $('flowerPickLive').textContent = '可摘花 ' + (fp.candidates || 0);
@@ -3283,7 +3275,6 @@ function renderFlowerPickShake(st) {
   const sk = (st && st.shakeTree) || {};
   if (!busyShake) {
     if ($('shakeTreeEnabled')) $('shakeTreeEnabled').checked = sk.enabled === true;
-    if ($('shakeTreeTeleport')) $('shakeTreeTeleport').checked = sk.teleport !== false;
     if ($('shakeTreePickDrops')) $('shakeTreePickDrops').checked = sk.pickDrops !== false;
         if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
   }
@@ -3303,7 +3294,6 @@ async function saveFlowerPick() {
   try {
     const body = {
       enabled: $('flowerPickEnabled').checked === true,
-      teleport: $('flowerPickTeleport') ? $('flowerPickTeleport').checked !== false : true,
       skipHybrid: $('flowerPickSkipHybrid') ? $('flowerPickSkipHybrid').checked !== false : true,
     };
     const data = await post('/api/flower-pick', body);
@@ -3317,7 +3307,6 @@ async function saveShakeTree() {
   try {
     const body = {
       enabled: $('shakeTreeEnabled').checked === true,
-      teleport: $('shakeTreeTeleport') ? $('shakeTreeTeleport').checked !== false : true,
       pickDrops: $('shakeTreePickDrops') ? $('shakeTreePickDrops').checked !== false : true,
       swings: Math.max(1, Math.min(10, Number($('shakeTreeSwings').value) || 5)),
     };
@@ -3329,12 +3318,12 @@ async function saveShakeTree() {
 
 const grpBusy = { stamina: false, noStamina: false };
 const speciesRowRefs = { tree: [], flower: [] };
-function grpIds(gk) { return gk === 'stamina' ? ['grpStaminaRangeM', 'grpStaminaNearM', 'grpStaminaBatch990'] : ['grpNoStaminaRangeM', 'grpNoStaminaNearM', 'grpNoStaminaBatch990']; }
+function grpIds(gk) { return gk === 'stamina' ? ['grpStaminaRangeM', 'grpStaminaNearM', 'grpStaminaBatch990', 'grpStaminaTeleport'] : ['grpNoStaminaRangeM', 'grpNoStaminaNearM', 'grpNoStaminaBatch990', 'grpNoStaminaTeleport']; }
 async function saveCollectGroup(gk) {
   if (grpBusy[gk]) return;
   const ids = grpIds(gk);
-  const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]);
-  if (!elR || !elN || !elB) return;
+  const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
+  if (!elR || !elN || !elB || !elT) return;
   grpBusy[gk] = true;
   try {
     const r = await post('/api/collect-group', {
@@ -3342,6 +3331,7 @@ async function saveCollectGroup(gk) {
       rangeM: Number(elR.value) || 120,
       gatherRangeM: Number(elN.value) || 6.5,
       batch990: elB.checked === true,
+      teleport: elT.checked === true,
     });
     if (r && r.collectGroups && lastState) lastState.collectGroups = r.collectGroups;
   } catch { /* ignore transient post error; next poll restores */ }
@@ -3400,7 +3390,8 @@ function renderCollectUnified(st) {
     const cfg = cg[gk];
     if (!cfg || grpBusy[gk]) continue;
     const ids = grpIds(gk);
-    const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]);
+    const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
+    if (elT && document.activeElement !== elT) elT.checked = cfg.teleport !== false;
     if (elR && document.activeElement !== elR && cfg.rangeM !== undefined) elR.value = String(cfg.rangeM);
     if (elN && document.activeElement !== elN && cfg.gatherRangeM !== undefined) elN.value = String(cfg.gatherRangeM);
     if (elB && document.activeElement !== elB) elB.checked = cfg.batch990 !== false;
@@ -3416,7 +3407,6 @@ async function saveAutoWater() {
   try {
     const data = await post('/api/auto-water', {
       enabled: $('autoWater').checked,
-      teleport: $('autoWaterTeleport') ? $('autoWaterTeleport').checked !== false : true,
       batch: Math.min(6, Number($('autoWaterBatch').value) || 6),
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
@@ -3425,14 +3415,11 @@ async function saveAutoWater() {
   busyWater = false;
 }
 if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
-if ($('autoWaterTeleport')) $('autoWaterTeleport').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
 if ($('flowerPickEnabled')) $('flowerPickEnabled').addEventListener('change', saveFlowerPick);
-if ($('flowerPickTeleport')) $('flowerPickTeleport').addEventListener('change', saveFlowerPick);
 if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').addEventListener('change', saveFlowerPick);
 if ($('shakeTreeEnabled')) $('shakeTreeEnabled').addEventListener('change', saveShakeTree);
-if ($('shakeTreeTeleport')) $('shakeTreeTeleport').addEventListener('change', saveShakeTree);
 if ($('shakeTreePickDrops')) $('shakeTreePickDrops').addEventListener('change', saveShakeTree);
 if ($('shakeTreeSwings')) $('shakeTreeSwings').addEventListener('change', saveShakeTree);
 let lastAutoCookOptSig = '';
@@ -4743,7 +4730,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         maxHits: optBoundaryNumber(maxHits, 'max_hits', 1, 30, true),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
-        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+        teleport: typeof body.teleport === 'boolean' ? body.teleport : undefined,
       };
       let res = { ok: false, error: '解码器尚未就绪' };
       if (relay.startChopJob) res = relay.startChopJob(opts);
@@ -4772,7 +4759,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         maxHits: optBoundaryNumber(maxHits, 'max_hits', 1, 30, true),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
-        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+        teleport: typeof body.teleport === 'boolean' ? body.teleport : undefined,
       };
       let res = { ok: false, error: '解码器尚未就绪' };
       if (relay.startMiningJob) res = relay.startMiningJob(opts);
@@ -4793,7 +4780,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         maxTargets: optBoundaryNumber(maxOres, 'max_ores', 0, 10000, true),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
-        teleport: optBoundaryBool(body.teleport, 'teleport') !== false,
+        teleport: typeof body.teleport === 'boolean' ? body.teleport : undefined,
       };
       let res = { ok: false, error: '解码器尚未就绪' };
       if (relay.startMeteoriteDig) res = relay.startMeteoriteDig(opts);

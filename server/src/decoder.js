@@ -743,8 +743,8 @@ export function createDecoder(options = {}) {
   let trackingSeq = 0;
   let lastQuestTp = null;
   const collectGroups = {
-    stamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true },
-    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true },
+    stamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
+    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
   };
   let chopFilterIds = [];
   let waterFilterIds = [];
@@ -7651,6 +7651,7 @@ const saveState = () => {
           if (Number.isFinite(Number(src.rangeM))) collectGroups[gk].rangeM = Number(src.rangeM);
           if (Number.isFinite(Number(src.gatherRangeM))) collectGroups[gk].gatherRangeM = Number(src.gatherRangeM);
           if (typeof src.batch990 === 'boolean') collectGroups[gk].batch990 = src.batch990;
+          if (typeof src.teleport === 'boolean') collectGroups[gk].teleport = src.teleport;
         }
       }
       if (Array.isArray(data.chopFilterIds)) chopFilterIds = data.chopFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
@@ -8432,7 +8433,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : (Number(collectGroups.stamina.gatherRangeM) || 6.5); // gather_range (group default)
     const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350; // seek_settle_ms
     const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 2.0; // standoff
-    const teleport = opts.teleport !== false; // auto_seek teleport enabled by default
+    let teleport = collectGroups.stamina.teleport !== false;
+    if (typeof opts.teleport === 'boolean') teleport = opts.teleport;
     let pool = teleport
       ? liveJobNodes(kind).filter((n) => Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= rangeM)
       : inRangeJobNodes(kind, gatherRangeM);
@@ -11804,14 +11806,15 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   // ---- Unified collect-group settings (Photon defaults: seek_radius 120m, gather_range/loot_range 6.5m) ----
   const applyCollectGroupToModules = () => {
     const st = collectGroups.stamina, ns = collectGroups.noStamina;
-    toolJob.rangeM = st.rangeM; toolJob.gatherRangeM = st.gatherRangeM; toolJob.batch990 = st.batch990;
-    autoWater.rangeM = st.rangeM; autoWater.gatherRangeM = st.gatherRangeM;
-    flowerPick.rangeM = ns.rangeM; flowerPick.gatherRangeM = ns.gatherRangeM;
-    shakeTree.rangeM = ns.rangeM; shakeTree.gatherRangeM = ns.gatherRangeM;
-    meteoriteDig.rangeM = ns.rangeM; meteoriteDig.gatherRangeM = ns.gatherRangeM;
-    shellGather.rangeM = ns.rangeM; shellGather.gatherRangeM = ns.gatherRangeM;
-    mushroomGather.rangeM = ns.rangeM; mushroomGather.gatherRangeM = ns.gatherRangeM; mushroomGather.batch990 = ns.batch990;
-    lootPickup.rangeM = ns.rangeM; lootPickup.gatherRangeM = ns.gatherRangeM; lootPickup.batch990 = ns.batch990;
+    toolJob.rangeM = st.rangeM; toolJob.gatherRangeM = st.gatherRangeM; toolJob.batch990 = st.batch990; toolJob.teleport = st.teleport;
+    autoWater.rangeM = st.rangeM; autoWater.gatherRangeM = st.gatherRangeM; autoWater.teleport = st.teleport;
+    flowerPick.rangeM = ns.rangeM; flowerPick.gatherRangeM = ns.gatherRangeM; flowerPick.teleport = ns.teleport;
+    shakeTree.rangeM = ns.rangeM; shakeTree.gatherRangeM = ns.gatherRangeM; shakeTree.teleport = ns.teleport;
+    meteoriteDig.rangeM = ns.rangeM; meteoriteDig.gatherRangeM = ns.gatherRangeM; meteoriteDig.teleport = ns.teleport;
+    shellGather.rangeM = ns.rangeM; shellGather.gatherRangeM = ns.gatherRangeM; shellGather.teleport = ns.teleport;
+    mushroomGather.rangeM = ns.rangeM; mushroomGather.gatherRangeM = ns.gatherRangeM; mushroomGather.batch990 = ns.batch990; mushroomGather.teleport = ns.teleport;
+    lootPickup.rangeM = ns.rangeM; lootPickup.gatherRangeM = ns.gatherRangeM; lootPickup.batch990 = ns.batch990; lootPickup.teleport = ns.teleport;
+    starEvent.pickTeleport = ns.teleport;
     starEvent.rangeM = ns.rangeM;
     const starNear = Number(ns.gatherRangeM);
     if (starNear >= 2 && starNear <= 15) starEvent.pickRangeM = starNear;
@@ -11829,7 +11832,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (Number.isFinite(Number(opts.rangeM))) target.rangeM = Math.max(5, Math.min(500, Number(opts.rangeM)));
     if (Number.isFinite(Number(opts.gatherRangeM))) target.gatherRangeM = Math.max(1, Math.min(30, Number(opts.gatherRangeM)));
     if (typeof opts.batch990 === 'boolean') target.batch990 = opts.batch990;
+    if (typeof opts.teleport === 'boolean') target.teleport = opts.teleport;
     applyCollectGroupToModules();
+    if (opts.teleport === false) {
+      waterRestoreOrigin(); restoreOriginOf(flowerPick, 'flowerPick'); restoreOriginOf(shakeTree, 'shakeTree');
+      starRestoreOrigin();
+    }
     stateDirty = true;
     return { ok: true, collectGroups: collectGroupsView() };
   };
