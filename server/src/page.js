@@ -336,6 +336,7 @@ const PAGE = `<!doctype html>
 .tool-help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 5px; border-radius: 50%; border: 1px solid #b9a98c; color: #8c7a5b; font-size: 11px; line-height: 1; cursor: help; vertical-align: middle; user-select: none; flex: none; }
 .tool-help:hover { border-color: #c86a2a; color: #c86a2a; }
 .tool-title .tool-title-row .tool-help { display: inline-flex; margin-top: 0; font-size: 10px; color: #8c7a5b; }
+.card-head .group-help { display: inline-flex; margin-left: 8px; vertical-align: middle; }
 #page-collect .tool { padding: 6px 10px 7px; border-width: 1.5px; border-radius: 12px; }
 #page-collect .tool + .tool { margin-top: 6px; }
 #page-collect .tool-head { gap: 8px; }
@@ -663,8 +664,7 @@ const PAGE = `<!doctype html>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
-          <h2>无需瞬移 · 消耗体力</h2>
-          <span class='sub'>钓鱼/捕虫/赶海 · 捕捉飞流星</span>
+          <h2>无需瞬移 · 消耗体力</h2><span class='tool-help group-help' title='钓鱼/捕虫/赶海 · 捕捉飞流星'>?</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -726,8 +726,7 @@ const PAGE = `<!doctype html>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-automation.png' alt=''>
-          <h2>需要瞬移 · 消耗体力</h2>
-          <span class='sub'>砍树/挖矿 · 花卉浇水</span>
+          <h2>需要瞬移 · 消耗体力</h2><span class='tool-help group-help' title='砍树/挖矿 · 花卉浇水'>?</span>
         </div>
       <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
         <strong style='font-size:12px'>本组统一设定</strong>
@@ -804,8 +803,7 @@ const PAGE = `<!doctype html>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
-          <h2>需要瞬移 · 不消耗体力</h2>
-          <span class='sub'>摘花 · 摇果树 · 挖陨星矿 · 拾贝壳/珊瑚 · 捡蘑菇/除草 · 杂项掉落 · 捕捉漂流星</span>
+          <h2>需要瞬移 · 不消耗体力</h2><span class='tool-help group-help' title='摘花 · 摇果树 · 挖陨星矿 · 拾贝壳/珊瑚 · 捡蘑菇/除草 · 杂项掉落 · 捕捉漂流星'>?</span>
         </div>
       <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
         <strong style='font-size:12px'>本组统一设定</strong>
