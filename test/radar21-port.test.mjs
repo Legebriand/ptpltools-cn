@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { createHarness, spawnEntities, fieldNum, learnCaptureTemplate } from './helpers.mjs';
+import { createHarness, spawnEntities, fieldNum, learnCaptureTemplate, waitFor } from './helpers.mjs';
 import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
 import { parseDeep, pfield, pfields, numOf } from '../server/src/deep.js';
 import { findOfficialCookRecipe, planCookByFlow } from '../server/src/cook-flow.js';
@@ -329,4 +329,45 @@ test('page UI renders shiny label/priority and keeps sound alerts OFF by default
   const rows = byId.get('creatures').children;
   const shinyRow = rows.find((r) => r.children[0] && r.children[0].textContent.includes('焕彩'));
   assert.ok(shinyRow, 'shiny creature row labeled with 焕彩');
+});
+
+test('autoCook lists only server-learned recipes and cooks selected recipe directly without template learning', async (t) => {
+  const h = createHarness(t, {});
+  const learnedRid = 2110024;
+  const unlearnedRid = h.dec.getCookRecipes().find((r) => r.recipeId !== learnedRid).recipeId;
+  h.s2c(3901, Buffer.concat([
+    pbMessage(1, [pbVarint(1, learnedRid), pbVarint(2, 1)]),
+    pbMessage(1, [pbVarint(1, unlearnedRid), pbVarint(2, 0)]),
+  ]));
+  const st = h.dec.autoCookState;
+  assert.ok(st.learnedRecipes.some((r) => r.recipeId === learnedRid && r.canPlan === true), 'learned recipe listed');
+  assert.equal(st.learnedRecipes.some((r) => r.recipeId === unlearnedRid), false, 'unlearned recipe excluded');
+  // A manual cook request from the client must NOT be learned or change selection.
+  h.c2s(3935, Buffer.concat([pbVarint(1, 555), pbVarint(3, unlearnedRid)]));
+  assert.equal(h.dec.autoCookState.selectedRecipeId, null);
+  spawnEntities(h, [{ guid: 88005, configId: 10261, type: 205, x: 3, z: 3 }]);
+  h.s2c(1634, bagSnapshot1634(1, [
+    itemMsg({ cfg: 50195, guid: 920001, count: 5 }),
+    itemMsg({ cfg: 30161, guid: 920002, count: 5 }),
+  ]));
+  h.dec.setAutoCook({ enabled: true, recipeId: learnedRid, intervalMs: 1200 });
+  assert.equal(h.dec.autoCookState.selectedRecipeId, learnedRid);
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 3935), 3000);
+  const sent = listOf(h.injected, 3935).slice(-1)[0];
+  assert.equal(numOf(pfield(parseDeep(sent.body), 3)), learnedRid, 'direct 3935 recipeId');
+  assert.equal(numOf(pfield(parseDeep(sent.body), 1)), 88005, 'direct 3935 stove guid from scene');
+});
+
+test('autoGather plants (flowers/crops) use direct 3601 without learned 992 template', async (t) => {
+  const dir = fs.mkdtempSync(path.join(process.env.TEMP || 'C:/Users/Legebriand/AppData/Local/Temp', 'ptpl-plant-'));
+  const stateFile = path.join(dir, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId: 2, sceneEntities: 10 }));
+  const h = createHarness(t, { stateFile });
+  assert.equal(h.dec.snapshot().sceneId, 2, 'sceneId restored');
+  spawnEntities(h, [{ guid: 45699, configId: 50195, type: 27, x: 1, z: 1 }]);
+  h.dec.setAutoGather({ enabled: true, drops: false, shells: false, trees: false, plants: true, minerals: false, chests: false, rangeM: 50 });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 3601), 3000);
+  const body = h.injected.filter((f) => f && f.cmdId === 3601).slice(-1)[0].body;
+  assert.equal(fieldNum(body, 1), 45699, 'HarvestPlantReq f1 target_guid');
+  assert.equal(fieldNum(body, 2), 2, 'HarvestPlantReq f2 scene_id');
 });

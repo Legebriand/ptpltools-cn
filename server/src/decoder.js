@@ -444,6 +444,7 @@ function emptyAutoCook() {
     keepRareSpecies: false,
     keepStar3: false,
     keepConfigIds: [],
+    selectedRecipeId: null,
   };
 }
 
@@ -2632,6 +2633,27 @@ export function createDecoder(options = {}) {
     };
   }
 
+  function learnedCookRecipeList() {
+    const out = [];
+    for (const r of cookRecipes.values()) {
+      if (!r || r.isLearned !== true) continue;
+      const off = findOfficialCookRecipe({ recipeId: r.id });
+      out.push({
+        recipeId: off ? Number(off.id) : Number(r.id),
+        serverRecipeId: Number(r.id),
+        name: off ? off.name : ('菜谱 #' + r.id),
+        dishId: off ? Number(off.dishId) : null,
+        appliance: off ? off.appliance : null,
+        applianceZh: off ? applianceLabel(off.appliance) : '未知厨具',
+        stamina: off ? Number(off.stamina) || 0 : 0,
+        proficiency: Number(r.proficiency) || 0,
+        canPlan: !!off,
+      });
+    }
+    out.sort((a, b) => Number(b.canPlan) - Number(a.canPlan) || a.name.localeCompare(b.name, 'zh') || a.recipeId - b.recipeId);
+    return out;
+  }
+
   function trackCookRecipeNotify(cmdId, body) {
     const root = parseDeep(body);
     let updated = 0;
@@ -2650,50 +2672,6 @@ export function createDecoder(options = {}) {
     if (updated) {
       stateDirty = true;
       dlog('cook', `${cmdId === 3901 ? 'recipe list' : 'recipe update'}: ${updated} CookRecipe record(s), total=${cookRecipes.size}`, { cmdId, updated, total: cookRecipes.size });
-    }
-  }
-
-  function learnCookRequestFrame(cmdId, body, parsed, source) {
-    const now = Date.now();
-    const prev = autoCook.cmd !== null && autoCook.recipeId === parsed.recipeId
-      && autoCook.stoveGuid === parsed.stoveGuid && autoCook.cmd === cmdId;
-    const sameRecipe = autoCook.recipeId === parsed.recipeId;
-    autoCook.cmd = cmdId;
-    autoCook.mode = parsed.mode;
-    autoCook.wireStyle = parsed.wireStyle;
-    autoCook.recipeId = parsed.recipeId;
-    autoCook.stoveGuid = parsed.stoveGuid;
-    autoCook.sceneId = semantic.sceneId !== null && semantic.sceneId !== undefined ? semantic.sceneId : null;
-    {
-      const stoveEnt = entities.get(String(parsed.stoveGuid));
-      autoCook.stovePos = stoveEnt && typeof stoveEnt.x === 'number' && typeof stoveEnt.z === 'number'
-        ? { x: stoveEnt.x, y: stoveEnt.y, z: stoveEnt.z }
-        : null;
-    }
-    autoCook.isFreeMode = parsed.isFreeMode;
-    autoCook.hadFreeModeField = parsed.hadFreeModeField;
-    autoCook.templateHex = Buffer.from(body).toString('hex');
-    autoCook.learnedAt = now;
-    autoCook.learnedFrom = source;
-    if (!sameRecipe) {
-      autoCook.outputConfigId = null;
-      autoCook.outputCount = 0;
-    }
-    const mapPair = (p) => {
-      const it = itemBag.get(p.guid);
-      return { guid: p.guid, count: p.count, configId: it ? it.configId : null };
-    };
-    autoCook.groups = parsed.groups.map((group) => group.map(mapPair));
-    autoCook.ingredients = autoCook.groups.flat();
-    autoCook.lastError = null;
-    stateDirty = true;
-    if (autoCook.enabled) autoCook.nextAt = now + Math.max(1500, autoCook.intervalMs);
-    if (!prev) {
-      dlog('cook', `learned cook request cmd=${cmdId} recipe=${parsed.recipeId} stove=${parsed.stoveGuid} groups=${autoCook.groups.length} pairs=${parsed.pairs.map((p) => p.guid + 'x' + p.count).join(',')}`, {
-        cmdId, recipeId: parsed.recipeId, stoveGuid: parsed.stoveGuid,
-        groups: autoCook.groups.length, pairs: parsed.pairs, mode: parsed.mode, wireStyle: parsed.wireStyle, source,
-      });
-      pushEvent('cook', `learned recipe ${parsed.recipeId} (cmd ${cmdId}, ${autoCook.groups.length} portions) from ${source}`);
     }
   }
 
@@ -2832,6 +2810,10 @@ export function createDecoder(options = {}) {
           : ((parsed.food && parsed.food.count) || anywherePending.quantity);
         cookAnywhere.pending = null;
         cookAnywhere.completed += 1;
+        if (autoCook.selectedRecipeId !== null && Number(anywherePending.recipeId) === Number(autoCook.selectedRecipeId)) {
+          autoCook.completed += 1;
+          autoCook.lastError = null;
+        }
         cookAnywhere.lastError = null;
         cookAnywhere.last = {
           ok: true,
@@ -2875,7 +2857,7 @@ export function createDecoder(options = {}) {
     if (!body || body.length < 4 || body.length > 4096) return;
     if (direction === 'c2s') {
       const parsed = parseCookFinishBatchReqBody(body) || parseCookFinishReqBody(body);
-      if (parsed) learnCookRequestFrame(frame.cmdId, body, parsed, 'manual cook request');
+      // manual cook requests are never learned: autoCook uses direct official recipe cooking
     } else {
       const parsed = parseCookFinishRspBody(body);
       if (parsed) {
@@ -4596,147 +4578,39 @@ export function createDecoder(options = {}) {
   const autoCookTick = () => {
     if (!autoCook.enabled) { ddecision('autoCook', 'disabled'); return; }
     const now = Date.now();
-    if (autoCook.cmd === null || autoCook.recipeId === null || !autoCook.ingredients.length) {
-      autoCook.lastError = autoCook.lastError || 'cook meal once manually to learn the recipe';
-      const msg = 'cook one dish manually once to learn the recipe request';
-      if (autoCook.lastError !== msg) {
-        autoCook.lastError = msg;
-        dlog('cook', msg);
-        pushEvent('cook', msg);
-      }
-      ddecision('autoCook', 'waiting for manual cook', 'no cook request learned yet');
-      return;
-    }
     if (autoRefresh.phase !== 'idle') { ddecision('autoCook', 'blocked by refresh phase', autoRefresh.phase); return; }
     if (sceneLoadBusy(now)) { ddecision('autoCook', 'scene loading'); return; }
-    const cookBackoff = Math.max(cmdBackoffLeft(autoCook.cmd, now), cmdBackoffLeft(3935, now), cmdBackoffLeft(3926, now));
+    if (cookAnywhere.pending) { ddecision('autoCook', 'waiting for cook result'); return; }
+    const cookBackoff = Math.max(cmdBackoffLeft(3935, now), cmdBackoffLeft(3926, now));
     if (cookBackoff > 0) { ddecision('autoCook', 'rate-limit backoff', `${cookBackoff}ms left`); return; }
-    if (autoCook.pending) {
-      if (now < autoCook.pendingUntil) {
-        ddecision('autoCook', 'waiting for cook result', `${now - autoCook.pendingAt}ms`);
-        return;
-      }
-      finishAutoCookAttempt(now, false, 'cook result timeout');
+    if (now < autoCook.nextAt) { ddecision('autoCook', 'cooldown', `${autoCook.nextAt - now}ms left`); return; }
+    if (!autoCook.selectedRecipeId) {
+      autoCook.lastError = '请先选择已学会菜谱';
+      ddecision('autoCook', 'no selected recipe');
       return;
     }
-    // Cooking requires the stove scene/entity where the manual cook happened.
-    if (autoCook.sceneId !== null && semantic.sceneId !== null && semantic.sceneId !== autoCook.sceneId) {
-      ddecision('autoCook', 'wrong scene', `cook learned in ${autoCook.sceneId}, current ${semantic.sceneId}`);
-      return;
-    }
-    if (!autoCook.stovePos && autoCook.stoveGuid !== null) {
-      const stoveEnt = entities.get(String(autoCook.stoveGuid));
-      if (stoveEnt && typeof stoveEnt.x === 'number' && typeof stoveEnt.z === 'number') {
-        autoCook.stovePos = { x: stoveEnt.x, y: stoveEnt.y, z: stoveEnt.z };
+    const res = sendCookAnywhere({
+      recipeId: autoCook.selectedRecipeId,
+      quantity: 1,
+      keepRareSpecies: autoCook.keepRareSpecies,
+      keepStar3: autoCook.keepStar3,
+      keepConfigIds: autoCook.keepConfigIds,
+    });
+    autoCook.nextAt = now + Math.max(1500, Number(autoCook.intervalMs) || 1200);
+    if (!res || !res.ok) {
+      const msg = res && res.error ? String(res.error) : 'direct cook failed';
+      if (msg !== 'already cooking') {
+        autoCook.lastError = msg;
         stateDirty = true;
       }
-    }
-    if (autoCook.stovePos && playerPos && typeof playerPos.x === 'number' && typeof playerPos.z === 'number') {
-      const dx = playerPos.x - autoCook.stovePos.x;
-      const dz = playerPos.z - autoCook.stovePos.z;
-      const dist = Math.sqrt(dx * dx + dz * dz);
-      if (dist > 15) {
-        ddecision('autoCook', 'too far from stove', `${dist.toFixed(1)}m away`);
-        return;
-      }
-    }
-    if (now < autoCook.nextAt) { ddecision('autoCook', 'cooldown', `${autoCook.nextAt - now}ms left`); return; }
-    // Replenish mode: keep one portion in reserve and cook once it is low.
-    // Only trust the food config learned from an actual cook result. If it is
-    // not known yet, cook a batch now to learn what this recipe produces
-    // instead of defaulting to auto-eat's stale/wrong food config.
-    const targetCfg = autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
-      ? Number(autoCook.outputConfigId)
-      : null;
-    if (targetCfg !== null) {
-      const foodCount = cookFoodInBag(targetCfg);
-      // Keep one portion in reserve: start the next batch when only one is left.
-      if (foodCount > 1) {
-        ddecision('autoCook', 'waiting for food to run low', `config=${targetCfg} count=${foodCount}`);
-        return;
-      }
-    } else {
-      ddecision('autoCook', 'cooking to learn meal config', `recipe=${autoCook.recipeId}`);
-    }
-    if (typeof onInject !== 'function') { autoCook.lastError = 'no injector'; return; }
-    const selection = pickCookIngredients();
-    if (!selection.ok) {
-      const msg = selection.error;
-      if (autoCook.lastError !== msg) {
-        autoCook.lastError = msg;
-        dlog('cook', `waiting for ingredients: ${msg}`, undefined, 'warn');
-        pushEvent('cook', msg);
-      }
-      autoCook.nextAt = now + 2000;
-      ddecision('autoCook', 'missing ingredients', msg);
+      ddecision('autoCook', 'direct cook skipped', msg);
       return;
     }
-    const parts = [];
-    if (autoCook.mode === 'batch') {
-      // CookFinishBatchReq: f1 stoveGuid, repeated f2 ingredientData, f3 recipeId, f4 freeMode
-      parts.push(pbVarint(1, BigInt(autoCook.stoveGuid)));
-      if (autoCook.wireStyle === 'direct') {
-        for (const p of selection.pairs) {
-          parts.push(pbMessage(2, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
-        }
-      } else {
-        for (const group of selection.groups) {
-          const groupParts = [];
-          for (const p of group) {
-            groupParts.push(pbMessage(1, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
-          }
-          if (groupParts.length) parts.push(pbMessage(2, groupParts));
-        }
-      }
-      parts.push(pbVarint(3, autoCook.recipeId));
-      if (autoCook.isFreeMode || autoCook.hadFreeModeField) {
-        parts.push(pbVarint(4, autoCook.isFreeMode ? 1 : 0));
-      }
-    } else {
-      for (const p of selection.pairs) {
-        parts.push(pbMessage(1, [pbVarint(1, BigInt(p.guid)), pbVarint(2, p.count)]));
-      }
-      if (autoCook.isFreeMode || autoCook.hadFreeModeField) {
-        parts.push(pbVarint(2, autoCook.isFreeMode ? 1 : 0));
-      }
-      parts.push(pbVarint(3, autoCook.recipeId));
-      parts.push(pbVarint(4, BigInt(autoCook.stoveGuid)));
-    }
-    const body = Buffer.concat(parts);
-    const res = injectCommand(autoCook.cmd, body);
-    if (!res) { autoCook.lastError = 'no injector'; return; }
-    // Aggregate repeated stack guids (batch portions share ingredient stacks).
-    const needByGuid = new Map();
-    for (const p of selection.pairs) {
-      needByGuid.set(p.guid, (needByGuid.get(p.guid) || 0) + p.count);
-    }
-    const pendingPairs = [];
-    const before = {};
-    for (const [guid, count] of needByGuid) {
-      pendingPairs.push({ guid, count });
-      const it = itemBag.get(guid);
-      before[guid] = it ? it.count : 0;
-    }
     autoCook.attempts += 1;
-    autoCook.pendingAt = now;
-    autoCook.pendingUntil = now + 6000;
-    autoCook.pending = {
-      recipeId: autoCook.recipeId,
-      stoveGuid: autoCook.stoveGuid,
-      pairs: pendingPairs,
-      groups: selection.groups.map((g) => g.map((p) => ({ ...p }))),
-      before,
-      rpcId: res.rpcId,
-    };
-    autoCook.nextAt = now + autoCook.intervalMs;
     autoCook.lastError = null;
-    dlog('cook', `sent cook cmd=${autoCook.cmd} rpc=${res.rpcId} recipe=${autoCook.recipeId} stove=${autoCook.stoveGuid} groups=${selection.groups.length} pairs=${selection.pairs.map((p) => p.guid + 'x' + p.count).join(',')}`, {
-      cmdId: autoCook.cmd, rpcId: res.rpcId, recipeId: autoCook.recipeId, groups: selection.groups, pairs: selection.pairs,
-    });
-    pushEvent('cook', `sent cook request recipe ${autoCook.recipeId} (${selection.groups.length} portions)`);
-    ddecision('autoCook', 'sent cook request', `recipe=${autoCook.recipeId} groups=${selection.groups.length} pairs=${selection.pairs.length}`);
+    stateDirty = true;
+    ddecision('autoCook', 'direct cook sent', `recipe=${res.recipeId}`);
   };
-
   const injectCommand = (cmdId, body) => {
     if (typeof onInject !== 'function') return null;
     const id = Number(cmdId);
@@ -6339,7 +6213,7 @@ export function createDecoder(options = {}) {
       const node = pickGatherNode(cats, now);
       if (!node) continue;
       const cmd = node.category === 'drop' || node.category === 'shell' ? 943
-        : node.category === 'plant' ? (bestGatherAction('plant')?.cmd || 3601)
+        : node.category === 'plant' ? 3601
           : 992;
       if (sendGatherRequest(node, cmd)) {
         ddecision('autoGather', 'sent', `${node.category} ${node.name || node.guid}`);
@@ -6482,6 +6356,7 @@ export function createDecoder(options = {}) {
           mode: autoCook.mode,
           wireStyle: autoCook.wireStyle,
           recipeId: autoCook.recipeId,
+          selectedRecipeId: autoCook.selectedRecipeId,
           stoveGuid: autoCook.stoveGuid,
           sceneId: autoCook.sceneId,
           stovePos: autoCook.stovePos,
@@ -6785,6 +6660,7 @@ export function createDecoder(options = {}) {
         if (Number.isInteger(c.cmd) && c.cmd > 0 && c.cmd <= 65535) autoCook.cmd = c.cmd;
         if (Number.isInteger(c.responseCmd) && c.responseCmd > 0 && c.responseCmd <= 65535) autoCook.responseCmd = c.responseCmd;
         if (Number.isInteger(c.recipeId) && c.recipeId > 0) autoCook.recipeId = c.recipeId;
+        if (Number.isInteger(c.selectedRecipeId) && c.selectedRecipeId > 0) autoCook.selectedRecipeId = c.selectedRecipeId;
         if (typeof c.stoveGuid === 'string' && /^\d+$/.test(c.stoveGuid) && /^[1-9]/.test(c.stoveGuid)) autoCook.stoveGuid = c.stoveGuid;
         if (Number.isInteger(c.sceneId) && c.sceneId > 0) autoCook.sceneId = c.sceneId;
         if (c.stovePos && typeof c.stovePos === 'object'
@@ -10898,6 +10774,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       return {
         enabled: autoCook.enabled,
         intervalMs: autoCook.intervalMs,
+        selectedRecipeId: autoCook.selectedRecipeId,
+        learnedRecipes: learnedCookRecipeList(),
         attempts: autoCook.attempts,
         completed: autoCook.completed,
         failures: autoCook.failures,
@@ -11606,39 +11484,29 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
       return api.autoEatState;
     },
-    setAutoCook({ enabled, intervalMs, forget, keepRareSpecies, keepStar3, keepConfigIds } = {}) {
+    setAutoCook({ enabled, intervalMs, recipeId, keepRareSpecies, keepStar3, keepConfigIds } = {}) {
       if (typeof keepRareSpecies === 'boolean') { autoCook.keepRareSpecies = keepRareSpecies; stateDirty = true; }
       if (typeof keepStar3 === 'boolean') { autoCook.keepStar3 = keepStar3; stateDirty = true; }
       if (Array.isArray(keepConfigIds)) { autoCook.keepConfigIds = keepConfigIds.map(Number).filter((n) => Number.isFinite(n) && n > 0).slice(0, 200); stateDirty = true; }
-      if (forget === true) {
-        autoCook.cmd = null;
-        autoCook.mode = 'batch';
-        autoCook.wireStyle = 'grouped';
-        autoCook.recipeId = null;
-        autoCook.stoveGuid = null;
-        autoCook.sceneId = null;
-        autoCook.stovePos = null;
-        autoCook.groups = [];
-        autoCook.ingredients = [];
-        autoCook.outputConfigId = null;
-        autoCook.outputCount = 0;
-        autoCook.templateHex = null;
-        autoCook.learnedAt = 0;
-        autoCook.learnedFrom = null;
-        autoCook.pending = null;
-        autoCook.pendingAt = 0;
-        autoCook.pendingUntil = 0;
-        autoCook.nextAt = 0;
-        autoCook.lastError = null;
-        pushEvent('cook', 'forgot learned cook recipe');
+      if (recipeId !== undefined && recipeId !== null && recipeId !== '') {
+        const rid = Number(recipeId);
+        const off = Number.isInteger(rid) && rid > 0 ? findOfficialCookRecipe({ recipeId: rid }) : null;
+        if (off) {
+          autoCook.selectedRecipeId = Number(off.id);
+          autoCook.outputConfigId = Number(off.dishId) || autoCook.outputConfigId;
+          autoCook.nextAt = 0;
+          autoCook.lastError = null;
+        } else {
+          autoCook.lastError = '该菜谱暂无官方槽位表，无法直连烹饪';
+        }
       }
       if (typeof enabled === 'boolean') autoCook.enabled = enabled;
       if (intervalMs !== undefined && Number.isFinite(Number(intervalMs))) {
         autoCook.intervalMs = Math.max(200, Math.min(15000, Math.round(Number(intervalMs))));
       }
       if (autoCook.enabled) {
-        if (autoCook.cmd === null || autoCook.recipeId === null) {
-          autoCook.lastError = 'cook one dish manually once to learn the recipe request';
+        if (autoCook.selectedRecipeId === null || autoCook.selectedRecipeId === undefined) {
+          autoCook.lastError = '请先选择已学会菜谱';
         } else {
           autoCook.nextAt = 0;
           autoCook.lastError = null;
