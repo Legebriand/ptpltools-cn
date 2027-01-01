@@ -120,7 +120,7 @@ test('far shell auto_seek: TP standoff 1.6m -> settle 350ms before 943 -> chain 
   assert.ok(stepUntil(t, () => listOf(framesAt, 150).length >= 1, 1000));
   const tp1 = listOf(framesAt, 150)[0];
   const stand1 = posOf150(tp1.frame.body);
-  assert.ok(Math.abs(stand1.x - 38.4) < 0.2, 'stand point is ~1.6m from shell at x=40: got ' + stand1.x);
+  assert.ok(Math.abs(stand1.x - 40) < 0.25, '0m standoff lands on shell at x=40, got ' + stand1.x);
   assert.equal(listOf(framesAt, 943).length, 0);
   // No 943 before settleMs=350 elapsed
   t.mock.timers.tick(250);

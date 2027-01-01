@@ -72,7 +72,7 @@ test('drifting star anchored far chain picks star nearest to current stand rathe
   const { h, framesAt } = setup(t);
   spawnEntities(h, [
     { guid: 9201, configId: 25037, type: 18, x: 90, z: 50 },
-    { guid: 9202, configId: 25037, type: 18, x: 96, z: 52 },
+    { guid: 9202, configId: 25037, type: 18, x: 102, z: 50 }, // 12m from A: outside 6.5m pickRange so B still needs TP (B closer to A than C at x=10)
     { guid: 9203, configId: 25037, type: 18, x: 10, z: 50 },
   ]);
   h.dec.setStarEvents({ pickDriftingStar: true, rangeM: 120 });
@@ -85,5 +85,5 @@ test('drifting star anchored far chain picks star nearest to current stand rathe
     }
   }), 'second star teleport occurred');
   const tp2 = posOf150(listOf(framesAt, 150)[1].frame.body);
-  assert.ok(tp2.x > 90, 'second star TP goes to neighbor B instead of cross-origin C: ' + JSON.stringify(tp2));
+  assert.ok(tp2.x > 96 && tp2.x < 105, 'second star TP goes to neighbor B (x~102, 0m stand) instead of cross-origin C (x=10): ' + JSON.stringify(tp2));
 });

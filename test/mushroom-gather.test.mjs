@@ -96,7 +96,7 @@ test('far mushroom auto_seek TP -> settle 350ms before 992 -> 943 -> idle restor
   assert.ok(stepUntil(t, () => listOf(framesAt, 150).length >= 1, 1000));
   const tp1 = listOf(framesAt, 150)[0];
   const stand = posOf150(tp1.frame.body);
-  assert.ok(Math.abs(stand.x - 38.4) < 0.2, 'standoff 1.6m from mushroom at 40 -> ~38.4, got ' + stand.x);
+  assert.ok(Math.abs(stand.x - 40) < 0.2, '0m standoff lands at mushroom x=40, got ' + stand.x);
   t.mock.timers.tick(250);
   assert.equal(listOf(framesAt, 992).length, 0, 'no 992 during settle window');
   assert.ok(stepUntil(t, () => listOf(framesAt, 992).length >= 1, 1000));
@@ -137,11 +137,10 @@ test('shellGather credits picked on 5017 removal without 944 and never double-co
 
 test('chained far mushrooms sweep locally by current stand distance instead of ping-ponging across origin', (t) => {
   const { h, framesAt } = setup(t);
-  // Origin is (0,0). A is nearest to origin (40,0); C is 2nd nearest to origin (-40,0); B is close to A (46,2).
-  // Old logic jumped A -> C (80m swing across origin); local-sweep logic must jump A -> B (~6m).
+  // With 0m standoff player lands ON A (40,0); neighbor B is placed 10m away at (50,0), outside 6.5m 原地作业半径 so it still needs a far-chain TP.
   spawnEntities(h, [
     { guid: 45201, configId: 50131, type: 69, x: 40, z: 0 },
-    { guid: 45202, configId: 50131, type: 69, x: 46, z: 2 },
+    { guid: 45202, configId: 50131, type: 69, x: 50, z: 0 },
     { guid: 45203, configId: 50131, type: 69, x: -40, z: 0 },
   ]);
   h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: true, rangeM: 120 });
@@ -153,7 +152,7 @@ test('chained far mushrooms sweep locally by current stand distance instead of p
   rm5017(h, 45201);
   assert.ok(stepUntil(t, () => listOf(framesAt, 150).length >= 2, 3000));
   const secondPos = posOf150(listOf(framesAt, 150)[1].frame.body);
-  assert.ok(secondPos.x > 42, 'second seek chains to neighbor B (x~44.4) rather than far-side C (x~-38.4): got ' + JSON.stringify(secondPos));
+  assert.ok(secondPos.x > 46 && secondPos.x < 53, 'second seek chains to neighbor B (x=50, 0m stand) rather than far-side C (x=-40): got ' + JSON.stringify(secondPos));
 });
 
 test('weed plants (type=3, e.g. 50111/50000) gathered with same 992->943, zero stamina and separate weedPicked stat', (t) => {

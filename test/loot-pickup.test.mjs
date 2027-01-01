@@ -115,14 +115,14 @@ test('lootPickup ignoreDropped skips player-dropped items; filterText matches Ch
   assert.ok(ids.includes(88201), 'filterText matches 30104 Chinese name');
 });
 
-test('far drop auto_seek standoff 1.4m -> settle before 943 -> restore origin after idle', (t) => {
+test('far drop auto_seek 0m stand lands on drop -> settle before 943 -> restore origin after idle', (t) => {
   const { h, framesAt } = setup(t);
   spawnDrops(h, [{ guid: 88301, itemCfg: 30104, x: 40, z: 0 }]);
   h.dec.setLootPickup({ batch990: false, enabled: true, teleport: true, rangeM: 120 });
   assert.ok(stepUntil(t, () => listOf(framesAt, 150).length >= 1, 1000));
   const tp1 = listOf(framesAt, 150)[0];
   const stand = posOf150(tp1.frame.body);
-  assert.ok(Math.abs(stand.x - 38.6) < 0.25, 'Drop standoff 1.4m from x=40 -> ~38.6, got ' + stand.x);
+  assert.ok(Math.abs(stand.x - 40) < 0.25, '0m standoff lands at drop x=40, got ' + stand.x);
   t.mock.timers.tick(250);
   assert.equal(listOf(framesAt, 943).length, 0, 'no 943 during settle');
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000));

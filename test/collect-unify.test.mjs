@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHarness } from './helpers.mjs';
+import { createHarness, waitFor } from './helpers.mjs';
 import { createPage } from '../server/src/page.js';
 import { pbVarint, pbMessage } from '../server/src/proto-build.js';
 
@@ -42,11 +42,10 @@ test('group defaults follow Photon (120m / 6.5m, batch990 on) and propagate atom
   assert.equal(h.dec.shakeTreeState.teleport, false, 'group teleport=false syncs shakeTree');
   assert.equal(h.dec.lootPickupState.teleport, false, 'group teleport=false syncs loot');
   assert.equal(h.dec.mushroomGatherState.teleport, false, 'group teleport=false syncs mushroom');
-  h.dec.setCollectGroup('noStamina', { standoffM: 2.2 });
-  assert.equal(h.dec.collectGroupsState.noStamina.standoffM, 2.2);
-  assert.equal(h.dec.shellGatherState.standoffM, 2.2, 'shellGather standoff synced from group');
-  assert.equal(h.dec.mushroomGatherState.standoffM, 2.2, 'mushroomGather standoff synced from group');
-  assert.equal(h.dec.lootPickupState.standoffM, 2.2, 'lootPickup standoff synced from group');
+  assert.equal(h.dec.collectGroupsState.noStamina.standoffM, undefined, 'standoff is not a group setting key');
+  assert.equal(h.dec.shellGatherState.standoffM, 0, 'shellGather standoff fixed to 0m');
+  assert.equal(h.dec.mushroomGatherState.standoffM, 0, 'mushroomGather standoff fixed to 0m');
+  assert.equal(h.dec.lootPickupState.standoffM, 0, 'lootPickup standoff fixed to 0m');
   assert.equal(h.dec.flowerPickState.rangeM, 90); assert.equal(h.dec.flowerPickState.gatherRangeM, 5);
   assert.equal(h.dec.shakeTreeState.rangeM, 90); assert.equal(h.dec.mushroomGatherState.batch990, false);
   assert.equal(h.dec.lootPickupState.batch990, false); assert.equal(h.dec.lootPickupState.rangeM, 90);
@@ -103,13 +102,12 @@ test('HTTP routes and HTML reflect group bars, removed items and compact labels'
   t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
   const base = 'http://127.0.0.1:' + page.port;
   const html = await (await fetch(base + '/')).text();
-  for (const gone of ['chopMaxTrees', 'chopRangeM', 'chopBatch990', 'mineRangeM', 'mineBatch990', 'autoWaterRangeM', 'flowerPickRangeM', 'shakeTreeRangeM', 'mushroomBatch990', 'lootBatch990', 'starPickRangeM', 'soundKingEnabled', 'autoWaterTeleport', 'flowerPickTeleport', 'shakeTreeTeleport', 'shellGatherStandoffM', 'mushroomStandoffM']) {
+  for (const gone of ['chopMaxTrees', 'chopRangeM', 'chopBatch990', 'mineRangeM', 'mineBatch990', 'autoWaterRangeM', 'flowerPickRangeM', 'shakeTreeRangeM', 'mushroomBatch990', 'lootBatch990', 'starPickRangeM', 'soundKingEnabled', 'autoWaterTeleport', 'flowerPickTeleport', 'shakeTreeTeleport', 'shellGatherStandoffM', 'mushroomStandoffM', 'grpNoStaminaStandoffM']) {
     assert.equal(html.includes(gone), false, 'removed element absent from page: ' + gone);
   }
   assert.ok(html.includes('id=' + String.fromCharCode(39) + 'grpStaminaRangeM' + String.fromCharCode(39)), 'stamina group bar present');
   assert.ok(html.includes('原地作业半径') && html.includes('本组统一设定'), 'unified group labels present');
   assert.ok(html.includes("id='grpStaminaTeleport'") && html.includes("id='grpNoStaminaTeleport'"), 'group-level teleport toggles present in both 需要瞬移 bars');
-  assert.ok(html.includes("id='grpNoStaminaStandoffM'"), 'group-level standoff input present in noStamina group');
   assert.ok(html.includes("id='chopSpeciesDetails'") && html.includes("id='waterSpeciesDetails'"), 'species selector details present');
   assert.ok(html.includes('id=\'shakeTreeSwings\' min=\'1\' max=\'10\' step=\'1\' value=\'3\''), 'shake swings default 3 in HTML');
   assert.ok(!html.includes('采杂草（不耗体力）') && html.includes('<span>采杂草</span>'), 'weed label without redundant stamina words');
@@ -133,4 +131,16 @@ test('fresh start ignores legacy cached backoff governorMs and starts at 0', (t)
   fs.writeFileSync(sf, JSON.stringify({ sceneId: 2, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 }, autoCaptureGovernor: { governorMs: 956, depth: 2 } }));
   const h = createHarness(t, { stateFile: sf });
   assert.equal(h.dec.autoCaptureState.governorMs, 0, 'startup governorMs is 0 even if cache had 956');
+});
+test('flowerPick auto-teleport seek lands at exact target x/z with 0m standoff', async (t) => {
+  const { h } = mkH(t);
+  h.s2c(5018, pbMessage(1, [flowerEnt(9201, 50289, 20, 5)]));
+  h.dec.setFlowerPick({ enabled: true, teleport: true, rangeM: 60, gatherRangeM: 3 });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 150), 3000);
+  const f150 = h.injected.find((f) => f && f.cmdId === 150);
+  const { parseDeep, pfield } = await import('../server/src/deep.js');
+  const pos = pfield(parseDeep(f150.body), 6).m;
+  const fx = pfield(pos, 1).f32, fz = pfield(pos, 3).f32;
+  assert.ok(Math.abs(fx - 20) < 0.02 && Math.abs(fz - 5) < 0.02, 'lands at exact target (20,5) with 0m offset, got (' + fx.toFixed(3) + ', ' + fz.toFixed(3) + ')');
+  h.dec.setFlowerPick({ enabled: false });
 });

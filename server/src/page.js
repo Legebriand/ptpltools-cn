@@ -809,8 +809,6 @@ const PAGE = `<!doctype html>
           <input type='number' id='grpNoStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
           <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
-        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='瞬移靠近目标后距离目标多远站位作业（统一作用于本组模块，默认抄 Photon 1.6m）'>站位距离
-          <input type='number' id='grpNoStaminaStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:58px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
           <input type='checkbox' id='grpNoStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
@@ -3315,19 +3313,16 @@ async function saveCollectGroup(gk) {
   if (grpBusy[gk]) return;
   const ids = grpIds(gk);
   const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
-  const elS = gk === 'noStamina' ? $('grpNoStaminaStandoffM') : null;
   if (!elR || !elN || !elB || !elT) return;
   grpBusy[gk] = true;
   try {
-    const body = {
+    const r = await post('/api/collect-group', {
       group: gk,
       rangeM: Number(elR.value) || 120,
       gatherRangeM: Number(elN.value) || 6.5,
       batch990: elB.checked === true,
       teleport: elT.checked === true,
-    };
-    if (elS) body.standoffM = Number(elS.value) || 1.6;
-    const r = await post('/api/collect-group', body);
+    });
     if (r && r.collectGroups && lastState) lastState.collectGroups = r.collectGroups;
   } catch { /* ignore transient post error; next poll restores */ }
   grpBusy[gk] = false;
@@ -3335,7 +3330,6 @@ async function saveCollectGroup(gk) {
 function initCollectUnifiedBar() {
   for (const gk of ['stamina', 'noStamina']) {
     for (const id of grpIds(gk)) { const el = $(id); if (el && el.addEventListener) el.addEventListener('change', () => saveCollectGroup(gk)); }
-    if (gk === 'noStamina') { const es = $('grpNoStaminaStandoffM'); if (es && es.addEventListener) es.addEventListener('change', () => saveCollectGroup('noStamina')); }
   }
 }
 function renderSpeciesFilterBox(boxId, opts, selectedArr, kind, countId) {
@@ -3388,8 +3382,6 @@ function renderCollectUnified(st) {
     const ids = grpIds(gk);
     const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]), elT = $(ids[3]);
     if (elT && document.activeElement !== elT) elT.checked = cfg.teleport !== false;
-    const elS = gk === 'noStamina' ? $('grpNoStaminaStandoffM') : null;
-    if (elS && document.activeElement !== elS && cfg.standoffM !== undefined) elS.value = String(cfg.standoffM);
     if (elR && document.activeElement !== elR && cfg.rangeM !== undefined) elR.value = String(cfg.rangeM);
     if (elN && document.activeElement !== elN && cfg.gatherRangeM !== undefined) elN.value = String(cfg.gatherRangeM);
     if (elB && document.activeElement !== elB) elB.checked = cfg.batch990 !== false;
