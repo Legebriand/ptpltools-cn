@@ -481,12 +481,12 @@ function emptyAutoGather() {
 function emptyAutoWater() {
   return {
     enabled: false,
-    rangeM: 40,       // search radius for unwatered flowers (teleport seek)
+    rangeM: 120,      // search radius for unwatered flowers (teleport seek)
     gatherRangeM: 4.5, // local watering radius around the current stand
     teleport: true,    // teleport near flowers to water, restore origin when idle
     teleports: 0,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
-    batch: 10,        // max targets per watering-can request
+    batch: 6,         // max targets per watering-can request (can limit)
     intervalMs: 350,
     attempts: 0,
     watered: 0,
@@ -6313,7 +6313,7 @@ export function createDecoder(options = {}) {
       if (d <= radius) out.push({ n, d });
     }
     out.sort((a, b) => a.d - b.d);
-    return out.slice(0, Math.max(1, Number(autoWater.batch) || 10)).map((x) => x.n);
+    return out.slice(0, Math.max(1, Math.min(6, Number(autoWater.batch) || 6))).map((x) => x.n);
   };
 
   function waterBeginSeek(target, now) {
@@ -6395,7 +6395,7 @@ export function createDecoder(options = {}) {
       return;
     }
     const originRef = s.originPos || playerPos;
-    const range = Math.max(1, Number(autoWater.rangeM) || 40);
+    const range = Math.max(1, Number(autoWater.rangeM) || 120);
     const far = [];
     for (const n of gatherNodes.values()) {
       if (!waterNodeEligible(n, now)) continue;
@@ -7005,7 +7005,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         if (Number.isFinite(Number(w.gatherRangeM))) autoWater.gatherRangeM = Math.max(1.5, Math.min(8, Number(w.gatherRangeM)));
         if (typeof w.teleport === 'boolean') autoWater.teleport = w.teleport;
         if (Number.isFinite(Number(w.teleports))) autoWater.teleports = Number(w.teleports) || 0;
-        if (Number.isFinite(Number(w.batch))) autoWater.batch = Math.max(1, Math.min(30, Number(w.batch)));
+        if (Number.isFinite(Number(w.batch))) autoWater.batch = Math.max(1, Math.min(6, Number(w.batch)));
         if (Number.isFinite(Number(w.intervalMs))) autoWater.intervalMs = Math.max(120, Math.min(5000, Number(w.intervalMs)));
         if (typeof w.itemGuid === 'string' && /^\d+$/.test(w.itemGuid)) autoWater.itemGuid = w.itemGuid;
         if (Number.isFinite(Number(w.itemNum))) autoWater.itemNum = Number(w.itemNum);
@@ -11558,7 +11558,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
       if (Number.isFinite(Number(rangeM))) autoWater.rangeM = Math.max(1, Math.min(300, Number(rangeM)));
       if (Number.isFinite(Number(gatherRangeM))) autoWater.gatherRangeM = Math.max(1.5, Math.min(8, Number(gatherRangeM)));
-      if (Number.isFinite(Number(batch))) autoWater.batch = Math.max(1, Math.min(30, Math.round(Number(batch))));
+      if (Number.isFinite(Number(batch))) autoWater.batch = Math.max(1, Math.min(6, Math.round(Number(batch))));
       if (Number.isFinite(Number(intervalMs))) autoWater.intervalMs = Math.max(120, Math.min(5000, Math.round(Number(intervalMs))));
       if (autoWater.enabled) {
         autoWater.nextAt = 0;
@@ -11574,7 +11574,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       for (const n of gatherNodes.values()) {
         if (n.category !== 'plant' || !n.flower || n.flower.watered !== false) continue;
         if ((waterFailUntil.get(n.guid) || 0) > now) continue;
-        if (distanceToNode(n) <= (autoWater.rangeM || 40)) candidates += 1;
+        if (distanceToNode(n) <= (autoWater.rangeM || 120)) candidates += 1;
       }
       const pw = autoWater.pending;
       return {
