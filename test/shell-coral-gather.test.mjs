@@ -256,3 +256,24 @@ test('other players UIDs on 8967 and 10337 never trigger account reset or wipe p
   h.dec.setShellGather({ enabled: true, teleport: false, batch990: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000), '943 replay continues right after visitor packets');
 });
+
+test('碎贝壳 configId 30050 (type 8) tracked as shell in shellsLive and picked via 943; player-dropped 30050 skipped', (t) => {
+  const { h, framesAt } = setup(t);
+  // Use spawnEntities for normal ground 30050 and raw 5018 for player-dropped f45 variant
+  spawnEntities(h, [{ guid: 7011, configId: 30050, type: 8, x: 3, z: 0 }]);
+  const pdEntity = Buffer.concat([
+    pbVarint(1, 7012), pbVarint(2, 8), pbVarint(3, 30050),
+    pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 5), pbVarint(3, 0)])])]),
+    pbVarint(45, 1),
+  ]);
+  h.s2c(5018, pbMessage(1, [pdEntity]));
+  const idle = h.dec.shellGatherState;
+  assert.equal(idle.shellsLive, 1, 'non-player-dropped 30050 counted in shellsLive, player-dropped excluded; got ' + idle.shellsLive);
+  h.dec.setShellGather({ enabled: true, teleport: false, includeShells: true });
+  assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 5000), 'shellGather sends 943 for 30050');
+  const pickGuids = listOf(framesAt, 943).map((f) => String(pickId(f.frame)));
+  assert.ok(pickGuids.includes('7011') && !pickGuids.includes('7012'), 'only 7011 picked via 943, got ' + pickGuids.join(','));
+  ack944(h, 7011, 0);
+  t.mock.timers.tick(50);
+  assert.ok(h.dec.shellGatherState.picked >= 1, 'confirmed pickup credited');
+});
