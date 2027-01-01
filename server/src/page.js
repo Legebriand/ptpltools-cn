@@ -1301,8 +1301,11 @@ const PAGE = `<!doctype html>
       </div>
       <div class='row' style='gap:8px;flex-wrap:wrap;align-items:center'>
         <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatFixedMode'> <span>吃固定料理</span></label>
-        <label class='field' style='flex:1;min-width:180px'>背包料理
-          <select id='autoEatFixedDish'></select>
+        <span class='sub' style='margin:0;font-size:11px'>下拉可随时打开预选料理；勾选上方开关后才只吃所选料理</span>
+      </div>
+      <div class='row' style='margin-bottom:6px'>
+        <label class='field' style='display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;font-size:12px'>背包料理
+          <select id='autoEatFixedDish' style='max-width:none;width:100%;min-width:0;box-sizing:border-box'></select>
         </label>
       </div>
       <div class='sub' id='autoEatState'>已关闭</div>
@@ -3065,14 +3068,23 @@ $('debugCopy').addEventListener('click', async () => {
   } catch (e) { $('debugState').textContent = '复制失败：' + e.message; }
 });
 let lastAutoEatFixedOptSig = '';
+let autoEatDishBusyUntil = 0;
 function syncAutoEatFixedDish(ae) {
   try {
     const sel = $('autoEatFixedDish');
     if (!sel) return;
+    sel.disabled = false;
     const list = Array.isArray(ae.bagFoodOptions) ? ae.bagFoodOptions : [];
-    const fid = ae.fixedConfigId || null;
-    const sig = list.map((r) => r.configId + ':' + r.count).join('|') + '#' + (fid || '') + '#' + (ae.fixedMode ? 1 : 0);
-    if (sig !== lastAutoEatFixedOptSig) {
+    const fid = ae.fixedConfigId ? String(ae.fixedConfigId) : '';
+    // Only rebuild <option> DOM nodes when the set of available configIds changes, and never while the
+    // user is interacting with the select or a save is in flight (rebuilding closes native popups).
+    const now = Date.now();
+    const activeEl = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+    const interacting = activeEl === sel || now < autoEatDishBusyUntil || !!busyEat;
+    const optionIdsSig = list.map((r) => String(r.configId)).join('|');
+    const hasFidOption = fid && list.some((r) => String(r.configId) === fid);
+    const sig = optionIdsSig + '#' + (fid && !hasFidOption ? fid : '');
+    if (!interacting && sig !== lastAutoEatFixedOptSig) {
       lastAutoEatFixedOptSig = sig;
       sel.innerHTML = '';
       for (const r of list) {
@@ -3081,9 +3093,9 @@ function syncAutoEatFixedDish(ae) {
         opt.textContent = r.name + '（+' + r.strength + '体力 · 背包 ' + r.count + (r.gold ? ' · 金' : '') + '）';
         sel.appendChild(opt);
       }
-      if (fid && !list.some((r) => Number(r.configId) === Number(fid))) {
+      if (fid && !hasFidOption) {
         const cur = document.createElement('option');
-        cur.value = String(fid);
+        cur.value = fid;
         cur.textContent = '已选料理 #' + fid + '（当前背包暂无）';
         sel.appendChild(cur);
       }
@@ -3094,16 +3106,23 @@ function syncAutoEatFixedDish(ae) {
         sel.appendChild(empty);
       }
     }
-    if (fid) sel.value = String(fid);
-    sel.disabled = ae.fixedMode !== true;
+    // Never clobber value while user has the dropdown focused/open; avoid redundant .value writes.
+    const desired = fid || (list.length ? String(list[0].configId) : '');
+    if (!interacting && desired && sel.value !== desired) sel.value = desired;
   } catch (e) { /* ignore dropdown sync errors */ }
 }
 async function saveAutoEat() {
   if (busyEat) return;
   busyEat = true;
+  autoEatDishBusyUntil = Date.now() + 1500;
   try {
     const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0, useGoldFood: $('autoEatGold') ? $('autoEatGold').checked === true : false, useEdibleIngredients: $('autoEatEdible') ? $('autoEatEdible').checked === true : false, fixedMode: $('autoEatFixedMode') ? $('autoEatFixedMode').checked === true : false, fixedConfigId: $('autoEatFixedDish') && $('autoEatFixedDish').value ? Number($('autoEatFixedDish').value) : undefined });
-    if (lastState && data && data.autoEat) lastState.autoEat = data.autoEat;
+    if (lastState && data && data.autoEat) {
+      lastState.autoEat = data.autoEat;
+      syncAutoEatFixedDish(data.autoEat);
+    } else if (data && data.error && $('autoEatState')) {
+      $('autoEatState').textContent = '自动进食保存失败：' + data.error;
+    }
   } catch (e) { $('autoEatState').textContent = '错误：' + e.message; }
   busyEat = false;
 }
@@ -3112,7 +3131,13 @@ $('autoEatThreshold').addEventListener('change', saveAutoEat);
 if ($('autoEatGold')) $('autoEatGold').addEventListener('change', saveAutoEat);
 if ($('autoEatEdible')) $('autoEatEdible').addEventListener('change', saveAutoEat);
 if ($('autoEatFixedMode')) $('autoEatFixedMode').addEventListener('change', saveAutoEat);
-if ($('autoEatFixedDish')) $('autoEatFixedDish').addEventListener('change', saveAutoEat);
+if ($('autoEatFixedDish')) {
+  $('autoEatFixedDish').addEventListener('change', saveAutoEat);
+  if ($('autoEatFixedDish').addEventListener) {
+    $('autoEatFixedDish').addEventListener('pointerdown', () => { autoEatDishBusyUntil = Date.now() + 3000; });
+    $('autoEatFixedDish').addEventListener('blur', () => { setTimeout(() => { if (lastState && lastState.autoEat) syncAutoEatFixedDish(lastState.autoEat); }, 60); });
+  }
+}
 
 async function saveAutoWater() {
   if (busyWater) return;
@@ -4033,6 +4058,7 @@ function initPlanarRadar() {
   }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
 }
+globalThis.__autoEatDishTest = { syncAutoEatFixedDish, saveAutoEat };
 globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, drawRadarBaseLayers, baseMap: radarBaseMap, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
 
 bindNewFeatureEvents();

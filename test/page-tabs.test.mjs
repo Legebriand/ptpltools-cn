@@ -120,6 +120,7 @@ class FakeEl {
     this.checked = false;
     this.disabled = false;
     this.style = {};
+    this.disabled = false;
     this.listeners = {};
     const self = this;
     this.classList = {
@@ -145,6 +146,7 @@ function runPageScript(scriptText, savedTab) {
   const byId = new Map();
   const store = { pp_tab_page: savedTab || null };
   const document = {
+    activeElement: null,
     getElementById(id) { if (!byId.has(id)) byId.set(id, new FakeEl()); return byId.get(id); },
     createElement() { return new FakeEl(); },
     addEventListener() {},
@@ -164,7 +166,7 @@ function runPageScript(scriptText, savedTab) {
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
   });
   vm.runInContext(scriptText + '\n;globalThis.__tabs = { switchTabPage, TAB_PAGE_IDS, HIDDEN_TAB_PAGE_IDS };', ctx);
-  return { byId, store, tabs: ctx.__tabs };
+  return { byId, store, tabs: ctx.__tabs, document, dish: ctx.__autoEatDishTest, ctx };
 }
 
 test('tab switching toggles photon pages without a reload and persists the choice', async (t) => {
@@ -200,4 +202,38 @@ test('tab switching toggles photon pages without a reload and persists the choic
   assert.ok(run.byId.get('page-debug').className.includes('active') && !run.byId.get('page-camera').className.includes('active'), 'hidden nav click cannot switch to camera');
   const hiddenSaved = runPageScript(m[1], 'outfit');
   assert.ok(hiddenSaved.byId.get('page-collect').className.includes('active') && !hiddenSaved.byId.get('page-outfit').className.includes('active'), 'saved hidden tab falls back to default collect');
+});
+
+test('autoEat dish select stays enabled and never clobbers selection or rebuilds options while focused/busy', async (t) => {
+  const base = await startPage(t);
+  const html = await (await fetch(base + '/')).text();
+  const m = html.match(/<script>([\s\S]*?)<\/script>/);
+  const run = runPageScript(m[1], null);
+  const sel = run.byId.get('autoEatFixedDish');
+  assert.ok(html.includes("id='autoEatFixedDish' style='max-width:none;width:100%"), 'dish select uses full width without 170px cap');
+  const ae1 = { fixedMode: false, fixedConfigId: 11, bagFoodOptions: [{ configId: 11, name: '汤A', strength: 10, count: 2 }, { configId: 12, name: '饭B', strength: 20, count: 1 }] };
+  run.dish.syncAutoEatFixedDish(ae1);
+  assert.equal(sel.disabled, false, 'dropdown enabled even when fixedMode is unchecked (can preselect)');
+  assert.equal(sel.children.length, 2);
+  assert.equal(sel.value, '11');
+
+  // Count-only change while not focused updates nothing via destructive innerHTML wipe? Value stays intact, and with unchanged optionIds sig no rebuild.
+  let htmlWipes = 0;
+  Object.defineProperty(sel, 'innerHTML', { configurable: true, get() { return this._html; }, set(v) { if (!v) htmlWipes += 1; this._html = String(v); if (!v) this.children = []; } });
+  run.dish.syncAutoEatFixedDish({ ...ae1, bagFoodOptions: [{ configId: 11, name: '汤A', strength: 10, count: 1 }, { configId: 12, name: '饭B', strength: 20, count: 1 }] });
+  assert.equal(htmlWipes, 0, 'bag count-only fluctuation does not rebuild option DOM');
+
+  // User focuses dropdown and picks option 12 locally before POST response arrives; stale server tick must not revert it or rebuild.
+  run.document.activeElement = sel;
+  sel.value = '12';
+  run.dish.syncAutoEatFixedDish(ae1);
+  assert.equal(sel.value, '12', 'stale server fixedConfigId does not clobber focused user choice');
+  assert.equal(htmlWipes, 0, 'no option rebuild while dropdown focused');
+
+  // Blur and server now confirms 12 -> stays 12; when server later moves to 11 while unfocused -> follows server.
+  run.document.activeElement = null;
+  run.dish.syncAutoEatFixedDish({ ...ae1, fixedConfigId: 12 });
+  assert.equal(sel.value, '12');
+  run.dish.syncAutoEatFixedDish({ ...ae1, fixedConfigId: 11 });
+  assert.equal(sel.value, '11');
 });
