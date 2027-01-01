@@ -86,4 +86,3 @@ test('mushroom default merges 992 follow-up pickups into one 990 and 5017 confir
   h.s2c(5017, pbBytes(1, packedGuids([45109, 45110])));
   assert.equal(h.dec.mushroomGatherState.mushroomPicked, 2, '5017 confirms both mushrooms once');
 });
-
