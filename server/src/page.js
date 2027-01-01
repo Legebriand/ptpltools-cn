@@ -1013,20 +1013,20 @@ const PAGE = `<!doctype html>
         <h2>每日领奖</h2>
         <span class='sub' id='dailyStateText'>就绪</span>
       </div>
-      <div class='sub'>参考 Photon 的 12 个来源每日领奖：只发真实可构包，逐条核对回包，间隔 0.35s、模块间 1.2s。已勾选的是已实机验证模块；未勾选的模块在游戏里手动领过一次奖励后会自动学会模板。</div>
+      <div class='sub'>参考 Photon 的 12 个来源每日领奖：全部为直接命令实现，只发真实可构包，逐条核对回包，间隔 0.35s、模块间 1.2s；默认勾选全部模块。</div>
       <div class='grid' style='margin-top:8px'>
-          <div><label class='chk'><input type='checkbox' id='dly_act'> <span>活动中心</span></label><div class='sub' id='dly_hint_act'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_act' checked> <span>活动中心</span></label><div class='sub' id='dly_hint_act'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_lomi' checked> <span>络米足迹</span></label><div class='sub' id='dly_hint_lomi'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_market' checked> <span>星空街市</span></label><div class='sub' id='dly_hint_market'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_chef' checked> <span>烹饪能力等级</span></label><div class='sub' id='dly_hint_chef'></div></div>
-          <div><label class='chk'><input type='checkbox' id='dly_hab'> <span>星球建设</span></label><div class='sub' id='dly_hint_hab'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_hab' checked> <span>星球建设</span></label><div class='sub' id='dly_hint_hab'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_wheel'> <span>好运转盘</span></label><div class='sub' id='dly_hint_wheel'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_codex' checked> <span>万象收藏</span></label><div class='sub' id='dly_hint_codex'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_mail' checked> <span>飞件箱</span></label><div class='sub' id='dly_hint_mail'></div></div>
-          <div><label class='chk'><input type='checkbox' id='dly_season'> <span>赛季每日任务</span></label><div class='sub' id='dly_hint_season'></div></div>
-          <div><label class='chk'><input type='checkbox' id='dly_tree'> <span>星球树</span></label><div class='sub' id='dly_hint_tree'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_season' checked> <span>赛季每日任务</span></label><div class='sub' id='dly_hint_season'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_tree' checked> <span>星球树</span></label><div class='sub' id='dly_hint_tree'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_express' checked> <span>星订单</span></label><div class='sub' id='dly_hint_express'></div></div>
-          <div><label class='chk'><input type='checkbox' id='dly_stall'> <span>摊位收款</span></label><div class='sub' id='dly_hint_stall'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_stall' checked> <span>摊位收款</span></label><div class='sub' id='dly_hint_stall'></div></div>
       </div>
       <div class='row'>
         <button class='btn' id='dailyStartBtn'>一键领取所选</button>
@@ -1718,8 +1718,7 @@ function renderDailyClaim(d) {
     for (const src of d.sources) {
       const hint = $('dly_hint_' + src.key);
       if (hint) {
-        if (src.builtin) hint.textContent = '已验证内置';
-        else hint.textContent = '已内置，无需学习样本';
+        hint.textContent = '已内置';
       }
     }
   }
