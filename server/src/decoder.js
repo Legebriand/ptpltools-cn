@@ -1059,7 +1059,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     interactDelayMs: 300,
     batchMax: 2,
     intervalMs: 500,
-    teleports: 0, attempts: 0, mushroomPicked: 0, weedPicked: 0, refused: 0, timeouts: 0,
+    teleports: 0, attempts: 0, mushroomPicked: 0, weedPicked: 0, refused: 0, timeouts: 0, emptySince: 0, lastRunFinished: false,
     pend: new Map(),
     backOff: new Map(),
     seekCd: new Map(),
@@ -11022,6 +11022,23 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
 
   function mushroomStep(now, range) {
     const seek = mushroomGather.seek;
+    const rawPool = mushroomGatherNodes();
+    if (rawPool.length === 0 && mushroomGather.pend.size === 0) {
+      if (!mushroomGather.emptySince) { mushroomGather.emptySince = now; mushroomGather.nextAt = now + 150; return; }
+      if (now - mushroomGather.emptySince >= 1200) {
+        mushroomRestoreOrigin();
+        mushroomGather.enabled = false;
+        mushroomGather.emptySince = 0;
+        mushroomGather.lastRunFinished = true;
+        stateDirty = true;
+        pushGatherLog({ ok: true, status: 'harvested', name: '蘑菇与杂草', detail: '本轮目标采完，已自动关闭并回原位' });
+        dlog('gather', 'mushroom gather finished (target pool empty) -> auto disabled');
+        return;
+      }
+      mushroomGather.nextAt = now + 150;
+      return;
+    }
+    if (mushroomGather.emptySince) mushroomGather.emptySince = 0;
     const cands = mushroomGatherNodes().filter((n) => mushroomAllowed(n.guid, now));
     const byDistTo = (pos) => (a, b) => Math.hypot(Number(a.x) - pos.x, Number(a.z) - pos.z) - Math.hypot(Number(b.x) - pos.x, Number(b.z) - pos.z);
     const rp = { x: Number(playerPos.x), z: Number(playerPos.z) };
@@ -11184,6 +11201,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
     return {
       enabled: mushroomGather.enabled,
+      lastRunFinished: mushroomGather.lastRunFinished === true,
       includeMushrooms: mushroomGather.includeMushrooms,
       includeWeeds: mushroomGather.includeWeeds,
       teleport: mushroomGather.teleport,
@@ -11213,7 +11231,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
 
   const setMushroomGather = (opts = {}) => {
-    if (typeof opts.enabled === 'boolean') mushroomGather.enabled = opts.enabled;
+    if (typeof opts.enabled === 'boolean') {
+      if (opts.enabled && !mushroomGather.enabled) { mushroomGather.emptySince = 0; mushroomGather.lastRunFinished = false; }
+      mushroomGather.enabled = opts.enabled;
+    }
     if (typeof opts.includeMushrooms === 'boolean') mushroomGather.includeMushrooms = opts.includeMushrooms;
     if (typeof opts.includeWeeds === 'boolean') mushroomGather.includeWeeds = opts.includeWeeds;
     if (typeof opts.teleport === 'boolean') mushroomGather.teleport = opts.teleport;

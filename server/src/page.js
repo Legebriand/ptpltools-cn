@@ -2348,7 +2348,7 @@ function renderShellGather(s) {
   }
   if ($('shellLive')) $('shellLive').textContent = '场上贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0);
   const parts = [];
-  parts.push(s.enabled ? '已开启' : '已关闭');
+  parts.push(s.enabled ? '已开启' : (s.lastRunFinished ? '已完成，已自动关闭' : '已关闭'));
   parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
   parts.push('拾取贝壳/珊瑚 ' + (s.picked || 0));
