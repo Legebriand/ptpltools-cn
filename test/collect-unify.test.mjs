@@ -91,6 +91,7 @@ test('HTTP routes and HTML reflect group bars, removed items and compact labels'
       counters: {}, fastTravelState: { points: [] },
       setCollectGroup: (g, o) => h.dec.setCollectGroup(g, o),
       setSpeciesFilter: (k, ids) => h.dec.setSpeciesFilter(k, ids),
+      setAutoCapture: (o) => h.dec.setAutoCapture(o),
     },
     decoder: h.dec, host: '127.0.0.1', port: 0,
   });
@@ -110,9 +111,20 @@ test('HTTP routes and HTML reflect group bars, removed items and compact labels'
 
   const r = await fetch(base + '/api/collect-group', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ group: 'stamina', rangeM: 66, gatherRangeM: 3 }) });
   assert.equal(r.status, 200);
+  const rCap = await fetch(base + '/api/auto-capture', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ governorMs: 0 }) });
+  assert.equal(rCap.status, 200, 'HTTP allows governorMs=0');
+  assert.equal((await rCap.json()).autoCapture.governorMs, 0, 'manual interval 0 applies and stays 0');
   const rj = await r.json();
   assert.equal(rj.collectGroups.stamina.rangeM, 66);
   const r2 = await fetch(base + '/api/species-filter', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'flower', configIds: [50195] }) });
   assert.equal(r2.status, 200);
   assert.deepEqual((await r2.json()).collectFilter.chopSelected, []);
+});
+test('fresh start ignores legacy cached backoff governorMs and starts at 0', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cap-start-zero-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sf = path.join(dir, 's.json');
+  fs.writeFileSync(sf, JSON.stringify({ sceneId: 2, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 }, autoCaptureGovernor: { governorMs: 956, depth: 2 } }));
+  const h = createHarness(t, { stateFile: sf });
+  assert.equal(h.dec.autoCaptureState.governorMs, 0, 'startup governorMs is 0 even if cache had 956');
 });
