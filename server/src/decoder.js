@@ -735,6 +735,13 @@ export function createDecoder(options = {}) {
   const EVIDENCE_FILE = options.evidenceFile === undefined
     ? path.join(HEREDIR, '..', 'capture-evidence.jsonl')
     : options.evidenceFile;
+  let savedTpPoints = [];
+  let savedTpSeq = 0;
+  const taskTargets = new Map(); // task config id -> { taskId, npcIds, positions, at }
+  const trackingMap = new Map(); // composite key -> TrackingInfo summary
+  let curTrackType = 1;
+  let trackingSeq = 0;
+  let lastQuestTp = null;
   const STATE_FILE = options.stateFile === undefined
     ? path.join(HEREDIR, '..', 'state-cache.json')
     : options.stateFile;
@@ -3249,6 +3256,61 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         rapidSync.waitingAt = 0;
         rapidSync.emptySince = 0;
       }
+    }
+    if (cmd === 9401 && direction === 's2c') {
+      try {
+        const root = parseDeep(frame.body);
+        trackingMap.clear();
+        for (const f of pfields(root, 1)) if (f.m) noteTrackingInfoFields(f.m);
+        const ct = numOf(pfield(root, 2), null);
+        if (ct !== null) curTrackType = Number(ct);
+      } catch { /* malformed 9401 */ }
+    }
+    if (cmd === 9411 && direction === 's2c') {
+      try {
+        const root = parseDeep(frame.body);
+        const ti = pfield(root, 1);
+        const ct = numOf(pfield(root, 2), null);
+        if (ti && ti.m) noteTrackingInfoFields(ti.m);
+        if (ct !== null) curTrackType = Number(ct);
+      } catch { /* malformed 9411 */ }
+    }
+    if (cmd === 9402 && direction === 'c2s') {
+      try {
+        const m = parseDeep(frame.body);
+        const tt = Number(numOf(pfield(m, 1), 0)) || 0;
+        const tid = Number(numOf(pfield(m, 3), 0)) || 0;
+        const st2 = Number(numOf(pfield(m, 2), 0)) || 0;
+        const isTr = (numOf(pfield(m, 4), 0) || 0) !== 0;
+        const lg = varintBigOf(pfield(m, 6));
+        trackingMap.set(tt + ':' + tid + ':' + st2, { id: tid, isTracking: isTr, sourceType: st2, trackType: tt, longId: lg !== null ? String(lg) : null, at: Date.now(), seq: ++trackingSeq });
+        if (isTr) curTrackType = tt;
+      } catch { /* malformed 9402 */ }
+    }
+    if (cmd === 9406 && direction === 'c2s') {
+      try { const ct = numOf(pfield(parseDeep(frame.body), 1), null); if (ct !== null) curTrackType = Number(ct); } catch { /* malformed */ }
+    }
+    if (cmd === 2017 && direction === 's2c') {
+      try {
+        const root = parseDeep(frame.body);
+        for (const cg of pfields(root, 5)) {
+          if (!cg.m) continue;
+          for (const ch of pfields(cg.m, 2)) {
+            if (!ch.m) continue;
+            for (const t of pfields(ch.m, 4)) if (t.m) upsertTaskTargetsFromNode(t.m);
+          }
+        }
+      } catch { /* malformed 2017 */ }
+    }
+    if (cmd === 2044 && direction === 's2c') {
+      try {
+        const root = parseDeep(frame.body);
+        for (const t of pfields(root, 5)) if (t.m) upsertTaskTargetsFromNode(t.m);
+        const ti = pfield(root, 9);
+        if (ti && ti.m) noteTrackingInfoFields(ti.m, numOf(pfield(root, 8), null));
+        const ct = numOf(pfield(root, 8), null);
+        if (ct !== null) curTrackType = Number(ct);
+      } catch { /* malformed 2044 */ }
     }
     if (cmd === 5027 && direction === 's2c') {
       // SceneEnterCurSceneRsp: proto int32 retcode=1 (non-zero means server refused the 5026 resync, no 5001 follows).
@@ -6872,6 +6934,131 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     autoWater.nextAt = now + 400;
     ddecision('autoWater', 'no water/pick targets in search range');
   };
+  const tpFloatVal = (e) => {
+    if (!e) return null;
+    if (e.f32 !== undefined) return Number(e.f32);
+    if (e.d !== undefined) return Number(e.d);
+    const n = numOf(e, null);
+    if (n === null) return null;
+    return Number(n);
+  };
+  const tpReadVec3 = (msgFields, fieldNo) => {
+    if (!msgFields) return null;
+    const e = pfield(msgFields, fieldNo);
+    if (!e || !e.m) return null;
+    const x = tpFloatVal(pfield(e.m, 1)), y = tpFloatVal(pfield(e.m, 2)), z = tpFloatVal(pfield(e.m, 3));
+    if (x === null || z === null) return null;
+    return { x, y: y === null ? 0 : y, z };
+  };
+  const extractTaskStepTargets = (stepFields) => {
+    const npcIds = [], posList = [], npcSeen = new Set(), posSeen = new Set();
+    const pushNpc = (v) => { const n = Number(v) || 0; if (n > 0 && !npcSeen.has(n)) { npcSeen.add(n); npcIds.push(n); } };
+    const pushPos = (p, sceneId) => {
+      if (!p) return;
+      const key = p.x.toFixed(2) + ',' + p.z.toFixed(2);
+      if (posSeen.has(key)) return;
+      posSeen.add(key); posList.push({ x: p.x, y: p.y || 0, z: p.z, sceneId: Number(sceneId) || 0 });
+    };
+    if (!stepFields) return { npcIds, positions: posList };
+    for (const f of stepFields) {
+      if ((f.f === 4 || f.f === 5) && f.m) pushNpc(numOf(pfield(f.m, 1), 0));
+    }
+    const walk = (fields) => {
+      if (!Array.isArray(fields)) return;
+      const c1003 = pfield(fields, 1003);
+      if (c1003 && c1003.m) { pushNpc(numOf(pfield(c1003.m, 1), 0)); pushPos(tpReadVec3(c1003.m, 3), numOf(pfield(c1003.m, 2), 0)); }
+      const c1004 = pfield(fields, 1004);
+      if (c1004 && c1004.m) { pushNpc(numOf(pfield(c1004.m, 1), 0)); pushNpc(numOf(pfield(c1004.m, 3), 0)); }
+      const c1007 = pfield(fields, 1007);
+      if (c1007 && c1007.m) pushNpc(numOf(pfield(c1007.m, 2), 0));
+      for (const tagNo of [1005, 1006]) {
+        const cp = pfield(fields, tagNo);
+        if (cp && cp.m) pushPos(tpReadVec3(cp.m, 2), numOf(pfield(cp.m, 1), 0));
+      }
+      for (const f of fields) if (f.w === 2 && f.m) walk(f.m);
+    };
+    walk(stepFields);
+    return { npcIds, positions: posList };
+  };
+  const upsertTaskTargetsFromNode = (taskFields) => {
+    if (!taskFields) return;
+    const id = Number(numOf(pfield(taskFields, 1), 0)) || 0;
+    if (!id) return;
+    const step = pfield(taskFields, 3);
+    const extracted = step && step.m ? extractTaskStepTargets(step.m) : { npcIds: [], positions: [] };
+    const prev = taskTargets.get(id);
+    const npcIds = extracted.npcIds.length ? extracted.npcIds : (prev ? prev.npcIds : []);
+    const positions = extracted.positions.length ? extracted.positions : (prev ? prev.positions : []);
+    taskTargets.set(id, { taskId: id, npcIds, positions, at: Date.now() });
+    if (taskTargets.size > 600) { const oldest = taskTargets.keys().next().value; if (oldest !== undefined) taskTargets.delete(oldest); }
+  };
+  const noteTrackingInfoFields = (m, defaultTrackType = null) => {
+    if (!m) return;
+    const id = Number(numOf(pfield(m, 1), 0)) || 0;
+    const isTracking = (numOf(pfield(m, 2), 0) || 0) !== 0;
+    const sourceType = Number(numOf(pfield(m, 4), 0)) || 0;
+    let trackType = Number(numOf(pfield(m, 5), 0)) || 0;
+    if (defaultTrackType !== null && !pfield(m, 5)) trackType = defaultTrackType;
+    const lg = varintBigOf(pfield(m, 6));
+    trackingMap.set(trackType + ':' + id + ':' + sourceType, { id, isTracking, sourceType, trackType, longId: lg !== null ? String(lg) : null, at: Date.now(), seq: ++trackingSeq });
+    if (trackingMap.size > 80) { const oldest = trackingMap.keys().next().value; if (oldest !== undefined) trackingMap.delete(oldest); }
+  };
+  const activeQuestTracking = () => {
+    const all = [...trackingMap.values()].filter((t) => t.isTracking && t.id > 0);
+    if (!all.length) return null;
+    const prefer = all.filter((t) => t.trackType === curTrackType);
+    const pool = prefer.length ? prefer : all;
+    pool.sort((a, b) => (b.seq || 0) - (a.seq || 0));
+    return pool[0];
+  };
+  const sceneTargetsForConfig = (configId) => {
+    const out = [];
+    const seen = new Set();
+    const pushItem = (guid, x, y, z, nameFallback) => {
+      const g = String(guid);
+      if (seen.has(g) || x === null || z === null || x === undefined || z === undefined) return;
+      seen.add(g);
+      out.push({ id: g, guid: g, configId: Number(configId), nameZh: nameZhOf(Number(configId)) || nameFallback || ('目标 #' + configId), x: Number(x), y: Number(y) || 0, z: Number(z) });
+    };
+    for (const n of radarNpcNodes.values()) {
+      if (Number(n.configId) !== Number(configId)) continue;
+      let x = n.x, y = n.y, z = n.z;
+      const ent = entities.get(n.guid);
+      if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { x = ent.x; y = ent.y; z = ent.z; }
+      pushItem(n.guid, x, y, z, 'NPC');
+    }
+    for (const n of gatherNodes.values()) { if (Number(n.configId) === Number(configId)) pushItem(n.guid, n.x, n.y, n.z, n.name); }
+    for (const c of creatures.values()) { if (Number(c.configId) === Number(configId)) pushItem(c.guid, c.x, c.y, c.z, c.name); }
+    return out;
+  };
+  const distToPlayerXZ = (x, z) => {
+    if (!playerPos || x === null || z === null || x === undefined || z === undefined) return null;
+    return Math.round(Math.hypot(Number(x) - Number(playerPos.x), Number(z) - Number(playerPos.z)) * 10) / 10;
+  };
+  const listNpcTpTargets = () => {
+    const out = [];
+    for (const n of radarNpcNodes.values()) {
+      let x = n.x, y = n.y, z = n.z;
+      const ent = entities.get(n.guid);
+      if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { x = ent.x; y = ent.y; z = ent.z; }
+      if (x === null || z === null || x === undefined || z === undefined) continue;
+      out.push({ id: String(n.guid), guid: String(n.guid), configId: Number(n.configId) || 0, label: nameZhOf(Number(n.configId)) || ('NPC·' + (n.configId || '')), x: Number(x), y: Number(y) || 0, z: Number(z), sceneId: semantic.sceneId, distance: distToPlayerXZ(x, z) });
+    }
+    out.sort((a, b) => (a.distance === null ? 1e9 : a.distance) - (b.distance === null ? 1e9 : b.distance));
+    return out;
+  };
+  const listPlayerTpTargets = () => {
+    const now = Date.now(), out = [];
+    for (const p of otherPlayers.values()) {
+      if (playerUid !== null && String(p.uid) === String(playerUid)) continue;
+      if (!p.sticky && now - p.lastSeen > 30000) continue;
+      const ent = p.entityId !== null && p.entityId !== undefined ? entities.get(String(p.entityId)) : null;
+      if (!ent || typeof ent.x !== 'number' || typeof ent.z !== 'number') continue;
+      out.push({ id: String(p.uid), uid: String(p.uid), label: p.name || ('玩家 ' + p.uid), x: ent.x, y: typeof ent.y === 'number' ? ent.y : 0, z: ent.z, sceneId: semantic.sceneId, distance: distToPlayerXZ(ent.x, ent.z) });
+    }
+    out.sort((a, b) => (a.distance === null ? 1e9 : a.distance) - (b.distance === null ? 1e9 : b.distance));
+    return out;
+  };
 const saveState = () => {
     if (!STATE_FILE) return;
     stateDirty = false;
@@ -6908,6 +7095,9 @@ const saveState = () => {
           isTakeOn: it.isTakeOn === true,
         })),
         quickFoodSlots: [...quickFoodSlots].map(([idx, slot]) => [idx, slot.guid, slot.at]),
+        savedTpPoints: savedTpPoints.map((p) => ({ ...p })),
+        tpTaskCache: [...taskTargets.values()].slice(-400),
+        tpTrackingCache: { curTrackType, entries: [...trackingMap.values()].slice(-40) },
         autoSellNpcConfigId: autoSell.learnedNpcConfigId,
         autoSellNpcsSceneId: sellNpcsSceneId,
         autoSellNpcs: [...sellNpcs].map(([id, prices]) => [id, [...prices]]),
@@ -7121,6 +7311,23 @@ const saveState = () => {
           dailyExpressCache = { level: Number(dc.express.level), claimed: new Set(Array.isArray(dc.express.claimed) ? dc.express.claimed : []), at: Date.now() };
         }
         if (Number.isFinite(Number(dc.chefLevel))) dailyChefLevelCache = Number(dc.chefLevel) || 0;
+      }
+      if (Array.isArray(data.savedTpPoints)) {
+        savedTpPoints = data.savedTpPoints.filter((p) => p && p.id && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.z))).slice(0, 100).map((p) => ({
+          id: String(p.id), label: String(p.label || '点位').slice(0, 40), x: Number(p.x), y: Number(p.y) || 0, z: Number(p.z),
+          sceneId: Number.isFinite(Number(p.sceneId)) ? Number(p.sceneId) : null, sceneConfigId: Number.isFinite(Number(p.sceneConfigId)) ? Number(p.sceneConfigId) : null, createdAt: Number(p.createdAt) || 0,
+        }));
+      }
+      if (Array.isArray(data.tpTaskCache)) {
+        taskTargets.clear();
+        for (const t of data.tpTaskCache) {
+          if (t && Number(t.taskId) > 0) taskTargets.set(Number(t.taskId), { taskId: Number(t.taskId), npcIds: Array.isArray(t.npcIds) ? t.npcIds.map(Number).filter(Boolean) : [], positions: Array.isArray(t.positions) ? t.positions.filter((x) => x && Number.isFinite(Number(x.x)) && Number.isFinite(Number(x.z))) : [], at: Number(t.at) || Date.now() });
+        }
+      }
+      if (data.tpTrackingCache && Array.isArray(data.tpTrackingCache.entries)) {
+        trackingMap.clear();
+        for (const e of data.tpTrackingCache.entries) { if (e && e.id) trackingMap.set(e.trackType + ':' + e.id + ':' + e.sourceType, { ...e, seq: ++trackingSeq }); }
+        curTrackType = Number(data.tpTrackingCache.curTrackType) || curTrackType;
       }
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
       if (typeof data.eatTemplate === 'string' && data.eatTemplate.length >= 2) eatTemplate = Buffer.from(data.eatTemplate, 'hex');
@@ -12564,6 +12771,96 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       dlog('travel', 'radar position teleport (' + sx + ', ' + fy + ', ' + sz + ') origin=(' + originBefore.x.toFixed(2) + ', ' + originBefore.z.toFixed(2) + ')');
       stateDirty = true;
       return { ok: true, target: { x: sx, y: fy, z: sz }, origin: { ...radarTpState.origin } };
+    },
+    getTeleportToolState() {
+      const act = activeQuestTracking();
+      const taskId = act ? act.id : null;
+      const tInfo = taskId !== null ? taskTargets.get(taskId) : null;
+      return {
+        sceneId: semantic.sceneId,
+        saved: savedTpPoints.map((p) => ({ ...p })),
+        players: listPlayerTpTargets(),
+        npcs: listNpcTpTargets(),
+        tracking: { curTrackType, activeTaskId: taskId, hasTargetInfo: !!(tInfo && (tInfo.npcIds.length || tInfo.positions.length)), trackedCount: trackingMap.size, knownTasks: taskTargets.size },
+        lastQuest: lastQuestTp,
+      };
+    },
+    saveCurrentTeleportPoint(label) {
+      if (!playerPos || !Number.isFinite(Number(playerPos.x)) || !Number.isFinite(Number(playerPos.z))) return { ok: false, error: '尚未获取玩家坐标' };
+      if (savedTpPoints.length >= 100) return { ok: false, error: '最多保存 100 个点位，请先删除旧点位' };
+      savedTpSeq += 1;
+      const clean = String(label || '').trim().slice(0, 30) || ('我的点位 ' + (savedTpPoints.length + 1));
+      const point = {
+        id: 'tp' + Date.now().toString(36) + '-' + savedTpSeq, label: clean,
+        x: Math.round(Number(playerPos.x) * 1000) / 1000, y: Math.round((Number(playerPos.y) || 0) * 1000) / 1000, z: Math.round(Number(playerPos.z) * 1000) / 1000,
+        sceneId: semantic.sceneId !== null && semantic.sceneId !== undefined ? Number(semantic.sceneId) : null,
+        sceneConfigId: semantic.sceneConfigId !== null && semantic.sceneConfigId !== undefined ? Number(semantic.sceneConfigId) : null,
+        createdAt: Date.now(),
+      };
+      savedTpPoints.push(point);
+      stateDirty = true; saveState();
+      return { ok: true, point, saved: savedTpPoints.map((p) => ({ ...p })) };
+    },
+    deleteTeleportPoint(id) {
+      const before = savedTpPoints.length;
+      savedTpPoints = savedTpPoints.filter((p) => String(p.id) !== String(id));
+      if (savedTpPoints.length === before) return { ok: false, error: '该点位已不存在' };
+      stateDirty = true; saveState();
+      return { ok: true, saved: savedTpPoints.map((p) => ({ ...p })) };
+    },
+    teleportToSavedPoint(id) {
+      const pt = savedTpPoints.find((p) => String(p.id) === String(id));
+      if (!pt) return { ok: false, error: '点位不存在或已删除' };
+      if (pt.sceneId !== null && semantic.sceneId !== null && Number(pt.sceneId) !== Number(semantic.sceneId)) {
+        return { ok: false, error: '点位「' + pt.label + '」在场景 ' + pt.sceneId + '，当前在场景 ' + semantic.sceneId + '；请先用「官方传送石旅行」切到对应场景' };
+      }
+      const r = api.teleportToPosition({ x: pt.x, y: pt.y, z: pt.z, standoffM: 0, snapGround: true });
+      if (r && r.ok) { r.label = pt.label; pushEvent('travel', 'saved point real teleport: ' + pt.label); }
+      return r;
+    },
+    teleportToEntityTarget(kind, id) {
+      const list = kind === 'player' ? listPlayerTpTargets() : listNpcTpTargets();
+      const t = list.find((it) => String(it.id) === String(id));
+      if (!t) return { ok: false, error: '目标已不在当前场景可见列表中，请刷新列表后重试' };
+      const r = api.teleportToPosition({ x: t.x, y: t.y, z: t.z, standoffM: 1.6, snapGround: true });
+      if (r && r.ok) { r.label = t.label; pushEvent('travel', kind + ' real teleport: ' + t.label); }
+      return r;
+    },
+    teleportToQuestTarget() {
+      const act = activeQuestTracking();
+      if (!act || !act.id) { lastQuestTp = { ok: false, error: '当前没有追踪中的任务或未收到追踪包（请先在游戏里追踪一个任务）', at: Date.now() }; return { ok: false, error: lastQuestTp.error, quest: lastQuestTp }; }
+      const taskId = Number(act.id);
+      const info = taskTargets.get(taskId);
+      if (act.longId && radarNpcNodes.has(String(act.longId))) {
+        const n = radarNpcNodes.get(String(act.longId));
+        if (n.x !== null && n.z !== null) {
+          const r = api.teleportToPosition({ x: n.x, y: n.y, z: n.z, standoffM: 1.6, snapGround: true });
+          lastQuestTp = r && r.ok ? { ok: true, via: 'entity', trackId: taskId, name: nameZhOf(n.configId) || '追踪目标', at: Date.now() } : { ok: false, trackId: taskId, error: r && r.error, at: Date.now() };
+          return Object.assign({}, r, { quest: lastQuestTp });
+        }
+      }
+      if (info && info.npcIds.length) {
+        for (const cid of info.npcIds) {
+          const matches = sceneTargetsForConfig(cid);
+          if (!matches.length) continue;
+          matches.sort((a, b) => (distToPlayerXZ(a.x, a.z) || 0) - (distToPlayerXZ(b.x, b.z) || 0));
+          const t = matches[0];
+          const r = api.teleportToPosition({ x: t.x, y: t.y, z: t.z, standoffM: 1.6, snapGround: true });
+          lastQuestTp = r && r.ok ? { ok: true, via: 'npc', trackId: taskId, npcConfigId: cid, name: t.nameZh, at: Date.now() } : { ok: false, trackId: taskId, error: r && r.error, at: Date.now() };
+          return Object.assign({}, r, { quest: lastQuestTp, label: t.nameZh });
+        }
+      }
+      if (info && info.positions && info.positions.length) {
+        const sameScene = info.positions.filter((p) => !p.sceneId || !semantic.sceneId || Number(p.sceneId) === Number(semantic.sceneId));
+        const pool = sameScene.length ? sameScene : info.positions;
+        const sorted = pool.slice().sort((a, b) => (distToPlayerXZ(a.x, a.z) || 0) - (distToPlayerXZ(b.x, b.z) || 0));
+        const tp = sorted[0];
+        const r = api.teleportToPosition({ x: tp.x, y: tp.y, z: tp.z, standoffM: 1.6, snapGround: true });
+        lastQuestTp = r && r.ok ? { ok: true, via: 'position', trackId: taskId, name: '任务坐标点', at: Date.now() } : { ok: false, trackId: taskId, error: r && r.error, at: Date.now() };
+        return Object.assign({}, r, { quest: lastQuestTp });
+      }
+      lastQuestTp = { ok: false, trackId: taskId, error: '暂未找到追踪任务（ID ' + taskId + '）在场景内的目标 NPC/坐标（任务包未刷新或目标不在当前场景；可在游戏里重新点一下追踪后重试）', at: Date.now() };
+      return { ok: false, error: lastQuestTp.error, quest: lastQuestTp };
     },
     returnRadarOrigin() {
       return api.teleportToPosition({ useOrigin: true });
