@@ -55,7 +55,7 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   };
   // Collect page: 3 quadrant cards remaining after autoEat moved to focus + seasonal card
   const espPanel = sliceBetween("id='page-esp'", "id='page-camera'");
-  assert.ok(espPanel.includes('<h2>生物雷达</h2>') && espPanel.includes("id='sphereRadarCanvas'") && espPanel.includes("id='radarTpBtn'") && espPanel.includes("id='radarBackBtn'"), 'ESP panel renamed to 生物雷达 with sphere radar UI');
+  assert.ok(espPanel.includes('<h2>生物雷达</h2>') && espPanel.includes("id='radarMapCanvas'") && espPanel.includes("id='radarTpBtn'") && espPanel.includes("id='radarBackBtn'"), 'ESP panel renamed to 生物雷达 with sphere radar UI');
   assert.equal(espPanel.includes('本工具不提供游戏内 ESP'), false, 'old ESP placeholder removed');
   const collect = sliceBetween("id='page-collect'", "id='page-routes'");
   const collectCards = collect.split("      <section class='card'>").slice(1);

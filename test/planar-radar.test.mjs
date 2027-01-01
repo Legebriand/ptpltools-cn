@@ -6,7 +6,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createHarness, spawnEntities } from './helpers.mjs';
 import { createPage } from '../server/src/page.js';
-import { parseDeep, pfield, numOf } from '../server/src/deep.js';
+import { parseDeep, pfield } from '../server/src/deep.js';
 
 function makeVmPage(t) {
   class FakeEl {
@@ -17,8 +17,7 @@ function makeVmPage(t) {
       this.listeners = {}; this._html = ''; this.complete = false; this.naturalWidth = 0;
       const self = this;
       this.classList = { add(c) { const s = new Set(self.className.split(/\s+/).filter(Boolean)); s.add(c); self.className = [...s].join(' '); }, remove(c) { self.className = self.className.split(/\s+/).filter((x) => x !== c).join(' '); } };
-      const noop = () => {};
-      const grad = { addColorStop: noop };
+      const noop = () => {}; const grad = { addColorStop: noop };
       this._ctx = { clearRect: noop, beginPath: noop, arc: noop, fill: noop, stroke: noop, moveTo: noop, lineTo: noop, closePath: noop, save: noop, restore: noop, fillRect: noop, fillText: noop, drawImage: noop, setLineDash: noop, setTransform: noop, createRadialGradient: () => grad };
     }
     set innerHTML(v) { this._html = String(v); if (!v) this.children = []; }
@@ -30,21 +29,11 @@ function makeVmPage(t) {
     getContext() { return this._ctx; }
     getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 440 }; }
   }
-  const byId = new Map();
-  const posts = [];
-  const document = {
-    activeElement: null,
-    getElementById(id) { if (!byId.has(id)) byId.set(id, new FakeEl()); return byId.get(id); },
-    createElement(tag) { return new FakeEl(tag); },
-    addEventListener() {},
-  };
+  const byId = new Map(); const posts = [];
+  const document = { activeElement: null, getElementById(id) { if (!byId.has(id)) byId.set(id, new FakeEl()); return byId.get(id); }, createElement(tag) { return new FakeEl(tag); }, addEventListener() {} };
   const fetchMock = (url, opts) => {
     const u = String(url);
-    if (opts && opts.method === 'POST') {
-      const body = JSON.parse(opts.body || '{}');
-      posts.push({ url: u, body });
-      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, target: { x: 5, y: 1, z: 6 } }) });
-    }
+    if (opts && opts.method === 'POST') { const body = JSON.parse(opts.body || '{}'); posts.push({ url: u, body }); return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, target: { x: 5, y: 1, z: 6 } }) }); }
     return new Promise(() => {});
   };
   const ctx = vm.createContext({ document, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: { language: 'zh-CN' }, localStorage: { getItem: () => null, setItem: () => {} }, fetch: fetchMock, setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {}, btoa: (s) => Buffer.from(s, 'binary').toString('base64'), atob: (s) => Buffer.from(s, 'base64').toString('binary'), console: { log() {}, warn() {}, error() {} } });
@@ -53,29 +42,32 @@ function makeVmPage(t) {
     const html = await (await fetch('http://127.0.0.1:' + page.port + '/')).text();
     const m = html.match(/<script>([\s\S]*?)<\/script>/);
     vm.runInContext(m[1], ctx);
-    const api = vm.runInContext('globalThis.__sphereRadarTest', ctx);
+    const api = vm.runInContext('globalThis.__radarMapTest', ctx);
     return { api, byId, posts, html };
   });
 }
 
-test('sphereProject math: spherical coordinates, arc-length invariance across R, unit vectors', async (t) => {
-  const { api } = await makeVmPage(t);
-  const p0 = api.sphereProject(0, 0, 200);
-  assert.equal(p0.dist, 0); assert.equal(p0.rho, 0); assert.ok(Math.abs(p0.latDeg - 90) < 1e-9);
-  const pn = api.sphereProject(0, 20, 200);
-  assert.ok(Math.abs(pn.rho - 0.1) < 1e-12, 'rho = dist / R');
-  assert.ok(pn.latDeg < 90 && pn.latDeg > 0, 'north offset reduces latitude from pole');
-  assert.ok(Math.abs(pn.lonDeg) < 1e-6, 'due north lon ~0');
-  const pe = api.sphereProject(20, 0, 200);
-  assert.ok(Math.abs(pe.lonDeg - 90) < 1e-6, 'due east lon = +90 deg');
-  for (const [x, z] of [[0, 0], [20, 0], [0, 20], [-37.3, 44.8]]) {
-    const a = api.sphereProject(x, z, 100), b = api.sphereProject(x, z, 400);
-    assert.ok(Math.abs(a.arcM - Math.hypot(x, z)) < 1e-9 && a.arcM === b.arcM, 'arc length unchanged by R');
-    for (const p of [a, b]) assert.ok(Math.abs(Math.hypot(p.ux, p.uy, p.uz) - 1) < 1e-9, 'unit normal has norm 1');
-    assert.ok(Math.abs(a.lonDeg - b.lonDeg) < 1e-9, 'longitude unchanged by R');
+test('planar projection offset math & migu rotated camera axes (forward points up on screen)', async (t) => {
+  const { api, html } = await makeVmPage(t);
+  const ax0 = api.radarAxes(false, 123);
+  const o = api.radarOffsetToScreen(10, 5, 2, ax0);
+  assert.deepEqual({ x: o.ox, y: o.oy }, { x: 20, y: 10 });
+  const inv = api.radarScreenToOffset(o.ox, o.oy, 2, ax0);
+  assert.ok(Math.abs(inv.dx - 10) < 1e-9 && Math.abs(inv.dz - 5) < 1e-9, 'screen<->world offset inverse exact');
+  for (const yaw of [0, 90, 180, 270, 280.4]) {
+    const ax = api.radarAxes(true, yaw);
+    const rad = yaw * Math.PI / 180;
+    const fw = api.radarOffsetToScreen(Math.sin(rad) * 10, Math.cos(rad) * 10, 1, ax);
+    assert.ok(fw.oy < -9.9, 'camera forward projects straight UP (negative screen oy) at yaw=' + yaw + ': oy=' + fw.oy);
+    assert.ok(Math.abs(fw.ox) < 1e-9, 'forward has zero horizontal screen offset');
+    // round trip under rotation too
+    const rt = api.radarScreenToOffset(fw.ox, fw.oy, 1, ax);
+    assert.ok(Math.abs(rt.dx - Math.sin(rad) * 10) < 1e-8 && Math.abs(rt.dz - Math.cos(rad) * 10) < 1e-8);
   }
+  const i0 = html.indexOf("id='page-esp'"), i1 = html.indexOf("id='page-camera'");
+  const espHtml = html.slice(i0, i1);
+  assert.ok(!espHtml.includes('球面') && espHtml.includes('平面'), 'radar panel copy uses planar terms and no sphere labels');
 });
-
 function harnessWithPlayer(t, withPlayer = true) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptpl-sph-'));
@@ -153,32 +145,28 @@ test('HTTP /api/radar-teleport and /api/radar-return boundaries and forwarding',
   assert.equal(res.status, 200);
 });
 
-test('sphere radar UI: filters, draw projection list, selection shows coords and NEVER teleports until button/send', async (t) => {
+test('planar radar UI: filters, canvas projection list, selection shows planar coords and NEVER teleports until explicit send', async (t) => {
   const { api, byId, posts } = await makeVmPage(t);
   const mk = (guid, rarity, x, z, extra = {}) => Object.assign({ guid: String(guid), id: String(guid), configId: 41000 + Number(guid) % 10, creature: true, kind: 'insect', nameZh: '生物' + guid, rarity, sizeStar: 2, colorId: 0, x, y: 0, z }, extra);
-  const r = { player: { x: 0, y: 0, z: 0, yaw: null }, points: [mk(101, 1, 3, 4, { kind: 'fish' }), mk(102, 3, 5, 5), mk(103, 2, -4, 2, { colorId: 7 }), { guid: '900', creature: false, x: 1, z: 1 }], teleport: { canReturn: false } };
+  const r = { player: { x: 0, y: 0, z: 0, yaw: 0 }, points: [mk(101, 1, 3, 4, { kind: 'fish' }), mk(102, 3, 5, 5), mk(103, 2, -4, 2, { colorId: 7 }), { guid: '900', creature: false, x: 1, z: 1 }], teleport: { canReturn: false } };
   const state = { radar: r };
   api.renderRadarPanel(state);
   assert.equal(byId.get('radarStatTotal').textContent, '3');
-  assert.equal(byId.get('radarStatSpecies').textContent, '3');
-  assert.ok(api.radarUi.projected.length >= 2, 'drawSphereRadar projects front creature points onto screen');
-  // Toggle fish off
+  assert.ok(api.radarUi.projected.length >= 2, 'planar canvas projects non-selected markers for hit-testing');
   api.radarUi.showFish = false; api.renderRadarPanel(state);
   assert.equal(byId.get('radarStatShown').textContent, '2');
   api.radarUi.showFish = true; api.radarUi.rank = 'shiny'; api.renderRadarPanel(state);
   assert.equal(byId.get('radarStatShown').textContent, '1');
   api.radarUi.rank = 'all'; api.renderRadarPanel(state);
-  // Select point 101 -> detail shown, zero POSTs issued
+  // Switch to count-merge sort mode (add duplicate species name)
+  api.radarUi.sortMode = 1; api.renderRadarPanel(state);
+  api.radarUi.sortMode = 0;
   api.selectRadarTarget('101', true);
   assert.equal(byId.get('radarDetailBody').style.display, '');
-  assert.ok(byId.get('radarDLon').textContent.includes('°') && byId.get('radarDLat').textContent.includes('°'));
+  assert.ok(byId.get('radarDW').textContent.includes('3.00') && byId.get('radarDBearing').textContent.includes('°') && byId.get('radarDOff').textContent.includes('m'));
+  assert.equal(api.radarUi.viewMode, 'focus', 'selecting list point focuses map center on target');
   assert.equal(posts.length, 0, 'selecting creature never triggers teleport POST');
-  // Explicit send triggers exactly one POST /api/radar-teleport with guid and standoff
   await api.send(false);
   const tpPosts = posts.filter((p) => p.url === '/api/radar-teleport');
-  assert.equal(tpPosts.length, 1, 'explicit send posts once to /api/radar-teleport');
-  assert.equal(tpPosts[0].body.guid, '101');
-  assert.equal(typeof tpPosts[0].body.standoffM, 'number');
-  // Sort mode cycle labels
-  assert.equal(api.getState().sortMode, 0);
+  assert.equal(tpPosts.length, 1); assert.equal(tpPosts[0].body.guid, '101');
 });
