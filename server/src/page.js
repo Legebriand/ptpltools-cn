@@ -333,6 +333,8 @@ const PAGE = `<!doctype html>
     flex-wrap: wrap;
   }
   .tool-title .tool-title-row strong { display: inline; }
+.tool-help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 5px; border-radius: 50%; border: 1px solid #b9a98c; color: #8c7a5b; font-size: 11px; line-height: 1; cursor: help; vertical-align: middle; user-select: none; flex: none; }
+.tool-help:hover { border-color: #c86a2a; color: #c86a2a; }
   .tool-title .tool-live {
     display: inline-flex;
     align-items: center;
@@ -657,11 +659,11 @@ const PAGE = `<!doctype html>
           <h2>无需瞬移 · 消耗体力</h2>
           <span class='sub'>钓鱼/捕虫/赶海 · 捕捉飞流星</span>
         </div>
-      <div class='tool' title='按所选优先级流水线捕捉附近生物，自动探测服务端允许的最高频率'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动捕捉</strong><span class='tool-live' id='autoCaptureLive'>场上生物 0</span></div>
+            <div class='tool-title-row'><strong>自动捕捉</strong><span class='tool-help' title='按所选优先级流水线捕捉附近生物，自动探测服务端允许的最高频率'>?</span><span class='tool-live' id='autoCaptureLive'>场上生物 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='autoCapture'><span class='slider'></span></label>
         </div>
@@ -698,11 +700,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='soundAlertState'>提示音默认关闭（首次快照只登记不响）</div>
       </div>
-      <div class='tool' title='飞流星 = 捕虫网捕捉（网 236，等价捕捉昆虫）'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>捕捉飞流星</strong><span class='tool-live' id='starFlyingLive'>场上飞流星 0</span></div>
+            <div class='tool-title-row'><strong>捕捉飞流星</strong><span class='tool-help' title='飞流星 = 捕虫网捕捉（网 236，等价捕捉昆虫）'>?</span><span class='tool-live' id='starFlyingLive'>场上飞流星 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='starCatchFlying'><span class='slider'></span></label>
         </div>
@@ -732,11 +734,11 @@ const PAGE = `<!doctype html>
           <input type='checkbox' id='grpStaminaBatch990' checked></label>
         <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
       </div>
-      <div class='tool' title='自动瞬移到目标旁采集（站距 2m、就位 350ms），6.5m 内就近原地砍；自动拾取木材，结束还原位置'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动砍树</strong><span class='tool-live' id='chopLive'>场上树木 0</span></div>
+            <div class='tool-title-row'><strong>自动砍树</strong><span class='tool-help' title='自动瞬移到目标旁采集（站距 2m、就位 350ms），6.5m 内就近原地砍；自动拾取木材，结束还原位置'>?</span><span class='tool-live' id='chopLive'>场上树木 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='chopEnabled'><span class='slider'></span></label>
         </div>
@@ -750,11 +752,11 @@ const PAGE = `<!doctype html>
         </details>
         <div class='sub' id='chopState'>空闲</div>
       </div>
-      <div class='tool' title='普通矿点（不含陨星矿）· 镐斧挥击 cmd 125，自动瞬移靠近与就近直采，耗体力，结束还原位置'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-travel.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动挖矿</strong><span class='tool-live' id='mineLive'>场上矿点 0</span></div>
+            <div class='tool-title-row'><strong>自动挖矿</strong><span class='tool-help' title='普通矿点（不含陨星矿）· 镐斧挥击 cmd 125，自动瞬移靠近与就近直采，耗体力，结束还原位置'>?</span><span class='tool-live' id='mineLive'>场上矿点 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='mineEnabled'><span class='slider'></span></label>
         </div>
@@ -768,11 +770,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
-      <div class='tool' title='绑定自动瞬移到花旁批量浇水，浇完空闲回原位；自动摘花已拆到下方「需要瞬移 · 不消耗体力」独立卡（不耗体力）'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
+            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-help' title='绑定自动瞬移到花旁批量浇水，浇完空闲回原位；自动摘花已拆到下方「需要瞬移 · 不消耗体力」独立卡（不耗体力）'>?</span><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
         </div>
@@ -810,11 +812,11 @@ const PAGE = `<!doctype html>
           <input type='checkbox' id='grpNoStaminaBatch990' checked></label>
         <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
       </div>
-      <div class='tool' title='独立功能（已从自动浇水拆出）· 不耗体力：2614+992 花交互 → 单发 125 / 小簇 990 拾取，按 987 确认；自动瞬移并还原原位'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动摘花</strong><span class='tool-live' id='flowerPickLive'>可摘花 0</span></div>
+            <div class='tool-title-row'><strong>自动摘花</strong><span class='tool-help' title='独立功能（已从自动浇水拆出）· 不耗体力：2614+992 花交互 → 单发 125 / 小簇 990 拾取，按 987 确认；自动瞬移并还原原位'>?</span><span class='tool-live' id='flowerPickLive'>可摘花 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='flowerPickEnabled'><span class='slider'></span></label>
         </div>
@@ -825,11 +827,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='flowerPickStateText'>已关闭</div>
       </div>
-      <div class='tool' title='参考 Photon 摇果树：优先只摇有果实的树（tree_info 可摇落物 &gt; 0）· 992(tag 1017968191) + 125(f11=3) 摇晃产果，不耗体力'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动摇树</strong><span class='tool-live' id='shakeTreeLive'>可摇果树 0</span></div>
+            <div class='tool-title-row'><strong>自动摇树</strong><span class='tool-help' title='参考 Photon 摇果树：优先只摇有果实的树（tree_info 可摇落物 &gt; 0）· 992(tag 1017968191) + 125(f11=3) 摇晃产果，不耗体力'>?</span><span class='tool-live' id='shakeTreeLive'>可摇果树 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='shakeTreeEnabled'><span class='slider'></span></label>
         </div>
@@ -843,11 +845,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='shakeTreeStateText'>已关闭</div>
       </div>
-      <div class='tool' title='陨星矿土包 10202（Dirt Mound）· 铲子挖坑 cmd 914 SceneDigPitReq → 915，自动瞬移靠近并还原，不耗体力；与普通挖矿独立'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-travel.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动挖陨星矿</strong><span class='tool-live' id='meteoriteLive'>场上陨星矿 0</span></div>
+            <div class='tool-title-row'><strong>自动挖陨星矿</strong><span class='tool-help' title='陨星矿土包 10202（Dirt Mound）· 铲子挖坑 cmd 914 SceneDigPitReq → 915，自动瞬移靠近并还原，不耗体力；与普通挖矿独立'>?</span><span class='tool-live' id='meteoriteLive'>场上陨星矿 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='meteoriteEnabled'><span class='slider'></span></label>
         </div>
@@ -856,11 +858,11 @@ const PAGE = `<!doctype html>
         <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px' title='挖完土包后，就近对新挖出的 10201 土坑再发铲子协议 cmd 914 填平（协议候选，若被拒会计入填坑失败并显示服务端 retcode，绝不调用消耗物品的 912）'><input type='checkbox' id='meteoriteFillPit'> <span>自动填坑（挖完就近对 10201 土坑发 914 填平）</span></label></div>
         <div class='sub' id='meteoriteState'>空闲</div>
       </div>
-      <div class='tool' title='贝壳 42014–42016 / 碎贝壳 30050 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>贝壳与珊瑚采集</strong><span class='tool-live' id='shellLive'>场上贝壳 0 · 珊瑚 0 · 海岸生物 0</span></div>
+            <div class='tool-title-row'><strong>贝壳与珊瑚采集</strong><span class='tool-help' title='贝壳 42014–42016 / 碎贝壳 30050 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物'>?</span><span class='tool-live' id='shellLive'>场上贝壳 0 · 珊瑚 0 · 海岸生物 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='shellGatherEnabled'><span class='slider'></span></label>
         </div>
@@ -875,11 +877,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='shellGatherStateText'>已关闭</div>
       </div>
-      <div class='tool' title='5 种蘑菇 + 杂草 · 按客户端真包 992→943 采集，自动瞬移靠近'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
+            <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-help' title='5 种蘑菇 + 杂草 · 按客户端真包 992→943 采集，自动瞬移靠近'>?</span><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='mushroomEnabled'><span class='slider'></span></label>
         </div>
@@ -894,11 +896,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
       </div>
-      <div class='tool' title='参考 Photon loot_on：独立掉落循环，清理砍树残余木材/矿物等地面掉落'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>杂项掉落拾取</strong><span class='tool-live' id='lootLive'>场上掉落 0</span></div>
+            <div class='tool-title-row'><strong>杂项掉落拾取</strong><span class='tool-help' title='参考 Photon loot_on：独立掉落循环，清理砍树残余木材/矿物等地面掉落'>?</span><span class='tool-live' id='lootLive'>场上掉落 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='lootEnabled'><span class='slider'></span></label>
         </div>
@@ -912,11 +914,11 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
-      <div class='tool' title='漂流星 = 地面拾取（0x03af，等价拾取贝壳、珊瑚）'>
+      <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>拾取漂流星</strong><span class='tool-live' id='starDriftingLive'>场上漂流星 0</span></div>
+            <div class='tool-title-row'><strong>拾取漂流星</strong><span class='tool-help' title='漂流星 = 地面拾取（0x03af，等价拾取贝壳、珊瑚）'>?</span><span class='tool-live' id='starDriftingLive'>场上漂流星 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='starPickDrifting'><span class='slider'></span></label>
         </div>
@@ -930,11 +932,11 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-island.webp' alt=''>
           <h2>季节活动采集</h2>
         </div>
-        <div class='tool' title='雪堆 30269–30272（Snow Mound）· cmd 4325 交互，领取雪晶 30299 等季节奖励'>
+        <div class='tool'>
           <div class='tool-head'>
             <img src='/ui/app-automation.png' alt=''>
             <div class='tool-title'>
-              <div class='tool-title-row'><strong>扫除雪堆</strong><span class='tool-live' id='snowdriftLive'>场上雪堆 0</span></div>
+              <div class='tool-title-row'><strong>扫除雪堆</strong><span class='tool-help' title='雪堆 30269–30272（Snow Mound）· cmd 4325 交互，领取雪晶 30299 等季节奖励'>?</span><span class='tool-live' id='snowdriftLive'>场上雪堆 0</span></div>
             </div>
             <label class='switch'><input type='checkbox' id='snowdriftEnabled'><span class='slider'></span></label>
           </div>
