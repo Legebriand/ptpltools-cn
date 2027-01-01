@@ -841,7 +841,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>贝壳与珊瑚采集</strong><span class='tool-live' id='shellLive'>场上贝壳 0 · 珊瑚 0 · 海岸生物 0</span></div>
-            <span>贝壳 42014–42016 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物</span>
+            <span>贝壳 42014–42016 / 碎贝壳 30050 · 珊瑚枝 42017–42018 · 943 拾取，可选钳子抓海岸生物</span>
           </div>
           <label class='switch'><input type='checkbox' id='shellGatherEnabled'><span class='slider'></span></label>
         </div>
