@@ -104,3 +104,31 @@ test('is_dig_cost_ecology_value f58 marks eco island trees (ecoTreeCount) and su
   h.s2c(5016, pbMessage(1, [Buffer.concat([pbVarint(1, 9701), pbMessage(40, [pbVarint(4, 899)])])]));
   assert.equal(h.dec.shakeTreeState.ecoTreeCount, 1, 'partial 5016 without f58 preserves known eco-tree flag');
 });
+
+test('993 retcode 179 (RET_INTERACT_DISTANCE_EXCEED) aborts before any 125 swing and backs off tree', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, pbMessage(1, [ent(9801, 50295, 1, 2, 0, 20)]));
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 3, intervalMs: 260, pickDrops: false });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 992 && fieldNum(f.body, 1) === 9801), 3000);
+  h.s2c(993, Buffer.concat([pbVarint(1, 179), pbMessage(2, [pbVarint(1, 9801)])]));
+  await waitFor(() => h.dec.shakeTreeState.refused >= 1, 2000);
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(h.injected.filter((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 9801).length, 0, 'never sends blind 125 swings after 993 interaction rejection');
+  assert.equal(h.dec.shakeTreeState.refused, 1, 'tree backed off so session is not immediately retried in原地 loop');
+  assert.equal(h.dec.shakeTreeState.lastRet, 179);
+  h.dec.setShakeTree({ enabled: false });
+});
+
+test('124 retcode 179 during swing immediately stops further swings on that tree', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, pbMessage(1, [ent(9802, 50295, 1, 2, 0, 20)]));
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 3, intervalMs: 300, pickDrops: false });
+  await waitFor(() => h.injected.filter((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 9802).length >= 1, 3000);
+  h.s2c(124, pbVarint(1, 179));
+  await waitFor(() => h.dec.shakeTreeState.refused >= 1, 2000);
+  await new Promise((r) => setTimeout(r, 700));
+  const swingCount = h.injected.filter((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 9802).length;
+  assert.ok(swingCount <= 2, 'remaining swings cancelled after 124 distance reject, got ' + swingCount);
+  assert.equal(h.dec.shakeTreeState.lastRet, 179);
+  h.dec.setShakeTree({ enabled: false });
+});

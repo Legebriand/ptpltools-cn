@@ -4215,6 +4215,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const rpcId124 = head124 && typeof head124.rpcId === 'number' ? head124.rpcId : null;
       if (toolJobOnAck(ret124, objGuid124, rpcId124)) return;
       if (shellGatherOnAttackAck(ret124, objGuid124, rpcId124)) return;
+      if (shakeSession && ret124 !== 0) {
+        if (shakeRejectSession(ret124, objGuid124, 124)) return;
+      }
       if (ret124 !== 0 && isEscapeRetcode(124, ret124)) {
         dlog('capture', `MapPlayAttackRsp retcode=${ret124} is a global/escape retcode; ignoring without failure`, { retcode: ret124 });
         return;
@@ -4437,6 +4440,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         const ret = numOf(pfield(root, 1));
         const reqE = pfield(root, 2);
         const guid = reqE && reqE.m ? varintBigOf(pfield(reqE.m, 1)) : null;
+        if (shakeSession && ret !== null && ret !== undefined && ret !== 0) {
+          if (shakeRejectSession(ret, guid, 993)) return;
+        }
         if (waterPickSession && waterPickSession.stage === 'interact' && guid !== null && String(guid) === String(waterPickSession.anchorGuid)) {
           if (ret !== null && ret !== undefined && ret !== 0) {
             waterPickFailUntil.set(String(guid), Date.now() + 120000);
@@ -6798,7 +6804,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
   const shakeTree = {
     enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 6.5, standoffM: 0, swings: 3, intervalMs: 380,
-    nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, lastError: null,
+    nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, refused: 0, lastRet: null, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
   const shakeCd = new Map();        // tree guid -> cooldown-until (10s like Photon shake_cd)
@@ -7047,12 +7053,29 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     shakeSession.lastDropAt = Date.now();
     shakeTree.lastError = null;
   };
+  const shakeRejectSession = (ret, guid, srcCmd) => {
+    if (!shakeSession) return false;
+    if (shakeSession.stage !== 'interact' && shakeSession.stage !== 'swing') return false;
+    if (guid !== null && guid !== undefined && String(guid) !== String(shakeSession.guid)) return false;
+    const now = Date.now();
+    const g = String(shakeSession.guid);
+    shakeTree.refused = (shakeTree.refused || 0) + 1;
+    shakeTree.lastRet = ret;
+    shakeTree.lastError = ret === 179 ? '交互距离超出 retcode=179（已跳过该树 120 秒）' : '摇树被拒 retcode=' + ret;
+    shakeCd.set(g, now + 120000);
+    if (shakeSession.stage === 'swing') sendShakeStop994();
+    shakeSession = null;
+    shakeTree.nextAt = now + 350;
+    stateDirty = true;
+    dlog('gather', 'shake rejected via cmd=' + srcCmd + ' ret=' + ret + ' tree=' + g + ' -> stop and backoff 120s');
+    return true;
+  };
   const shakeTreeOnPickAck = (ret, guid) => {
     if (guid === null || guid === undefined) return false;
     const key = String(guid);
     if (!shakePendPick.has(key)) return false;
     shakePendPick.delete(key);
-    if (Number(ret) === 0) shakeTree.picked += 1;
+    if (Number(ret) === 0) { shakeTree.picked += 1; shakeTree.lastError = null; shakeTree.lastRet = 0; }
     else shakeTree.failed += 1;
     shakeTree.nextAt = Math.min(shakeTree.nextAt || Date.now(), Date.now() + 80);
     stateDirty = true;
@@ -7242,7 +7265,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
       rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
       candidates, readyCount, fruitBearing, ecoTreeCount, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
-      failed: shakeTree.failed || 0, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
+      failed: shakeTree.failed || 0, refused: shakeTree.refused || 0, lastRet: shakeTree.lastRet === undefined ? null : shakeTree.lastRet, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
     };
   };
 
