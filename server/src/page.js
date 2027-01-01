@@ -943,7 +943,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
             <strong>自动烹饪</strong>
-            <span>保持常备料理库存；支持已学菜谱自动烹饪与官方配方快捷下锅</span>
+            <span>扫描服务器下发的已学会菜谱并在其中选择，自动直连批量烹饪（3935）；下方也可按官方配方单锅下锅</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoCook'><span class='slider'></span></label>
         </div>
@@ -951,7 +951,9 @@ const PAGE = `<!doctype html>
           <label class='field'>间隔 (ms)
             <input type='number' id='autoCookInterval' min='200' max='15000' step='100' value='1200'>
           </label>
-          <button class='btn' id='autoCookForget'>清除已学菜谱</button>
+          <label class='field' style='flex:1;min-width:210px'>已学会菜谱
+            <select id='autoCookRecipe'></select>
+          </label>
         </div>
         <div class='sub' id='autoCookState'>已关闭</div>
         <div style='margin-top:10px;padding-top:8px;border-top:1px dashed #cdb992'>
@@ -2290,10 +2292,11 @@ function renderAuto(st) {
     $('autoCook').checked = ak.enabled === true;
     if (ak.intervalMs) $('autoCookInterval').value = String(ak.intervalMs);
   }
+  syncAutoCookRecipeSelect(ak);
   let k = ak.enabled ? '已开启' : '已关闭';
-  if (ak.learned) {
-    const recipeLabel = foodChipHtml(ak.recipeInfo, ak.recipeId) || escHtml(ak.recipeId);
-    k += ' · 菜谱 ' + recipeLabel + ' · cmd ' + escHtml(ak.cmd);
+  if (ak.learned || ak.selectedRecipeId) {
+    const recipeLabel = foodChipHtml(ak.recipeInfo, ak.selectedRecipeId || ak.recipeId) || escHtml(ak.selectedRecipeName || ak.selectedRecipeId || ak.recipeId);
+    k += ' · 菜谱 ' + recipeLabel + (ak.cmd ? ' · cmd ' + escHtml(ak.cmd) : '');
     k += ' · 每轮 ' + (ak.portionCount || 1) + ' 份';
     k += ' · 食材 ' + (ak.ingredientCount || 0) + ' 种';
     if (ak.targetFoodConfigId) {
@@ -2327,10 +2330,11 @@ function renderAuto(st) {
     if (ak.backoffMs > 0) k += ' · 退避 ' + ak.backoffMs + 'ms';
     if (ak.failures) k += ' · 失败 ' + ak.failures;
   } else {
-    k += ' · 请先手动烹饪一次以学习菜谱';
+    k += ' · 请在下拉框选择已学会菜谱（未显示时先进入游戏等待服务器下发菜谱列表）';
   }
   if (ak.lastError) k += ' · ' + escHtml(zhMsg(ak.lastError));
   setHtmlIfChanged($('autoCookState'), k);
+
   const asl = st.autoSell || {};
   let asTxt = '就绪';
   if (asl.running) {
@@ -2943,6 +2947,34 @@ if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
 if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
+let lastAutoCookOptSig = '';
+function syncAutoCookRecipeSelect(ak) {
+  try {
+    const sel = $('autoCookRecipe');
+    if (!sel) return;
+    const list = Array.isArray(ak.learnedRecipes) ? ak.learnedRecipes : [];
+    const sig = list.map((r) => r.recipeId + ':' + r.name + ':' + (r.canPlan === false ? 0 : 1)).join('|');
+    if (sig !== lastAutoCookOptSig) {
+      lastAutoCookOptSig = sig;
+      sel.innerHTML = '';
+      if (!list.length) {
+        const empty = document.createElement('option');
+        empty.value = '';
+        empty.textContent = '尚未同步到已学会菜谱（进入游戏后自动下发）';
+        sel.appendChild(empty);
+      }
+      for (const r of list) {
+        const opt = document.createElement('option');
+        opt.value = String(r.recipeId);
+        opt.textContent = r.name + '（' + (r.applianceZh || '厨具') + ' · 熟练 ' + (r.proficiency || 0) + '）' + (r.canPlan === false ? ' · 无官方槽位表' : '');
+        if (r.canPlan === false) opt.disabled = true;
+        sel.appendChild(opt);
+      }
+    }
+    const want = ak.selectedRecipeId !== null && ak.selectedRecipeId !== undefined ? String(ak.selectedRecipeId) : '';
+    if (want && Array.from(sel.children || []).some((o) => o.tagName === 'OPTION' && o.value === want)) sel.value = want;
+  } catch (e) { /* ignore dropdown sync errors */ }
+}
 async function saveAutoCook() {
   if (busyCook) return;
   busyCook = true;
@@ -2950,6 +2982,7 @@ async function saveAutoCook() {
     const data = await post('/api/auto-cook', {
       enabled: $('autoCook').checked,
       intervalMs: Number($('autoCookInterval').value) || 1200,
+      recipeId: Number($('autoCookRecipe') && $('autoCookRecipe').value) || undefined,
     });
     if (lastState && data && data.autoCook) lastState.autoCook = data.autoCook;
   } catch (e) { $('autoCookState').textContent = '错误：' + e.message; }
@@ -2957,15 +2990,7 @@ async function saveAutoCook() {
 }
 $('autoCook').addEventListener('change', saveAutoCook);
 $('autoCookInterval').addEventListener('change', saveAutoCook);
-$('autoCookForget').addEventListener('click', async () => {
-  if (busyCook) return;
-  busyCook = true;
-  try {
-    const data = await post('/api/auto-cook', { forget: true });
-    if (lastState && data && data.autoCook) lastState.autoCook = data.autoCook;
-  } catch (e) { $('autoCookState').textContent = '错误：' + e.message; }
-  busyCook = false;
-});
+if ($('autoCookRecipe')) $('autoCookRecipe').addEventListener('change', saveAutoCook);
 $('autoSellAllBtn').addEventListener('click', async () => {
   if (busyAutoSell) return;
   busyAutoSell = true;
@@ -3641,10 +3666,11 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-cook' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
+      if (body && body.recipeId !== undefined && body.recipeId !== null && (!Number.isInteger(Number(body.recipeId)) || Number(body.recipeId) <= 0)) { json(400, { error: 'recipeId must be a positive integer' }); return; }
       const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         intervalMs: body ? body.intervalMs : undefined,
-        forget: body && body.forget === true,
+        recipeId: body && body.recipeId !== undefined && body.recipeId !== null ? Number(body.recipeId) : undefined,
       };
       const state = relay.setAutoCook ? relay.setAutoCook(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
