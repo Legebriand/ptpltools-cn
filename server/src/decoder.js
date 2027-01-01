@@ -8028,9 +8028,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
       if (data.autoCaptureGovernor && typeof data.autoCaptureGovernor === 'object') {
         const gv = data.autoCaptureGovernor;
-        if (Number.isFinite(Number(gv.governorMs))) {
-          autoCapture.governorMs = Math.max(autoCapture.minGapMs, Math.min(autoCapture.maxGapMs, Number(gv.governorMs)));
-        }
+        // 起始间隔固定从初始 0ms 起步（不恢复上次会话遗留的退避间隔，用户手动设置仍可生效）。
+        autoCapture.governorMs = 0;
         if (Number.isFinite(Number(gv.depth))) autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Number(gv.depth)));
         if (['nearest', 'fishking', 'shiny', 'rarest', 'unseen'].includes(gv.priority)) autoCapture.priority = gv.priority;
         if (typeof gv.skipShiny === 'boolean') autoCapture.skipShiny = gv.skipShiny;

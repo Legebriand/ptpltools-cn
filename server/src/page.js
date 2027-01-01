@@ -4576,7 +4576,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const opts = {
         enabled: optBoundaryBool(body.enabled, 'enabled'),
         intervalMs: optBoundaryNumber(body.intervalMs, 'intervalMs', 10, 15000, false),
-        governorMs: optBoundaryNumber(body.governorMs, 'governorMs', 10, 15000, false),
+        governorMs: optBoundaryNumber(body.governorMs, 'governorMs', 0, 15000, false),
         depth: optBoundaryNumber(body.depth, 'depth', 1, 3, true),
         skipCommon: skipCommonOpt !== undefined ? skipCommonOpt : skipLegacyOpt,
         priority: body.priority,
