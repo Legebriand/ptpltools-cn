@@ -499,6 +499,9 @@ function emptyAutoWater() {
     learnedAt: 0,
     itemGuid: null,
     itemNum: 1,
+    pickEnabled: false,
+    pickSkipHybrid: true,
+    pickedFlowers: 0,
     itemF3: 2, // UseItemReq field 3 = official scene_id (learned from real manual watering packet; 2 on main island)
     templateHex: null,
     wateredGuids: new Map(), // guid -> at (optimistic, corrected by 5018)
@@ -3162,6 +3165,31 @@ export function createDecoder(options = {}) {
       } catch { /* malformed 5016 */ }
       return;
     }
+    if (cmd === 987 && direction === 's2c') {
+      // PickUpFlowerNotify: f1 old_flower_entity_guid, f2 new EntityData (same guid in capture,
+      // flower_info.is_harvested becomes 1). Updates flower state without 5017.
+      try {
+        const root = parseDeep(frame.body);
+        const oldBig = varintBigOf(pfield(root, 1));
+        const entE = pfield(root, 2);
+        if (entE && entE.m) {
+          const nn = gatherNodeFromEntityData(entE.m);
+          if (nn) trackGatherNode(nn);
+        }
+        if (oldBig !== null) {
+          const og = String(oldBig);
+          const n = gatherNodes.get(og);
+          if (n) n.flower = { ...(n.flower || {}), harvested: true };
+          if (waterPickPending.has(og)) {
+            waterPickPending.delete(og);
+            autoWater.pickedFlowers = (autoWater.pickedFlowers || 0) + 1;
+            dlog('water', 'auto picked flower guid=' + og + ' total=' + autoWater.pickedFlowers);
+          }
+        }
+        stateDirty = true;
+      } catch { /* malformed 987 */ }
+      return;
+    }
     if (cmd === 5017 && direction === 's2c') {
       starEventOnRemoveBody(frame.body);
       toolJobOnEntityRemove(frame.body);
@@ -4019,6 +4047,12 @@ export function createDecoder(options = {}) {
             }
           }
         }
+        for (const g of [...waterPickPending.keys()]) {
+          if (fail.has(g) || (ret !== 0 && succ.size === 0 && fail.size === 0)) {
+            waterPickPending.delete(g);
+            waterPickFailUntil.set(g, nowB + 60000);
+          }
+        }
         stateDirty = true;
       } catch { /* malformed 991 */ }
       return;
@@ -4057,6 +4091,14 @@ export function createDecoder(options = {}) {
         const ret = numOf(pfield(root, 1));
         const reqE = pfield(root, 2);
         const guid = reqE && reqE.m ? varintBigOf(pfield(reqE.m, 1)) : null;
+        if (waterPickSession && waterPickSession.stage === 'interact' && guid !== null && String(guid) === String(waterPickSession.anchorGuid)) {
+          if (ret !== null && ret !== undefined && ret !== 0) {
+            waterPickFailUntil.set(String(guid), Date.now() + 120000);
+            waterCancelPickSession(true);
+            autoWater.nextAt = Date.now() + 400;
+            stateDirty = true;
+          }
+        }
         const pg = autoGather.pending;
         if (pg && pg.cmd === 992 && (guid === null || String(guid) === pg.guid)) {
           if (ret === null || ret === undefined || ret === 0) {
@@ -6381,9 +6423,119 @@ export function createDecoder(options = {}) {
     return true;
   };
 
+  const FLOWER_PICK_TAG = 855605903;        // interact_tag from live single & batch flower pick capture
+  const FLOWER_PICK_CHECK = 6148914691236517205n;
+  const waterPickFailUntil = new Map();      // guid -> until (rejected/timeout flower backoff)
+  const waterPickPending = new Map();        // guid -> { at } auto-initiated flowers awaiting 987 confirmation
+  let waterPickSession = null;               // mini state machine for one flower pick sequence
+
+  const flowerPickEligible = (n, now) => {
+    if (!n || n.category !== 'plant' || !n.flower || n.flower.source !== 'flower') return false;
+    if (n.flower.harvested === true) return false;
+    if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
+    if (waterPickPending.has(String(n.guid))) return false;
+    if ((waterPickFailUntil.get(String(n.guid)) || 0) > now) return false;
+    if (autoWater.pickSkipHybrid !== false) {
+      const r = Number((itemInfo(n.configId) || {}).rank) || 0;
+      if (r >= 1) return false; // rank 1/2/3 = blue/purple/gold quality hybrid flowers
+    }
+    return true;
+  };
+
+  const flowerPickNear = (center, radius, now) => {
+    if (!center) return [];
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (!flowerPickEligible(n, now)) continue;
+      const dist = waterDist2d(n, center);
+      if (dist <= radius) out.push({ n, d: dist });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.map((x) => x.n);
+  };
+
+  function waterCancelPickSession(sendStop) {
+    if (!waterPickSession) return;
+    waterPickSession = null;
+    if (sendStop && playerGuid && typeof onInject === 'function') injectCommand(994, pbVarint(1, playerGuid));
+  }
+
+  function waterStartPick(nearList, now) {
+    if (!nearList.length || !playerGuid) return false;
+    const anchor = nearList[0];
+    // Batch is terrain-limited: only cluster flowers close to the anchor (<=4.5m, dy<=2m), max 9 per 990.
+    const cluster = nearList.filter((n) => {
+      if (waterDist2d(n, anchor) > 4.5) return false;
+      if (n.y !== null && n.y !== undefined && anchor.y !== null && anchor.y !== undefined && Number.isFinite(Number(n.y)) && Number.isFinite(Number(anchor.y))) {
+        if (Math.abs(Number(n.y) - Number(anchor.y)) > 2) return false;
+      }
+      return true;
+    }).slice(0, 9);
+    const mode = cluster.length >= 2 ? 'batch' : 'single';
+    const targetGuids = mode === 'batch' ? cluster.map((n) => String(n.guid)) : [String(anchor.guid)];
+    const r2614 = injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(anchor.guid))), pbVarint(2, FLOWER_PICK_TAG)]));
+    if (!r2614) return false;
+    const b992 = Buffer.concat([
+      pbVarint(1, BigInt(String(anchor.guid))), pbVarint(2, 31), pbVarint(3, FLOWER_PICK_TAG),
+      pbVarint(4, playerGuid), pbVarint(5, FLOWER_PICK_CHECK),
+    ]);
+    const r992 = injectCommand(992, b992);
+    if (!r992) return false;
+    waterPickSession = {
+      stage: 'interact', mode, anchorGuid: String(anchor.guid), targetGuids,
+      anchorPos: { x: Number(anchor.x), y: Number(anchor.y) || 0, z: Number(anchor.z) }, nextAt: now + 320,
+    };
+    autoWater.nextAt = now + 320;
+    dlog('water', 'flower pick 2614+992 interact anchor=' + anchor.guid + ' mode=' + mode + ' targets=' + targetGuids.length);
+    stateDirty = true;
+    return true;
+  }
+
+  function waterAdvancePickSession(now) {
+    const s = waterPickSession;
+    if (!s || now < s.nextAt) return;
+    if (s.stage === 'interact') {
+      // Only keep targets still eligible now (may have been harvested by manual/other action).
+      const list = s.targetGuids.filter((g) => {
+        const n = gatherNodes.get(String(g));
+        return n ? flowerPickEligible(n, now) : false;
+      });
+      if (!list.length) { waterPickSession = { stage: 'stop', nextAt: now + 120 }; autoWater.nextAt = now + 120; return; }
+      let sent = false;
+      if (s.mode === 'batch') {
+        const guids = list.slice(0, 9);
+        const packed = [];
+        for (const g of guids) writeVarint(packed, BigInt(g));
+        const r = injectCommand(990, pbBytes(1, Buffer.from(packed)));
+        if (r) { for (const g of guids) waterPickPending.set(g, { at: now }); sent = true; }
+      } else {
+        const g = list[0];
+        const b125 = Buffer.concat([pbVarint(1, playerGuid), pbVarint(3, BigInt(g)), pbVarint(11, 12), pbVarint(12, 1)]);
+        const r = injectCommand(125, b125);
+        if (r) { waterPickPending.set(g, { at: now }); sent = true; }
+      }
+      if (!sent) { waterCancelPickSession(true); autoWater.nextAt = now + 600; return; }
+      waterPickSession = { stage: 'stop', nextAt: now + 200 };
+      autoWater.nextAt = now + 200;
+      return;
+    }
+    if (s.stage === 'stop') {
+      waterCancelPickSession(false);
+      if (playerGuid) injectCommand(994, pbVarint(1, playerGuid));
+      autoWater.nextAt = now + 250;
+    }
+  }
+
   const autoWaterTick = () => {
     const now = Date.now();
-    if (!autoWater.enabled) { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin(); return; }
+    for (const [g, p] of [...waterPickPending.entries()]) {
+      if (now - p.at > 4500) { waterPickPending.delete(g); waterPickFailUntil.set(g, now + 60000); }
+    }
+    if (!autoWater.enabled) {
+      if (waterPickSession) waterCancelPickSession(true);
+      if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin();
+      return;
+    }
     if (autoWater.pending) {
       if (now - autoWater.pending.at > 1600) {
         for (const g of autoWater.pending.guids || []) waterFailUntil.set(String(g), now + 10000);
@@ -6392,13 +6544,23 @@ export function createDecoder(options = {}) {
       }
       return;
     }
-    if (toolJob.active || autoRefresh.phase !== 'idle') { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin(); return; }
-    if (autoWater.seek && autoWater.seek.phase !== 'idle' && lastMoveReportAt > (autoWater.seek.lastMoveAt || 0)) waterResetSeek();
-    if (sceneLoadBusy(now)) { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterResetSeek(); return; }
+    if (toolJob.active || autoRefresh.phase !== 'idle') {
+      if (waterPickSession) waterCancelPickSession(true);
+      if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin();
+      return;
+    }
+    if (autoWater.seek && autoWater.seek.phase !== 'idle' && lastMoveReportAt > (autoWater.seek.lastMoveAt || 0)) {
+      waterCancelPickSession(false);
+      waterResetSeek();
+    }
+    if (sceneLoadBusy(now)) {
+      waterCancelPickSession(false);
+      if (autoWater.seek && autoWater.seek.phase !== 'idle') waterResetSeek();
+      return;
+    }
     if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
+    if (waterPickSession) { waterAdvancePickSession(now); return; }
     if (now < autoWater.nextAt) return;
-    // Cold-start / post-restart: gatherNodes is memory-only. If no plant nodes
-    // are known yet, pull a fresh full 5001 via one stealth 5026 resync.
     if (!autoWater.coldSyncedAt || now - autoWater.coldSyncedAt >= 60000) {
       let anyPlant = false;
       for (const n of gatherNodes.values()) { if (n.category === 'plant') { anyPlant = true; break; } }
@@ -6408,33 +6570,45 @@ export function createDecoder(options = {}) {
         if (startResyncRefresh(now, semantic.sceneId, 'autoWater plant list cold sync')) return;
       }
     }
-    const itemGuid = pickWateringCanGuid();
-    if (!itemGuid) {
-      if (autoWater.lastError !== 'no watering can in bag (configId 20012/20014)') autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
-      autoWater.nextAt = now + 1000;
-      return;
-    }
     const s = autoWater.seek;
     if (s.phase === 'settle' && now >= s.nextAt) { s.phase = 'anchored'; s.targetGuid = null; s.idleSince = 0; }
     const center = s.phase !== 'idle' ? (s.serverPos || playerPos) : playerPos;
     const gatherR = Number(autoWater.gatherRangeM) || 4.5;
-    const near = waterNodesWithin(center, gatherR, now);
-    if (near.length) { sendAutoWaterBatch(near, now, itemGuid); s.idleSince = 0; return; }
+    const itemGuid = pickWateringCanGuid();
+    const nearWater = itemGuid ? waterNodesWithin(center, gatherR, now) : [];
+    if (nearWater.length) {
+      if (!itemGuid) { autoWater.lastError = 'no watering can in bag (configId 20012/20014)'; } else { sendAutoWaterBatch(nearWater, now, itemGuid); }
+      s.idleSince = 0;
+      return;
+    }
+    const nearPick = autoWater.pickEnabled ? flowerPickNear(center, gatherR, now) : [];
+    if (nearPick.length) {
+      if (!waterStartPick(nearPick, now)) autoWater.nextAt = now + 800;
+      return;
+    }
     if (!autoWater.teleport) {
       autoWater.nextAt = now + 400;
-      ddecision('autoWater', 'no unwatered flowers in local watering radius');
+      ddecision('autoWater', 'no water/pick targets in local radius');
       return;
     }
     const originRef = s.originPos || playerPos;
     const range = Math.max(1, Number(autoWater.rangeM) || 120);
-    const far = [];
+    const farMap = new Map();
     for (const n of gatherNodes.values()) {
       if (!waterNodeEligible(n, now)) continue;
       if (waterDist2d(n, originRef) > range) continue;
       if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
-      far.push({ n, d: waterDist2d(n, center) });
+      farMap.set(String(n.guid), n);
     }
-    far.sort((a, b) => a.d - b.d);
+    if (autoWater.pickEnabled) {
+      for (const n of gatherNodes.values()) {
+        if (!flowerPickEligible(n, now)) continue;
+        if (waterDist2d(n, originRef) > range) continue;
+        if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
+        farMap.set(String(n.guid), n);
+      }
+    }
+    const far = [...farMap.values()].map((n) => ({ n, d: waterDist2d(n, center) })).sort((a, b) => a.d - b.d);
     if (far.length) { if (!waterBeginSeek(far[0].n, now)) autoWater.nextAt = now + 500; return; }
     if (s.phase !== 'idle') {
       if (!s.idleSince) s.idleSince = now;
@@ -6443,9 +6617,9 @@ export function createDecoder(options = {}) {
       return;
     }
     autoWater.nextAt = now + 400;
-    ddecision('autoWater', 'no unwatered flowers in search range');
+    ddecision('autoWater', 'no water/pick targets in search range');
   };
-  const saveState = () => {
+const saveState = () => {
     if (!STATE_FILE) return;
     stateDirty = false;
     lastStateSave = Date.now();
@@ -6610,6 +6784,9 @@ export function createDecoder(options = {}) {
           itemNum: autoWater.itemNum,
           itemF3: autoWater.itemF3,
           learnedAt: autoWater.learnedAt,
+          pickEnabled: autoWater.pickEnabled === true,
+          pickSkipHybrid: autoWater.pickSkipHybrid !== false,
+          pickedFlowers: autoWater.pickedFlowers || 0,
           watered: autoWater.watered,
           failed: autoWater.failed,
         },
@@ -7055,6 +7232,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         if (autoWater.itemF3 === undefined) autoWater.itemF3 = 2;
         if (Number.isFinite(Number(w.learnedAt))) autoWater.learnedAt = Number(w.learnedAt);
         if (Number.isFinite(Number(w.watered))) autoWater.watered = Number(w.watered);
+        if (typeof w.pickEnabled === 'boolean') autoWater.pickEnabled = w.pickEnabled;
+        if (typeof w.pickSkipHybrid === 'boolean') autoWater.pickSkipHybrid = w.pickSkipHybrid;
+        if (Number.isFinite(Number(w.pickedFlowers))) autoWater.pickedFlowers = Number(w.pickedFlowers) || 0;
         if (Number.isFinite(Number(w.failed))) autoWater.failed = Number(w.failed);
       }
       if (data.autoCaptureGovernor && typeof data.autoCaptureGovernor === 'object') {
@@ -11692,8 +11872,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         log: gatherLog.slice(-14).reverse(),
       };
     },
-    setAutoWater({ enabled, teleport, rangeM, gatherRangeM, batch, intervalMs } = {}) {
+    setAutoWater({ enabled, teleport, rangeM, gatherRangeM, batch, intervalMs, pickEnabled, pickSkipHybrid } = {}) {
       if (typeof teleport === 'boolean') { autoWater.teleport = teleport; if (!teleport) waterRestoreOrigin(); }
+      if (typeof pickEnabled === 'boolean') { autoWater.pickEnabled = pickEnabled; if (!pickEnabled) waterCancelPickSession(true); }
+      if (typeof pickSkipHybrid === 'boolean') autoWater.pickSkipHybrid = pickSkipHybrid;
       if (typeof enabled === 'boolean') {
         if (autoWater.enabled && !enabled) {
           autoWater.pending = null;
@@ -11732,6 +11914,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         seekPhase: autoWater.seek ? autoWater.seek.phase : 'idle',
         batch: autoWater.batch,
         intervalMs: autoWater.intervalMs,
+        pickEnabled: autoWater.pickEnabled === true,
+        pickSkipHybrid: autoWater.pickSkipHybrid !== false,
+        pickedFlowers: autoWater.pickedFlowers || 0,
         learned: false,
         itemGuid: pickWateringCanGuid(),
         itemConfigId: (() => {

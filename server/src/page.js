@@ -759,7 +759,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
-            <span>绑定自动瞬移到花旁（站距 1.8m、就位 350ms）后批量发 1619；浇完空闲 3.5s 回原位；每株约耗 1 点体力</span>
+            <span>绑定自动瞬移到花旁批量浇水；可勾选同时自动摘花（地形小簇合并最多 9 朵）；浇完空闲回原位</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
         </div>
@@ -779,6 +779,10 @@ const PAGE = `<!doctype html>
         </div>
         <div class='row'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
+        </div>
+        <div class='row' style='gap:12px;flex-wrap:wrap'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterPick'> <span>自动摘花（随本卡开关一起执行）</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterPickSkipHybrid' checked> <span>不摘杂交花（蓝色、紫色、金色品质）</span></label>
         </div>
         <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
@@ -2264,12 +2268,15 @@ function renderAuto(st) {
     if ($('autoWaterRangeM') && aw.rangeM !== undefined) $('autoWaterRangeM').value = String(aw.rangeM);
     if ($('autoWaterGatherRangeM') && aw.gatherRangeM !== undefined) $('autoWaterGatherRangeM').value = String(aw.gatherRangeM);
     if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
+    if ($('autoWaterPick')) $('autoWaterPick').checked = aw.pickEnabled === true;
+    if ($('autoWaterPickSkipHybrid')) $('autoWaterPickSkipHybrid').checked = aw.pickSkipHybrid !== false;
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
   if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.candidates !== undefined ? aw.candidates : 0) + ' · 已浇 ' + (aw.watered || 0);
   let awTxt = aw.enabled ? '已开启' : '已关闭';
   if (aw.watered) awTxt += ' · 已浇水 ' + aw.watered;
+  if (aw.pickedFlowers) awTxt += ' · 已摘花 ' + aw.pickedFlowers + ' 朵';
   if (aw.teleports) awTxt += ' · 瞬移 ' + aw.teleports + ' 次';
   if (aw.seekPhase === 'settle') awTxt += ' · 落点就位中';
   else if (aw.seekPhase === 'anchored') awTxt += ' · 花旁浇水';
@@ -2980,6 +2987,8 @@ async function saveAutoWater() {
       rangeM: Number($('autoWaterRangeM').value) || 120,
       gatherRangeM: Number($('autoWaterGatherRangeM') && $('autoWaterGatherRangeM').value) || 4.5,
       batch: Math.min(6, Number($('autoWaterBatch').value) || 6),
+      pickEnabled: $('autoWaterPick') ? $('autoWaterPick').checked === true : false,
+      pickSkipHybrid: $('autoWaterPickSkipHybrid') ? $('autoWaterPickSkipHybrid').checked !== false : true,
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
     if (lastState && data && data.autoWater) lastState.autoWater = data.autoWater;
@@ -2990,6 +2999,8 @@ if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
 if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterGatherRangeM')) $('autoWaterGatherRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterTeleport')) $('autoWaterTeleport').addEventListener('change', saveAutoWater);
+if ($('autoWaterPick')) $('autoWaterPick').addEventListener('change', saveAutoWater);
+if ($('autoWaterPickSkipHybrid')) $('autoWaterPickSkipHybrid').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
 let lastAutoCookOptSig = '';
@@ -3801,9 +3812,13 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
       if (body && body.teleport !== undefined && typeof body.teleport !== 'boolean') { json(400, { error: 'teleport must be boolean' }); return; }
+      if (body && body.pickEnabled !== undefined && typeof body.pickEnabled !== 'boolean') { json(400, { error: 'pickEnabled must be boolean' }); return; }
+      if (body && body.pickSkipHybrid !== undefined && typeof body.pickSkipHybrid !== 'boolean') { json(400, { error: 'pickSkipHybrid must be boolean' }); return; }
       const opts = {
         enabled: body && typeof body.enabled === 'boolean' ? body.enabled : undefined,
         teleport: body && typeof body.teleport === 'boolean' ? body.teleport : undefined,
+        pickEnabled: body && typeof body.pickEnabled === 'boolean' ? body.pickEnabled : undefined,
+        pickSkipHybrid: body && typeof body.pickSkipHybrid === 'boolean' ? body.pickSkipHybrid : undefined,
         rangeM: body ? body.rangeM : undefined,
         gatherRangeM: body ? body.gatherRangeM : undefined,
         batch: body ? body.batch : undefined,
