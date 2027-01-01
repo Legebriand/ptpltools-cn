@@ -7459,7 +7459,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
 
   const isShovelOre = (target) => Number(target && target.configId) === 39009 || /陨星|meteor/i.test(String(target && target.name || ''));
-  const isMeteoriteNode = (n) => !!(n && n.category === 'mineral' && isShovelOre(n));
+  const METEORITE_MOUND_CONFIG_ID = 10202;
+  const isMeteoriteNode = (n) => !!(n && n.category === 'mound' && Number(n.configId) === METEORITE_MOUND_CONFIG_ID);
   const isOreNode = (n) => n && n.category === 'mineral' && ORE_CONFIG_IDS.has(Number(n.configId)) && !isShovelOre(n);
   const liveJobNodes = (kind) => {
     const out = [];
@@ -8122,7 +8123,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       return d <= (teleport ? rangeM : gatherRangeM);
     });
     if (!pool.length) {
-      return { ok: false, error: '搜索范围 ' + (teleport ? rangeM : gatherRangeM) + 'm 内没有陨星矿 (39009)（当前场景共 ' + allLive.length + ' 处）' };
+      return { ok: false, error: '搜索范围 ' + (teleport ? rangeM : gatherRangeM) + 'm 内没有陨星矿土包 (10202)（当前场景共 ' + allLive.length + ' 处）' };
     }
     if (maxTargets > 0) pool = pool.slice(0, maxTargets);
     meteoriteDig.targets = pool.map((n) => ({ guid: String(n.guid), configId: n.configId, name: n.name || '', x: n.x, z: n.z }));

@@ -760,7 +760,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-travel.png' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动挖陨星矿</strong><span class='tool-live' id='meteoriteLive'>场上陨星矿 0</span></div>
-            <span>陨星矿 39009 · 铲子挖坑 cmd 914 SceneDigPitReq → 915，自动瞬移靠近并还原，不耗体力；与普通挖矿独立</span>
+            <span>陨星矿土包 10202（Dirt Mound）· 铲子挖坑 cmd 914 SceneDigPitReq → 915，自动瞬移靠近并还原，不耗体力；与普通挖矿独立</span>
           </div>
           <label class='switch'><input type='checkbox' id='meteoriteEnabled'><span class='slider'></span></label>
         </div>

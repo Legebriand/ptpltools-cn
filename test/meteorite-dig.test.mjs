@@ -49,17 +49,18 @@ function ack915(h, ret = 0) {
   else h.s2c(915, pbVarint(1, ret));
 }
 
-test('ordinary mining excludes meteorite 39009; meteorite gets its own 914 job', (t) => {
+test('ordinary mining excludes 39009 ore; Dirt Mound 10202 (meteorite mound) gets its own 914 job', (t) => {
   const { h, framesAt } = setup(t);
   spawnEntities(h, [
-    { guid: 61645, configId: 39009, type: 15, x: 40, z: 0 },
+    { guid: 61645, configId: 10202, type: 17, x: 40, z: 0 },
     { guid: 9002, configId: 39000, type: 15, x: 2, z: 0 },
+    { guid: 9901, configId: 39009, type: 15, x: 10, z: 0 },
   ]);
   const ms0 = h.dec.autoMiningState;
-  assert.equal(ms0.oresLive, 1, 'ordinary mining only counts non-meteorite ores');
+  assert.equal(ms0.oresLive, 1, 'ordinary mining only counts ordinary ores (not 39009 or Dirt Mound)');
   assert.deepEqual(ms0.ores.map((o) => o.configId), [39000]);
   const md0 = h.dec.autoMeteoriteState;
-  assert.equal(md0.meteoritesLive, 1, 'meteorite job counts 39009 separately');
+  assert.equal(md0.meteoritesLive, 1, 'meteorite job counts Dirt Mound 10202 separately');
   assert.equal(md0.active, false);
   const started = h.dec.startMeteoriteDig({ teleport: true, rangeM: 120 });
   assert.equal(started.ok, true);
@@ -100,7 +101,7 @@ test('ordinary mining excludes meteorite 39009; meteorite gets its own 914 job',
 
 test('915 rejection counts refused and preserves lastError', (t) => {
   const { h, framesAt } = setup(t);
-  spawnEntities(h, [{ guid: 9101, configId: 39009, type: 15, x: 2, z: 0 }]);
+  spawnEntities(h, [{ guid: 9101, configId: 10202, type: 17, x: 2, z: 0 }]);
   const r = h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10 });
   assert.equal(r.ok, true);
   assert.equal(listOf(framesAt, 150).length, 0, 'near target does not teleport');
@@ -118,7 +119,7 @@ test('915 rejection counts refused and preserves lastError', (t) => {
 
 test('5017 removal before 915 still counts one dig without waiting for timeout', (t) => {
   const { h, framesAt } = setup(t);
-  spawnEntities(h, [{ guid: 9201, configId: 39009, type: 15, x: 2, z: 0 }]);
+  spawnEntities(h, [{ guid: 9201, configId: 10202, type: 17, x: 2, z: 0 }]);
   assert.equal(h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10 }).ok, true);
   assert.ok(stepUntil(t, () => listOf(framesAt, 914).length >= 1, 1000));
   rm5017(h, 9201);
@@ -135,10 +136,10 @@ test('5017 removal before 915 still counts one dig without waiting for timeout',
 
 test('start rejects when no meteorite in range; stop cancels active job and restores origin', (t) => {
   const { h, framesAt } = setup(t);
-  spawnEntities(h, [{ guid: 9301, configId: 39009, type: 15, x: 40, z: 0 }]);
+  spawnEntities(h, [{ guid: 9301, configId: 10202, type: 17, x: 40, z: 0 }]);
   const empty = h.dec.startMeteoriteDig({ rangeM: 5, teleport: true });
   assert.equal(empty.ok, false);
-  assert.ok(String(empty.error).includes('39009'));
+  assert.ok(String(empty.error).includes('10202'));
   assert.equal(h.dec.startMeteoriteDig({ rangeM: 120, teleport: true }).ok, true);
   assert.ok(stepUntil(t, () => h.dec.autoMeteoriteState.teleports === 1, 1000));
   const stopped = h.dec.stopMeteoriteDig();
