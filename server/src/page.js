@@ -3280,6 +3280,7 @@ function renderFlowerPickShake(st) {
   if (sk.rounds) stx += ' · 已摇 ' + sk.rounds + ' 棵轮次';
   if (sk.picked) stx += ' · 已捡果实 ' + sk.picked;
   if (sk.refused) stx += ' · 被拒 ' + sk.refused;
+  if (sk.failed) stx += ' · 捡取失败 ' + sk.failed;
   if (sk.teleports) stx += ' · 瞬移 ' + sk.teleports;
   if (sk.active) stx += ' · 摇晃中';
   if (sk.lastError) stx += ' · ' + escHtml(zhMsg(sk.lastError));
