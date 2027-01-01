@@ -655,7 +655,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>无需瞬移 · 消耗体力</h2>
-          <span class='sub'>自动捕捉 · 捕捉飞流星</span>
+          <span class='sub'>钓鱼/捕虫/赶海 · 捕捉飞流星</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -720,7 +720,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-automation.png' alt=''>
           <h2>需要瞬移 · 消耗体力</h2>
-          <span class='sub'>自动砍树 / 自动挖矿 · 自动浇水</span>
+          <span class='sub'>砍树/挖矿 · 花卉浇水</span>
         </div>
       <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
         <strong style='font-size:12px'>本组统一设定</strong>
@@ -801,7 +801,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
           <h2>需要瞬移 · 不消耗体力</h2>
-          <span class='sub'>自动摘花 · 自动摇树 · 挖陨星矿 · 贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
+          <span class='sub'>摘花 · 摇果树 · 挖陨星矿 · 拾贝壳/珊瑚 · 捡蘑菇/除草 · 杂项掉落 · 捕捉漂流星</span>
         </div>
       <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
         <strong style='font-size:12px'>本组统一设定</strong>
@@ -941,7 +941,6 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
           <h2>季节活动采集</h2>
-          <span class='sub'>扫除雪堆 · 雪晶</span>
         </div>
         <div class='tool'>
           <div class='tool-head'>
