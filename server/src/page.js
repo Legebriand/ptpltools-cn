@@ -613,7 +613,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动进食</strong><span class='tool-live' id='autoEatLive'>体力 -/- · 食物 0</span></div>
-            <span>静默进食（直连 1619，无动画）：先用 0–2 号便携餐食包，用尽后按体力恢复从高到低吃背包食物；金色食物与可食素材默认不吃</span>
+            <span>静默进食（直连 1619）：自动方案先用便携餐格 0–2 再按背包体力恢复从高到低吃；开启「吃固定料理」则只吃下拉选中的背包料理（两种方案互斥）</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
         </div>
@@ -626,6 +626,12 @@ const PAGE = `<!doctype html>
         <div class='row' style='gap:12px'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatGold'> <span>使用金色食物</span></label>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatEdible'> <span>使用可食用素材（水果、蔬菜等作物）</span></label>
+        </div>
+        <div class='row' style='gap:8px;flex-wrap:wrap;align-items:center'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatFixedMode'> <span>吃固定料理</span></label>
+          <label class='field' style='flex:1;min-width:200px'>背包料理
+            <select id='autoEatFixedDish'></select>
+          </label>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
       </div>
@@ -725,7 +731,7 @@ const PAGE = `<!doctype html>
             <input type='number' id='chopGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
         </div>
-        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='chopBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包木材掉落，最多 16 个）</span></label></div>
+        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='chopBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包木材掉落，最多 6 个）</span></label></div>
         <div class='sub' id='chopState'>空闲</div>
       </div>
       <div class='tool'>
@@ -751,7 +757,7 @@ const PAGE = `<!doctype html>
             <input type='number' id='mineGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
           </label>
         </div>
-        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='mineBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包矿石掉落，最多 16 个）</span></label></div>
+        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='mineBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包矿石掉落，最多 6 个）</span></label></div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
       <div class='tool'>
@@ -830,9 +836,6 @@ const PAGE = `<!doctype html>
             <input type='checkbox' id='shellGatherCorals' checked style='margin-left:12px'> <span>采珊瑚枝</span>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='shellGatherBatch990' checked> <span>合并批量拾取（附近多个贝壳/珊瑚打包成一个 cmd 990，单包最多 16 个）</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='shellGatherCatchSea'> <span>赶海钳模式（贝壳/珊瑚仍用 943 拾取；另用钳子抓附近刷出的海岸生物，耗体力）</span>
           </label>
           <label class='field'>作用范围 (米，最大 500)
@@ -867,7 +870,7 @@ const PAGE = `<!doctype html>
           <label class='field'>站位距离 (米)
             <input type='number' id='mushroomStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
           </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='mushroomBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包拾取，最多 16 个）</span></label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='mushroomBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包拾取，最多 6 个）</span></label>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
       </div>
@@ -893,7 +896,7 @@ const PAGE = `<!doctype html>
           <label class='field'>原地拾取半径 (米)
             <input type='number' id='lootGatherRangeM' min='2' max='15' step='0.5' value='6.5' style='width:70px'>
           </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='lootBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包，最多 16 个）</span></label>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='lootBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包，最多 6 个）</span></label>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
@@ -2073,7 +2076,6 @@ function renderShellGather(s) {
     $('shellGatherEnabled').checked = s.enabled === true;
     $('shellGatherShells').checked = s.includeShells !== false;
     $('shellGatherCorals').checked = s.includeCorals !== false;
-    $('shellGatherBatch990').checked = s.batch990 !== false;
     $('shellGatherCatchSea').checked = s.catchSea === true;
     if (s.rangeM !== undefined) $('shellGatherRangeM').value = String(s.rangeM);
     if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
@@ -2084,7 +2086,6 @@ function renderShellGather(s) {
   parts.push('瞬移 ' + (s.teleports || 0) + ' 次');
   if (s.teleported) parts.push('瞬移锚定中（' + s.seekPhase + '）');
   parts.push('拾取贝壳/珊瑚 ' + (s.picked || 0));
-  if (s.batch990Sent) parts.push('990批量包 ' + s.batch990Sent);
   if (s.catchSea) parts.push('抓海岸生物 ' + (s.seaCaught || 0) + '（出钳 ' + (s.seaAttempts || 0) + ' 次）');
   if (s.seaPaused) parts.push('体力 0：抓生物暂停，拾取继续');
   parts.push('被拒 ' + (s.refused || 0) + ' · 超时 ' + (s.timeouts || 0));
@@ -2305,13 +2306,16 @@ function renderAuto(st) {
     if ($('autoEatThreshold') && ae.threshold !== undefined) $('autoEatThreshold').value = String(ae.threshold);
     if ($('autoEatGold')) $('autoEatGold').checked = ae.useGoldFood === true;
     if ($('autoEatEdible')) $('autoEatEdible').checked = ae.useEdibleIngredients === true;
+    if ($('autoEatFixedMode')) $('autoEatFixedMode').checked = ae.fixedMode === true;
   }
+  syncAutoEatFixedDish(ae);
   if ($('autoEatLive')) {
     const sp = (ae.staminaPoints === null || ae.staminaPoints === undefined) ? '-' : ae.staminaPoints;
     const sl = ae.staminaLimit === null || ae.staminaLimit === undefined ? '-' : ae.staminaLimit;
     $('autoEatLive').textContent = '体力 ' + sp + '/' + sl + ' · 食物 ' + (ae.knownFoods || 0);
   }
   let e = ae.enabled ? '已开启' : '已关闭';
+  if (ae.fixedMode) e += ' · 固定料理模式';
   e += ' · 已进食 ' + (ae.fed || 0) + ' 次';
   if (ae.staminaPoints !== null && ae.staminaPoints !== undefined) e += ' · 力气 ' + ae.staminaPoints + (ae.staminaLimit ? '/' + ae.staminaLimit : '');
   if (ae.food) {
@@ -2804,7 +2808,6 @@ async function saveShellGather() {
       includeShells: $('shellGatherShells').checked,
       includeCorals: $('shellGatherCorals').checked,
       teleport: true,
-      batch990: $('shellGatherBatch990').checked,
       catchSea: $('shellGatherCatchSea').checked,
       rangeM: Number($('shellGatherRangeM').value) || 120,
       standoffM: Number($('shellGatherStandoffM').value) || 1.6,
@@ -2814,7 +2817,7 @@ async function saveShellGather() {
   } catch (e) { $('shellGatherStateText').textContent = '错误：' + e.message; }
   busyShellGather = false;
 }
-for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherBatch990', 'shellGatherRangeM', 'shellGatherStandoffM']) {
+for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherRangeM', 'shellGatherStandoffM']) {
   $(id).addEventListener('change', saveShellGather);
 }
 async function saveSnowdrift() {
@@ -2963,11 +2966,45 @@ $('debugCopy').addEventListener('click', async () => {
     }
   } catch (e) { $('debugState').textContent = '复制失败：' + e.message; }
 });
+let lastAutoEatFixedOptSig = '';
+function syncAutoEatFixedDish(ae) {
+  try {
+    const sel = $('autoEatFixedDish');
+    if (!sel) return;
+    const list = Array.isArray(ae.bagFoodOptions) ? ae.bagFoodOptions : [];
+    const fid = ae.fixedConfigId || null;
+    const sig = list.map((r) => r.configId + ':' + r.count).join('|') + '#' + (fid || '') + '#' + (ae.fixedMode ? 1 : 0);
+    if (sig !== lastAutoEatFixedOptSig) {
+      lastAutoEatFixedOptSig = sig;
+      sel.innerHTML = '';
+      for (const r of list) {
+        const opt = document.createElement('option');
+        opt.value = String(r.configId);
+        opt.textContent = r.name + '（+' + r.strength + '体力 · 背包 ' + r.count + (r.gold ? ' · 金' : '') + '）';
+        sel.appendChild(opt);
+      }
+      if (fid && !list.some((r) => Number(r.configId) === Number(fid))) {
+        const cur = document.createElement('option');
+        cur.value = String(fid);
+        cur.textContent = '已选料理 #' + fid + '（当前背包暂无）';
+        sel.appendChild(cur);
+      }
+      if (!list.length && !fid) {
+        const empty = document.createElement('option');
+        empty.value = '';
+        empty.textContent = '背包中暂未发现料理';
+        sel.appendChild(empty);
+      }
+    }
+    if (fid) sel.value = String(fid);
+    sel.disabled = ae.fixedMode !== true;
+  } catch (e) { /* ignore dropdown sync errors */ }
+}
 async function saveAutoEat() {
   if (busyEat) return;
   busyEat = true;
   try {
-    const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0, useGoldFood: $('autoEatGold') ? $('autoEatGold').checked === true : false, useEdibleIngredients: $('autoEatEdible') ? $('autoEatEdible').checked === true : false });
+    const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0, useGoldFood: $('autoEatGold') ? $('autoEatGold').checked === true : false, useEdibleIngredients: $('autoEatEdible') ? $('autoEatEdible').checked === true : false, fixedMode: $('autoEatFixedMode') ? $('autoEatFixedMode').checked === true : false, fixedConfigId: $('autoEatFixedDish') && $('autoEatFixedDish').value ? Number($('autoEatFixedDish').value) : undefined });
     if (lastState && data && data.autoEat) lastState.autoEat = data.autoEat;
   } catch (e) { $('autoEatState').textContent = '错误：' + e.message; }
   busyEat = false;
@@ -2976,6 +3013,8 @@ $('autoEat').addEventListener('change', saveAutoEat);
 $('autoEatThreshold').addEventListener('change', saveAutoEat);
 if ($('autoEatGold')) $('autoEatGold').addEventListener('change', saveAutoEat);
 if ($('autoEatEdible')) $('autoEatEdible').addEventListener('change', saveAutoEat);
+if ($('autoEatFixedMode')) $('autoEatFixedMode').addEventListener('change', saveAutoEat);
+if ($('autoEatFixedDish')) $('autoEatFixedDish').addEventListener('change', saveAutoEat);
 
 async function saveAutoWater() {
   if (busyWater) return;
@@ -3437,7 +3476,6 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         includeCorals: optBoundaryBool(body.includeCorals, 'includeCorals'),
         teleport: optBoundaryBool(body.teleport, 'teleport'),
         catchSea: optBoundaryBool(body.catchSea, 'catchSea'),
-        batch990: optBoundaryBool(body.batch990, 'batch990'),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
         standoffM: optBoundaryNumber(body.standoffM, 'standoffM', 0.8, 4, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 10, false),
@@ -3642,6 +3680,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
       if (body && body.useGoldFood !== undefined && typeof body.useGoldFood !== 'boolean') { json(400, { error: 'useGoldFood must be boolean' }); return; }
       if (body && body.useEdibleIngredients !== undefined && typeof body.useEdibleIngredients !== 'boolean') { json(400, { error: 'useEdibleIngredients must be boolean' }); return; }
+      if (body && body.fixedMode !== undefined && typeof body.fixedMode !== 'boolean') { json(400, { error: 'fixedMode must be boolean' }); return; }
+      if (body && body.fixedConfigId !== undefined && body.fixedConfigId !== null && (!Number.isInteger(Number(body.fixedConfigId)) || Number(body.fixedConfigId) <= 0)) { json(400, { error: 'fixedConfigId must be positive integer' }); return; }
       let eatThreshold;
       if (body.threshold !== undefined) {
         const t = Number(body.threshold);
@@ -3649,7 +3689,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         eatThreshold = t;
       }
       let state = null;
-      if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold, useGoldFood: body && typeof body.useGoldFood === 'boolean' ? body.useGoldFood : undefined, useEdibleIngredients: body && typeof body.useEdibleIngredients === 'boolean' ? body.useEdibleIngredients : undefined });
+      if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold, useGoldFood: body && typeof body.useGoldFood === 'boolean' ? body.useGoldFood : undefined, useEdibleIngredients: body && typeof body.useEdibleIngredients === 'boolean' ? body.useEdibleIngredients : undefined, fixedMode: body && typeof body.fixedMode === 'boolean' ? body.fixedMode : undefined, fixedConfigId: body && body.fixedConfigId !== undefined && body.fixedConfigId !== null ? Number(body.fixedConfigId) : undefined });
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoEat: state });
       return;
