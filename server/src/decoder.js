@@ -750,6 +750,8 @@ export function createDecoder(options = {}) {
   let chopFilterIds = [];
   let waterFilterIds = [];
   let gatherTemplateLearn = false;
+  const meteoritePits = new Map();    // guid(str) -> 10201 土坑 entity (persisted; removed only on 5017 or scene change)
+  let meteoritePitsSceneId = null;
   const STATE_FILE = options.stateFile === undefined
     ? path.join(HEREDIR, '..', 'state-cache.json')
     : options.stateFile;
@@ -1779,7 +1781,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         cookStoves.delete(guid);
         dailyStallCache.delete(guid);
         radarDewNodes.delete(guid);
-        meteoritePits.delete(guid);
+        if (meteoritePits.delete(guid)) stateDirty = true;
         if (gatherNodes.delete(guid)) {
           stateDirty = true;
           const pg = autoGather.pending;
@@ -1868,7 +1870,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       attempted.clear();       // guids are all new after a full scene rebuild
       ghostStrikes.clear();
       gatherNodes.clear();     // scene resources are rebuilt too
-      meteoritePits.clear();
+      if (meteoritePitsSceneId !== null && parsedSceneId !== null && Number(meteoritePitsSceneId) !== Number(parsedSceneId)) meteoritePits.clear();
+      if (parsedSceneId !== null) meteoritePitsSceneId = Number(parsedSceneId);
       radarDewNodes.clear();
       radarNpcNodes.clear();
       trackSceneNpcs(f);
@@ -7562,6 +7565,8 @@ const saveState = () => {
         quickFoodSlots: [...quickFoodSlots].map(([idx, slot]) => [idx, slot.guid, slot.at]),
         savedTpPoints: savedTpPoints.map((p) => ({ ...p })),
         collectGroups: { stamina: { ...collectGroups.stamina }, noStamina: { ...collectGroups.noStamina } },
+        meteoritePitsCache: [...meteoritePits.values()].slice(0, 200),
+        meteoritePitsSceneId,
         gatherTemplateLearn,
         chopFilterIds: [...chopFilterIds], waterFilterIds: [...waterFilterIds],
         tpTaskCache: [...taskTargets.values()].slice(-400),
@@ -7813,6 +7818,13 @@ const saveState = () => {
         }
       }
       if (typeof data.gatherTemplateLearn === 'boolean') gatherTemplateLearn = data.gatherTemplateLearn;
+      if (Array.isArray(data.meteoritePitsCache)) {
+        meteoritePits.clear();
+        for (const p of data.meteoritePitsCache.slice(0, 200)) {
+          if (p && p.guid != null && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.z))) meteoritePits.set(String(p.guid), { guid: String(p.guid), x: Number(p.x), y: Number(p.y) || 0, z: Number(p.z), sceneId: p.sceneId !== undefined ? p.sceneId : null });
+        }
+        if (data.meteoritePitsSceneId !== undefined && data.meteoritePitsSceneId !== null) meteoritePitsSceneId = Number(data.meteoritePitsSceneId);
+      }
       if (Array.isArray(data.chopFilterIds)) chopFilterIds = data.chopFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
       if (Array.isArray(data.waterFilterIds)) waterFilterIds = data.waterFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
@@ -9027,7 +9039,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   // -> 915 empty (retcode 0), 5017 removes the ore, 5018 creates 10201 Pit, 1631 gives 2x 30136 Meteorite Ore.
   // This is separate from ordinary pickaxe/axe mining (39000-39008/39010) and does not consume stamina.
   const meteoriteStats = () => ({ ores: 0, digs: 0, teleports: 0, skippedFar: 0, refused: 0, timeouts: 0, pitsFilled: 0, fillFailed: 0 });
-  const meteoritePits = new Map();    // guid(str) -> 10201 土坑 entity { guid, x, y, z }
   const meteoriteFillCd = new Map();  // pit guid -> cooldown-until (avoid re-fill loop)
   const trackMeteoritePitEntity = (m) => {
     if (!m) return;
@@ -9040,7 +9051,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     let x = pos ? pos.x : null, y = pos ? pos.y : 0, z = pos ? pos.z : null;
     if ((x === null || x === undefined) && prev) x = prev.x;
     if ((z === null || z === undefined) && prev) z = prev.z;
-    meteoritePits.set(key, { guid: key, x, y, z });
+    meteoritePits.set(key, { guid: key, x, y, z, sceneId: semantic.sceneId });
+    stateDirty = true;
     if (!prev && meteoriteDig.phase === 'fill' && meteoriteDig.pend && key !== String(meteoriteDig.pend.guid)) {
       const pp = meteoriteDig.pend;
       if (pp.fillX !== undefined && pp.fillZ !== undefined && x !== null && z !== null && x !== undefined && z !== undefined) {

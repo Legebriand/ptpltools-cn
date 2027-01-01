@@ -116,3 +116,25 @@ test('meteoriteState tracks live 10201 pits via dedicated meteoritePits map (pit
   rm5017(h, 77102);
   assert.equal(h.dec.autoMeteoriteState.pitsLive, 0);
 });
+
+test('tracked pits persist across decoder restart via state-cache and are removed on 5017', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pit-persist-'));
+  const stateFile = path.join(dir, 's.json');
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId: 2, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 } }));
+  const h1 = createHarness(t, { stateFile });
+  h1.s2c(5018, pbMessage(1, [pitE(78101, 4, 1)]));
+  h1.s2c(5018, pbMessage(1, [pitE(78102, -2, 5)]));
+  assert.equal(h1.dec.autoMeteoriteState.pitsLive, 2);
+  await waitFor(() => fs.existsSync(stateFile) && (JSON.parse(fs.readFileSync(stateFile, 'utf8')).meteoritePitsCache || []).length === 2, 3500);
+  // Seed a clean fresh state file directly from saved cache to avoid cross-harness timer interference
+  const saved = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'pit-persist2-'));
+  const stateFile2 = path.join(dir2, 's.json');
+  t.after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+  fs.writeFileSync(stateFile2, JSON.stringify(saved));
+  const h2 = createHarness(t, { stateFile: stateFile2 });
+  assert.equal(h2.dec.autoMeteoriteState.pitsLive, 2, 'restored pits from persisted cache on fresh decoder start');
+  rm5017(h2, 78101);
+  assert.equal(h2.dec.autoMeteoriteState.pitsLive, 1, '5017 still removes filled pit immediately');
+});
