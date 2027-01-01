@@ -1566,6 +1566,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const fiFields = fi && fi.w === 2 ? (fi.m || []) : null;
     const pi = pfield(m, 42);
     const piFields = pi && pi.w === 2 ? (pi.m || []) : null;
+    const ecoRaw = numOf(pfield(m, 58), null);
     const treeInfo = pfield(m, 40);
     let shakeDropCount = null, shakeFruitTotal = null, shakeFruitRemain = null;
     if (treeInfo && treeInfo.w === 2 && treeInfo.m) {
@@ -1593,6 +1594,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       name: cfg ? cfg.name : ('#' + configId),
       category,
       shakeDropCount,
+      digCostEcology: ecoRaw === null ? null : ecoRaw === 1,
       shakeFruitTotal,
       shakeFruitRemain,
       x: pos ? pos.x : (prevNode ? prevNode.x : null),
@@ -1629,11 +1631,13 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const flower = node.flower || prev.flower || null;
       let shakeDropCount = node.shakeDropCount;
       if (shakeDropCount === null || shakeDropCount === undefined) shakeDropCount = prev.shakeDropCount;
+      let digCostEcology = node.digCostEcology;
+      if (digCostEcology === null || digCostEcology === undefined) digCostEcology = prev.digCostEcology === true;
       let shakeFruitRemain = node.shakeFruitRemain;
       if (shakeFruitRemain === null || shakeFruitRemain === undefined) shakeFruitRemain = prev.shakeFruitRemain;
       let shakeFruitTotal = node.shakeFruitTotal;
       if (shakeFruitTotal === null || shakeFruitTotal === undefined) shakeFruitTotal = prev.shakeFruitTotal;
-      gatherNodes.set(node.guid, { ...prev, ...node, flower, shakeDropCount, shakeFruitTotal, shakeFruitRemain, addedAt: prev.addedAt });
+      gatherNodes.set(node.guid, { ...prev, ...node, flower, shakeDropCount, digCostEcology, shakeFruitTotal, shakeFruitRemain, addedAt: prev.addedAt });
       // Server says this flower needs water again: let the next splash retry
       // immediately even if we optimistically marked it watered seconds ago.
       if (flower && flower.watered === false) autoWater.wateredGuids.delete(node.guid);
@@ -7224,19 +7228,20 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const now = Date.now();
     const center = shakeTree.seek && shakeTree.seek.originPos ? shakeTree.seek.originPos : playerPos;
     const range = Number(shakeTree.rangeM) || 120;
-    let candidates = 0, readyCount = 0, fruitBearing = 0;
+    let candidates = 0, readyCount = 0, fruitBearing = 0, ecoTreeCount = 0;
     for (const n of gatherNodes.values()) {
       if (!n || n.category !== 'tree' || n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
       if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) continue;
       if (!center || waterDist2d(n, center) > range) continue;
       candidates += 1;
       if (Number(n.shakeFruitRemain) > 0) fruitBearing += 1;
+      if (n.digCostEcology === true) ecoTreeCount += 1;
       if (shakeEligible(n, now)) readyCount += 1;
     }
     return {
       enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
       rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
-      candidates, readyCount, fruitBearing, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
+      candidates, readyCount, fruitBearing, ecoTreeCount, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
       failed: shakeTree.failed || 0, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
     };
   };
