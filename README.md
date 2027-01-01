@@ -77,7 +77,7 @@ Fork 自 [ptpltools](https://github.com/goodbyeandgoodriddance/ptpltools) · 纯
 
 > [!TIP]
 >
-> 国服密钥通过登录时的 `cmd 102` 流量推导，因此**国服强烈建议先启动本工具、再登录游戏**。启动后服务日志在两个**保持可见的控制台窗口**（`PetitPlanet-Relay` / `PetitPlanet-Proxy`）中实时滚动，主控制窗口不再自动关闭，**按 S 一键停止全部服务并退出，按 R 重启全部服务，按 Q 仅关控制窗口保留后台运行**。也可运行 `Start-PetitPlanet.cmd stop` 或双击 `Stop-PetitPlanet.cmd` 停服（两者共用同一份完整停服逻辑，含 `windivert-pipe` 清理）。
+> 国服密钥通过登录时的 `cmd 102` 流量推导，因此**国服强烈建议先启动本工具、再登录游戏**。启动后服务在后台隐藏运行（不再弹多个黑窗口），只留一个**常驻主控制控制台**：**按 S 停止全部服务并退出，按 R 重启全部服务，按 L 在控制台内查看最近日志尾部，按 Q 仅关控制台窗口保留后台服务**。也可运行 `Start-PetitPlanet.cmd stop` 或双击 `Stop-PetitPlanet.cmd` 停服（两者共用同一份完整停服逻辑，含 `windivert-pipe` 清理）。
 
 ## 功能一览
 
@@ -284,7 +284,7 @@ Fork 自 [ptpltools](https://github.com/goodbyeandgoodriddance/ptpltools) · 纯
 
 ## 故障排查
 
-- **仪表盘打不开**：看两个可见控制台窗口 **`PetitPlanet-Relay`** 和 **`PetitPlanet-Proxy`** 里实时滚动的报错日志（或按 R 重启观察启动输出）。多半是 `8787` 端口被占用，启动前设 `PP_HTTP=8790` 和 `PP_PORT=9444` 换端口再试。
+- **仪表盘打不开**：在常驻主控制台按 **`L`** 查看最近日志，或直接看 `server\relay.err.log`、`server\relay.log`、`client\client.log`。多半是 `8787` 端口被占用，启动前设 `PP_HTTP=8790` 和 `PP_PORT=9444` 换端口再试。
 - **顶部一直停在「连接中」**：查看 `client\client.err.log` 和 `client\client.log`。确认游戏进程名与 `gameProcess` 一致、已同意 UAC；若杀毒软件拦截 WinDivert 驱动加载，请手动放行。
 - **没有生物 / 场景列表为空**：工具是在进场景之后才启动的。切换一次场景或重新登录即可；也可调用 `POST /api/refresh-scene`（JSON `{"mode":"resync"}`）立即重同步一次当前场景。
 - **国服自动捕捉报 retcode 145 后停了**：这是力气耗尽的正常保护，吃点食物恢复力气后重新打开自动捕捉开关即可。
@@ -325,7 +325,7 @@ runtime\node.exe --test test/
 
 | 路径 | 说明 |
 | --- | --- |
-| `Start-PetitPlanet.cmd` / `Stop-PetitPlanet.cmd` | 一键启动（可见日志窗口 + 常驻控制台 S 停/R 重启/Q 退出）/ 停止入口（已合并进 Start，Stop 转发兼容） |
+| `Start-PetitPlanet.cmd` / `Stop-PetitPlanet.cmd` | 一键启动（服务后台隐藏 + 常驻控制台 S 停/R 重启/L 查日志/Q 退出）/ 停止入口（已合并进 Start，Stop 转发兼容） |
 | `runtime\node.exe` | 内置 Node.js 运行时 |
 | `client\` | WinDivert 抓包代理（`local-proxy.js`）与辅助脚本 |
 | `server\src\` | 本地中继（`relay.js`）、协议解码与自动化引擎（`decoder.js`）、紧凑协议 schema（`schema.js`）、网页仪表盘（`page.js`） |
