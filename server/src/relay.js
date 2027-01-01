@@ -27,6 +27,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDecoder } from './decoder.js';
 import { parseSegments, CMD_PUSH, SEG_HEADER_SIZE } from './kcp.js';
+import { buildS2cWireFrame, swapOneS2cSegment } from './s2c-teleport.js';
 import { createPage } from './page.js';
 
 const HEREDIR = path.dirname(fileURLToPath(import.meta.url));
@@ -188,6 +189,31 @@ export function createRelay(args) {
   // the relay appends it to the payload of the next c2s KCP message (a second
   // frame in the same KCP message is parsed sequentially by the game server).
   const pendingInjections = [];
+  // Route B: queued s2c frames to be swapped into upcoming single-fragment server pushes (same KCP sn).
+  const pendingS2cSwaps = [];
+  const s2cSwapStats = { queued: 0, swapped: 0, lastAt: 0, lastCmdId: null, lastOrigCmd: null, lastSn: null, lastError: null };
+  const queueS2cClientPacket = (cmdId, bodyBuf) => {
+    const key = decoder?.getKey ? decoder.getKey() : null;
+    if (!key || !key.length) return { ok: false, error: 'no session key (K0 not ready)' };
+    const wire = buildS2cWireFrame(Number(cmdId), bodyBuf, key);
+    if (pendingS2cSwaps.length >= 8) pendingS2cSwaps.shift();
+    pendingS2cSwaps.push({ cmdId: Number(cmdId), wire });
+    s2cSwapStats.queued += 1;
+    return { ok: true, cmdId: Number(cmdId), wireBytes: wire.length, pending: pendingS2cSwaps.length };
+  };
+  const applyPendingS2cSwaps = (payload) => {
+    if (!pendingS2cSwaps.length) return payload;
+    const item = pendingS2cSwaps.shift();
+    const res = swapOneS2cSegment(payload, item.wire, (d) => (decoder?.peekServerCmd ? decoder.peekServerCmd(d) : null));
+    if (!res.swapped) { pendingS2cSwaps.unshift(item); return payload; }
+    s2cSwapStats.swapped += 1;
+    s2cSwapStats.lastAt = Date.now();
+    s2cSwapStats.lastCmdId = item.cmdId;
+    s2cSwapStats.lastOrigCmd = res.origCmd;
+    s2cSwapStats.lastSn = res.sn;
+    console.log('[relay] s2c client-inject swapped orig cmd=' + res.origCmd + ' sn=' + res.sn + ' -> injected cmd=' + item.cmdId + ' (' + item.wire.length + 'B)');
+    return res.payload;
+  };
   let flushInjections = null;
   const enqueueInjection = (frame) => {
     if (!frame || !frame.length) return;
@@ -514,6 +540,9 @@ export function createRelay(args) {
     touchDecoder('s2c', { ...pkt, payload: outPayload, family: 'udp4' });
     let clientPayload = outPayload;
     try { clientPayload = rewriteHiddenServerSegments(outPayload, hideScene); } catch { /* keep original on error */ }
+    if (!hideScene) {
+      try { clientPayload = applyPendingS2cSwaps(clientPayload); } catch (e) { s2cSwapStats.lastError = e.message; }
+    }
     if (clientPayload !== outPayload) pkt.data = clientPayload.toString('base64');
     if (decoder?.consumeSuppressServerFrame) decoder.consumeSuppressServerFrame();
     // A real visible scene load just started: drop stale queued injections so
@@ -707,6 +736,8 @@ export function createRelay(args) {
 
   const control = {
     counters,
+    injectS2cClientPacket: (cmdId, bodyBuf) => queueS2cClientPacket(cmdId, bodyBuf),
+    get s2cSwapState() { return { ...s2cSwapStats, pending: pendingS2cSwaps.length }; },
     setAutoCapture: (opts) => (decoder?.setAutoCapture ? decoder.setAutoCapture(opts) : null),
     captureOnce: (guid) => (decoder?.captureOnce ? decoder.captureOnce(guid) : { ok: false, error: 'decoder not ready' }),
     setStarEvents: (opts) => (decoder?.setStarEvents ? decoder.setStarEvents(opts) : null),

@@ -4920,6 +4920,23 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       json(200, { protocolDrift: drift, rateGovernor, shadow: dbg.shadow || null, injectionSchemaWarnings: dbg.injectionSchemaWarnings || 0 });
       return;
     }
+    if (url.pathname === '/api/dev/inject-s2c') {
+      if (req.method === 'GET') { json(200, relay.s2cSwapState || { swapped: 0 }); return; }
+      if (req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const cmd = Number(body.cmd !== undefined ? body.cmd : body.cmdId);
+        if (!Number.isInteger(cmd) || cmd < 1 || cmd > 65535) throw badRequest('cmd 必须是 1..65535 的整数');
+        const rawIn = body.body !== undefined ? body.body : (body.bodyHex !== undefined ? body.bodyHex : '');
+        let bodyBuf = Buffer.alloc(0);
+        if (Buffer.isBuffer(rawIn)) bodyBuf = rawIn;
+        else if (typeof rawIn === 'string' && rawIn.length) {
+          bodyBuf = body.encoding === 'base64' ? Buffer.from(rawIn, 'base64') : Buffer.from(rawIn, 'hex');
+        }
+        const out = relay.injectS2cClientPacket ? relay.injectS2cClientPacket(cmd, bodyBuf) : { ok: false, error: 'relay does not support s2c injection' };
+        json(out && out.ok ? 200 : 400, out || { error: 'inject failed' });
+        return;
+      }
+    }
     if (url.pathname === '/api/dev/inject' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const out = decoder?.injectRaw ? decoder.injectRaw(body.cmd, body.body, body) : null;
