@@ -12,6 +12,17 @@ async function startPage(t) {
 test('dashboard navigation keeps Photon taxonomy, adds debug under system, and pins focus cards', async (t) => {
   const base = await startPage(t);
   const html = await (await fetch(base + '/')).text();
+  // HTML structure sanity: every div/section opened in markup (outside script/style) must close in LIFO order.
+  const markup = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '');
+  const tagStack = [];
+  const tagErrors = [];
+  for (const m of markup.matchAll(/<(\/?)(div|section)\b[^>]*>/g)) {
+    if (m[1] !== '/') { tagStack.push(m[2]); continue; }
+    const top = tagStack.pop();
+    if (top !== m[2]) tagErrors.push('closed </' + m[2] + '> but opened <' + top + '>');
+  }
+  assert.deepEqual(tagErrors, [], 'div/section tags must be balanced');
+  assert.equal(tagStack.length, 0, 'no unclosed div/section remains');
   const navMatch = html.match(/<nav class='page-nav'[\s\S]*?<\/nav>/);
   assert.ok(navMatch, 'page has Photon-style nav');
   const tokens = [];
@@ -25,6 +36,13 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
     'G:世界', 'esp:透视 ESP', 'camera:镜头与世界', 'building:建造',
     'G:系统', 'settings:系统设置', 'debug:调试模式',
   ]);
+  const pagesHtml = html.slice(html.indexOf("<div class='col page-panels'"), html.indexOf("<div class='col focus-col'"));
+  const nonCollectPages = pagesHtml.split("<div class='page-panel").slice(2); // skip collect panel
+  for (const panel of nonCollectPages) {
+    for (const t of ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力', '季节活动采集']) {
+      assert.equal(panel.includes('<h2>' + t + '</h2>'), false, 'collect card title must not leak into another panel: ' + t);
+    }
+  }
   const pageIds = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings', 'debug'];
   for (const id of pageIds) assert.ok(html.includes("id='page-" + id + "'"), 'page panel exists: ' + id);
   assert.ok(html.includes("<div class='page-panel active' id='page-collect'"), 'collect is active by default');
