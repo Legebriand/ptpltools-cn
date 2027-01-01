@@ -351,11 +351,20 @@ test('autoCook lists only server-learned recipes and cooks selected recipe direc
     itemMsg({ cfg: 30161, guid: 920002, count: 5 }),
   ]));
   h.dec.setAutoCook({ enabled: true, recipeId: learnedRid, intervalMs: 1200 });
-  assert.equal(h.dec.autoCookState.selectedRecipeId, learnedRid);
+  const stAfterSel = h.dec.autoCookState;
+  assert.equal(stAfterSel.selectedRecipeId, learnedRid);
+  assert.ok(stAfterSel.sceneStoveFound === true, 'sceneStoveFound true for current scene 10261 stove (no template needed)');
+  assert.ok(stAfterSel.selectedDishConfigId > 0 && stAfterSel.selectedDishInfo, 'selectedDishInfo resolved from selectedRecipeId rather than legacy autoCook.recipeId');
+  assert.ok(typeof stAfterSel.selectedDishBagCount === 'number' && stAfterSel.selectedDishBagCount >= 0);
+  assert.ok(stAfterSel.selectedRecipeName, 'selectedRecipeName populated for direct status');
+  assert.ok(stAfterSel.selectedApplianceZh, 'selectedApplianceZh populated');
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 3935), 3000);
   const sent = listOf(h.injected, 3935).slice(-1)[0];
   assert.equal(numOf(pfield(parseDeep(sent.body), 3)), learnedRid, 'direct 3935 recipeId');
   assert.equal(numOf(pfield(parseDeep(sent.body), 1)), 88005, 'direct 3935 stove guid from scene');
+  const stPend = h.dec.autoCookState;
+  assert.equal(stPend.directPending, true, 'directPending reflects cookAnywhere.pending while legacy autoCook.pending stays false');
+  assert.equal(stPend.pending, false, 'legacy autoCook.pending unused by direct mode');
 });
 
 test('autoGather plants (flowers/crops) use direct 3601 without learned 992 template', async (t) => {

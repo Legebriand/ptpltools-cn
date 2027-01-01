@@ -302,8 +302,8 @@ test('inline page script renders upstream features in Chinese using real state s
     captureLog: [{ at: now, ok: true, status: 'success', name: 'Redmoon', nameZh: '红月鳢', configId: 41008, rarity: 3, newSpecies: true, isFishKing: true, detail: 'cfg' }],
     captureCollection: { totalCaught: 5, speciesCount: 2, shinyCount: 1, fishKingCount: 1, bestRarity: 3 },
     autoCapture: { enabled: true, priority: 'fishking', depth: 3, effectiveDepth: 1, configLimit: 1, governorMs: 45, governBackoffMs: 120, captured: 5, skipCommon: true, skipOneStar: true },
-    autoEat: { enabled: true, staminaPoints: 10, staminaLimit: 40, food: { guid: '50001', configId: 2010027 }, foodInfo: { baseStrength: '40' }, knownFoods: 1, backoffMs: 300 },
-    autoCook: { enabled: true, learned: true, cmd: 3935, recipeId: 2110027, portionCount: 1, recipeData: { proficiency: 4 }, lastResult: { starLevel: 2, isPerfect: true, count: 1 }, missingIngredients: [{ configId: 1, name: 'Fish', nameZh: '鱼', have: 0, need: 1 }], completed: 3, attempts: 4, backoffMs: 500 },
+    autoEat: { enabled: true, staminaPoints: 10, staminaLimit: 40, food: { guid: '50001', configId: 2010027 }, foodInfo: { baseStrength: '40' }, nextFood: { guid: '50001', configId: 2010027 }, nextFoodInfo: { baseStrength: '40', nameZh: '清蒸鱼' }, nextFoodSource: 'bag-best-dish', knownFoods: 1, backoffMs: 300 },
+    autoCook: { enabled: true, selectedRecipeId: 2110027, selectedRecipeName: '清蒸鱼', selectedDishConfigId: 2010027, selectedDishInfo: { baseStrength: '40', nameZh: '清蒸鱼' }, selectedDishBagCount: 2, selectedApplianceZh: '灶台', sceneStoveFound: true, directPending: false, directLast: { ok: true, resultFoodConfigId: 2010027, foodConfigId: 2010027, resultCount: 1 }, completed: 3, attempts: 4, backoffMs: 500 },
     autoSell: { running: true, soldUnits: 10, totalUnits: 20, estimatedGold: 150, earnedGold: 100, backoffMs: 200 },
     debug: { enabled: true, logs: [], diagnostics: { issues: [] }, rateGovernor: { stats: { '1619': { until: now + 5000, backoffMs: 1000 } } }, protocolDrift: [{ cmdId: 1631, unknown: [99], count: 2 }], shadow: { checks: 3, mismatches: 1 }, injectionSchemaWarnings: 2 },
   };
@@ -334,7 +334,8 @@ test('inline page script renders upstream features in Chinese using real state s
   assert.ok(badgeTexts.includes('新物种') && badgeTexts.includes('金边'), 'badges rendered: ' + badgeTexts.join(','));
 
   const cookHtml = byId.get('autoCookState').innerHTML;
-  assert.ok(cookHtml.includes('缺料') && cookHtml.includes('上次'), 'cook detail rendered: ' + cookHtml);
+  assert.ok(cookHtml.includes('直连 3935') && cookHtml.includes('上次') && cookHtml.includes('已烹饪 3'), 'direct cook detail rendered: ' + cookHtml);
+  assert.equal(cookHtml.includes('cmd null'), false, 'no legacy template cmd null label');
 
   // separation: rarity column text + size star column + separate filters
   assert.ok(acText.includes('跳过普通品质'), 'skipCommon rendered as 跳过普通品质: ' + acText);

@@ -11208,6 +11208,22 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       const targetFoodConfigId = autoCook.outputConfigId !== null && autoCook.outputConfigId !== undefined
         ? Number(autoCook.outputConfigId)
         : null;
+      // Direct 3935 fields (selectedRecipeId is the only input the direct loop uses; legacy template fields kept for compat).
+      let selDishCfg = null;
+      let selName = null;
+      let selApplianceZh = null;
+      if (autoCook.selectedRecipeId !== null && autoCook.selectedRecipeId !== undefined) {
+        const selOff = findOfficialCookRecipe({ recipeId: Number(autoCook.selectedRecipeId) });
+        if (selOff) {
+          if (selOff.dishId) selDishCfg = Number(selOff.dishId);
+          selName = selOff.name || null;
+          selApplianceZh = selOff.appliance ? applianceLabel(selOff.appliance) : null;
+        }
+      }
+      let directLastInfo = null;
+      if (cookAnywhere.last) {
+        directLastInfo = foodInfo(cookAnywhere.last.resultFoodConfigId || cookAnywhere.last.foodConfigId) || null;
+      }
       const availByCfg = new Map();
       for (const it of itemBag.values()) {
         if (!it || it.count <= 0 || bagItemIsProtected(it)) continue;
@@ -11235,6 +11251,16 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         enabled: autoCook.enabled,
         intervalMs: autoCook.intervalMs,
         selectedRecipeId: autoCook.selectedRecipeId,
+        selectedRecipeName: selName,
+        selectedDishConfigId: selDishCfg,
+        selectedDishInfo: selDishCfg !== null ? foodInfo(selDishCfg) : null,
+        selectedDishBagCount: selDishCfg !== null ? cookFoodInBag(selDishCfg) : 0,
+        selectedApplianceZh: selApplianceZh,
+        sceneStoveFound: !!findCookStoveGuid(),
+        directPending: !!cookAnywhere.pending,
+        directPendingMs: cookAnywhere.pending ? Math.max(0, Date.now() - cookAnywhere.pending.at) : 0,
+        directLast: cookAnywhere.last || null,
+        directLastInfo,
         learnedRecipes: learnedCookRecipeList(),
         attempts: autoCook.attempts,
         completed: autoCook.completed,
