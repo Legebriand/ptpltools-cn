@@ -103,12 +103,7 @@ test('page HTTP boundaries validate JSON, auto-capture priority and dev decode i
   j = await r.json();
   assert.equal(j.shellGather.includeCorals, false, 'omitted includeCorals preserved');
   assert.equal(j.shellGather.catchSea, true, 'omitted catchSea preserved');
-  r = await post('/api/shell-gather', { batch990: 'yes' });
-  assert.equal(r.status, 400);
-  r = await post('/api/shell-gather', { batch990: false });
-  assert.equal(r.status, 200);
-  j = await r.json();
-  assert.equal(j.shellGather.batch990, false);
+  assert.equal('batch990' in j.shellGather, false, 'shell batch990 removed: single pickup only');
   r = await post('/api/mushroom-gather', { enabled: 1 });
   assert.equal(r.status, 400);
   r = await post('/api/mushroom-gather', { standoffM: 9 });

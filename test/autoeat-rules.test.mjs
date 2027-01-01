@@ -57,3 +57,26 @@ test('quickbar slot 0-2 packs still precede bag food, skipping gold when gold fl
   const eat = h.injected.filter((f) => f && f.cmdId === 1619).slice(-1)[0];
   assert.equal(fieldNum(eat.body, 1), 50201, 'gold item in slot0 skipped when gold flag off -> falls to bag dish');
 });
+
+test('autoEat fixedMode scans bag dishes and eats ONLY selected configId (mutually exclusive with quickbar auto scheme)', async (t) => {
+  const h = createHarness(t, {});
+  h.s2c(1634, bag1634([itemMsg(2010027, 50002), itemMsg(2010024, 50001)]));
+  h.s2c(3931, pbMessage(1, [pbVarint(1, 0), pbVarint(2, 50002)]));
+  setStamina(h, 2);
+  assert.equal(h.dec.autoEatState.fixedMode, false, 'fixed mode default off');
+  assert.ok(h.dec.autoEatState.bagFoodOptions.some((o) => o.configId === 2010024 && o.count === 5), 'bagFoodOptions scans bag dishes');
+  h.dec.setAutoEat({ enabled: true, threshold: 50, fixedMode: false });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 1619), 3000);
+  assert.equal(fieldNum(h.injected.filter((f) => f && f.cmdId === 1619)[0].body, 1), 50002, 'auto mode eats quickbar slot0');
+
+  const h2 = createHarness(t, {});
+  h2.s2c(1634, bag1634([itemMsg(2010027, 50002), itemMsg(2010024, 50001)]));
+  h2.s2c(3931, pbMessage(1, [pbVarint(1, 0), pbVarint(2, 50002)]));
+  setStamina(h2, 2);
+  h2.dec.setAutoEat({ enabled: true, threshold: 50, fixedMode: true, fixedConfigId: 2010024 });
+  assert.equal(h2.dec.autoEatState.fixedMode, true);
+  assert.equal(h2.dec.autoEatState.fixedConfigId, 2010024);
+  await waitFor(() => h2.injected.some((f) => f && f.cmdId === 1619), 3000);
+  assert.equal(fieldNum(h2.injected.filter((f) => f && f.cmdId === 1619)[0].body, 1), 50001, 'fixed mode ignores quickbar slot0 and eats chosen bag dish guid 50001');
+});
+

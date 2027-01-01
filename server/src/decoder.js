@@ -407,6 +407,8 @@ function emptyAutoEat() {
     useTemplateNext: false,
     useGoldFood: false,
     useEdibleIngredients: false,
+    fixedMode: false,
+    fixedConfigId: null,
   };
 }
 
@@ -959,9 +961,7 @@ export function createDecoder(options = {}) {
     includeCorals: true,
     teleport: true,
     catchSea: false,
-    batch990: true,
-    batch990Sent: 0,
-    rangeM: 120,
+        rangeM: 120,
     standoffM: 1.6,
     gatherRangeM: 4,
     settleMs: 350,
@@ -3010,6 +3010,20 @@ export function createDecoder(options = {}) {
     const fi = foodInfo(configId);
     return fi ? (Number(fi.baseStrength) || 0) : 0;
   };
+  const bagFoodOptionsList = () => {
+    const map = new Map();
+    for (const it of itemBag.values()) {
+      if (!it || it.count <= 0) continue;
+      const fi = foodInfo(it.configId);
+      if (!fi) continue;
+      const c = Number(it.configId);
+      const cur = map.get(c) || { configId: c, name: nameZhOf(c) || fi.name || ('料理 #' + c), strength: Number(fi.baseStrength) || 0, count: 0, gold: isGoldFoodConfig(c) };
+      cur.count += Number(it.count) || 0;
+      map.set(c, cur);
+    }
+    return [...map.values()].sort((a, b) => b.strength - a.strength || a.configId - b.configId);
+  };
+
   // Edible raw ingredients: fruit / vegetable / grain crops in official cook item table
   // (tags any_fruit / any_veg / any_grain; kind crop|forage). Excludes fish/meat/mushroom/flower.
   const EDIBLE_INGREDIENT_TAGS = ['any_fruit', 'any_veg', 'any_grain'];
@@ -3040,6 +3054,21 @@ export function createDecoder(options = {}) {
 
   const pickFoodCandidate = (now) => {
     const isBad = (g) => (badFoodUntil.get(String(g)) || 0) > now;
+    // Mutually exclusive fixed-dish mode: eat ONLY the selected dish configId from bag,
+    // bypassing quickbar 0-2 and highest-stamina auto selection. (Bag locks still honored.)
+    if (autoEat.fixedMode === true) {
+      const targetCfg = Number(autoEat.fixedConfigId);
+      if (!Number.isInteger(targetCfg) || targetCfg <= 0) return null;
+      let bestFixed = null;
+      for (const it of itemBag.values()) {
+        if (!it || Number(it.configId) !== targetCfg || it.count <= 0) continue;
+        if (bagItemIsProtected(it)) continue;
+        if (isBad(it.guid)) continue;
+        if (!bestFixed || (it.at || 0) > (bestFixed.at || 0)) bestFixed = it;
+      }
+      if (!bestFixed) return null;
+      return { guid: String(bestFixed.guid), configId: bestFixed.configId, at: bestFixed.at || 0, source: 'bag-fixed-dish' };
+    }
     // 1) Portable meal packs in quickbar slots 0 -> 1 -> 2 in order (Photon Silent Eat).
     for (let slotIdx = 0; slotIdx <= 2; slotIdx += 1) {
       const slot = quickFoodSlots.get(slotIdx);
@@ -4455,7 +4484,7 @@ export function createDecoder(options = {}) {
     }
     const pick = pickFoodCandidate(now);
     if (!pick) {
-      const msg = 'no food item in bag/quickbar slots 0-2 (eat/cook once to resync)';
+      const msg = autoEat.fixedMode ? '所选固定料理背包中暂无存货（请在下拉框重选或关闭固定料理模式）' : 'no food item in bag/quickbar slots 0-2 (eat/cook once to resync)';
       if (autoEat.lastError !== msg) { autoEat.lastError = msg; pushEvent('eat', msg); }
       autoEat.nextAt = now + 2000;
       ddecision('autoEat', 'no food candidate', `bag=${itemBag.size} quick=${quickFoodSlots.size}`);
@@ -6670,6 +6699,8 @@ const saveState = () => {
         autoEatThreshold: autoEat.threshold,
         autoEatUseGoldFood: autoEat.useGoldFood === true,
         autoEatUseEdibleIngredients: autoEat.useEdibleIngredients === true,
+        autoEatFixedMode: autoEat.fixedMode === true,
+        autoEatFixedConfigId: autoEat.fixedConfigId || null,
         autoCookEnabled: autoCook.enabled,
         autoCookIntervalMs: autoCook.intervalMs,
         autoCook: {
@@ -6736,7 +6767,6 @@ const saveState = () => {
           includeCorals: shellGather.includeCorals,
           teleport: shellGather.teleport,
           catchSea: shellGather.catchSea,
-          batch990: shellGather.batch990,
           rangeM: shellGather.rangeM,
           standoffM: shellGather.standoffM,
         },
@@ -6986,6 +7016,8 @@ const saveState = () => {
       if (Number.isFinite(Number(data.autoEatThreshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(data.autoEatThreshold)));
       if (typeof data.autoEatUseGoldFood === 'boolean') autoEat.useGoldFood = data.autoEatUseGoldFood;
       if (typeof data.autoEatUseEdibleIngredients === 'boolean') autoEat.useEdibleIngredients = data.autoEatUseEdibleIngredients;
+      if (typeof data.autoEatFixedMode === 'boolean') autoEat.fixedMode = data.autoEatFixedMode;
+      if (Number.isInteger(Number(data.autoEatFixedConfigId)) && Number(data.autoEatFixedConfigId) > 0) autoEat.fixedConfigId = Number(data.autoEatFixedConfigId);
       if (data.autoCookEnabled === true) autoCook.enabled = true;
       if (Number.isFinite(Number(data.autoCookIntervalMs))) {
         autoCook.intervalMs = Math.max(200, Math.min(15000, Math.round(Number(data.autoCookIntervalMs))));
@@ -7142,7 +7174,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           if (typeof sg.includeCorals === 'boolean') shellGather.includeCorals = sg.includeCorals;
           if (typeof sg.teleport === 'boolean') shellGather.teleport = sg.teleport;
           if (typeof sg.catchSea === 'boolean') shellGather.catchSea = sg.catchSea;
-          if (typeof sg.batch990 === 'boolean') shellGather.batch990 = sg.batch990;
           if (Number.isFinite(Number(sg.rangeM))) shellGather.rangeM = Math.max(1, Math.min(500, Number(sg.rangeM)));
           if (Number.isFinite(Number(sg.standoffM))) shellGather.standoffM = Math.max(0.8, Math.min(4, Number(sg.standoffM)));
         }
@@ -7595,7 +7626,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   const jobSendBatch990 = (nodes, now) => {
     if (!playerGuid || !nodes || !nodes.length) return false;
     if (now - (toolJob.lastPickAt || 0) < 350) return false;
-    const slice = nodes.slice(0, 16);
+    const slice = nodes.slice(0, 6);
     const packed = [];
     for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
     const r = injectCommand(990, pbBytes(1, Buffer.from(packed)));
@@ -9247,39 +9278,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return true;
   }
 
-  function shellGatherSendBatch990(picks, now) {
-    // Exact client BatchPickUpEntityReq layout: f1 = packed repeated varint guids only
-    // (captured live e.g. 0a0c b18703 b58703 bd8703 b98703 for 4 target guids).
-    const slice = picks.slice(0, 16);
-    const packed = [];
-    for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
-    const body = pbBytes(1, Buffer.from(packed));
-    const r = injectCommand(990, body);
-    if (!r) { shellGather.lastError = 'no injector for batch pickup 990'; return 0; }
-    const rpc = r.rpcId === undefined ? null : r.rpcId;
-    for (const n of slice) {
-      const key = String(n.guid);
-      shellGather.pendPick.set(key, { at: now, cmd: 990, rpcId: rpc, confirmed: false });
-      shellGatherNoteBackOff(key, 1400, now);
-    }
-    shellGather.attempts += slice.length;
-    shellGather.batch990Sent += 1;
-    dlog('gather', 'shell/coral batch pickup 990 guids=' + slice.length);
-    return slice.length;
-  }
-
   function shellGatherSendBatch(list, now) {
+    // Shells/coral spawn with minimum spacing: always pick up individually via 943 (sea via 125 in SendOne).
     let sent = 0;
-    if (shellGather.batch990) {
-      const picks = list.filter((n) => n.action === 'pick');
-      if (picks.length) sent += shellGatherSendBatch990(picks, now);
-    }
-    let singleSent = 0;
     for (const n of list) {
-      if (n.action !== 'pick' || !shellGather.batch990) {
-        if (singleSent >= shellGather.batchMax) continue;
-        if (shellGatherSendOne(n, now)) { sent += 1; singleSent += 1; }
-      }
+      if (sent >= shellGather.batchMax) break;
+      if (shellGatherSendOne(n, now)) sent += 1;
     }
     if (sent > 0) shellGather.nextAt = now + shellGather.intervalMs;
     else shellGather.nextAt = now + 250;
@@ -9506,8 +9510,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       includeCorals: shellGather.includeCorals,
       teleport: shellGather.teleport,
       catchSea: shellGather.catchSea,
-      batch990: shellGather.batch990,
-      batch990Sent: shellGather.batch990Sent,
       seaPaused,
       seaLive,
       rangeM: shellGather.rangeM,
@@ -9537,7 +9539,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (typeof opts.includeCorals === 'boolean') shellGather.includeCorals = opts.includeCorals;
     if (typeof opts.teleport === 'boolean') shellGather.teleport = opts.teleport;
     if (typeof opts.catchSea === 'boolean') shellGather.catchSea = opts.catchSea;
-    if (typeof opts.batch990 === 'boolean') shellGather.batch990 = opts.batch990;
     if (Number.isFinite(Number(opts.rangeM))) shellGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
     if (Number.isFinite(Number(opts.standoffM))) shellGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));
     if (Number.isFinite(Number(opts.gatherRangeM))) shellGather.gatherRangeM = Math.max(2, Math.min(10, Number(opts.gatherRangeM)));
@@ -9985,7 +9986,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
 
   function mushroomSendBatch(list, now) {
     if (mushroomGather.batch990 && !mushroomGather.use992Prefix) {
-      const keys = list.slice(0, 16).map((n) => String(n.guid));
+      const keys = list.slice(0, 6).map((n) => String(n.guid));
       for (const key of keys) mushroomNoteBackOff(key, 1400, now);
       if (mushroomSendBatch990Guids(keys, now)) { mushroomGather.nextAt = now + mushroomGather.intervalMs; return; }
     }
@@ -10030,7 +10031,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   }
 
   function mushroomSendBatch990Guids(guids, now) {
-    const slice = guids.map(String).slice(0, 16);
+    const slice = guids.map(String).slice(0, 6);
     if (!slice.length) return false;
     const packed = [];
     for (const g of slice) writeVarint(packed, BigInt(g));
@@ -10053,7 +10054,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       const due = [];
       for (const [key, p] of mushroomGather.pend.entries()) {
         if (p.stage === '992' && now - p.at >= mushroomGather.interactDelayMs) due.push(key);
-        if (due.length >= 16) break;
+        if (due.length >= 6) break;
       }
       if (due.length && mushroomSendBatch990Guids(due, now)) { /* merged into 990 */ }
     }
@@ -10390,7 +10391,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   }
 
   function lootSendBatch990(list, now) {
-    const slice = list.slice(0, 16);
+    const slice = list.slice(0, 6);
     if (!slice.length) return false;
     const packed = [];
     for (const n of slice) writeVarint(packed, BigInt(String(n.guid)));
@@ -11158,6 +11159,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         threshold: autoEat.threshold,
         useGoldFood: autoEat.useGoldFood === true,
         useEdibleIngredients: autoEat.useEdibleIngredients === true,
+        fixedMode: autoEat.fixedMode === true,
+        fixedConfigId: autoEat.fixedConfigId !== undefined ? autoEat.fixedConfigId : null,
+        bagFoodOptions: bagFoodOptionsList(),
         failCount: autoEat.failCount || 0,
         offUntil: autoEat.offUntil || 0,
         fed: autoEat.fed,
@@ -11948,10 +11952,21 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         lastError: autoWater.lastError,
       };
     },
-    setAutoEat({ enabled, threshold, useGoldFood, useEdibleIngredients } = {}) {
+    setAutoEat({ enabled, threshold, useGoldFood, useEdibleIngredients, fixedMode, fixedConfigId } = {}) {
       if (Number.isFinite(Number(threshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(threshold)));
       if (typeof useGoldFood === 'boolean') autoEat.useGoldFood = useGoldFood;
       if (typeof useEdibleIngredients === 'boolean') autoEat.useEdibleIngredients = useEdibleIngredients;
+      if (fixedConfigId !== undefined) {
+        const fc = Number(fixedConfigId);
+        autoEat.fixedConfigId = Number.isInteger(fc) && fc > 0 ? fc : null;
+      }
+      if (typeof fixedMode === 'boolean') autoEat.fixedMode = fixedMode;
+      if (autoEat.fixedMode && (autoEat.fixedConfigId === null || autoEat.fixedConfigId === undefined)) {
+        const opts = bagFoodOptionsList();
+        if (opts.length) autoEat.fixedConfigId = opts[0].configId;
+      }
+      autoEat.pendingUntil = 0; autoEat.pendingGuid = null; autoEat.preparedGuid = null;
+      stateDirty = true;
       if (typeof enabled === 'boolean') autoEat.enabled = enabled;
       if (autoEat.enabled) {
         autoEat.nextAt = 0; autoEat.lastError = null;

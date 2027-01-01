@@ -235,42 +235,6 @@ test('manual cmd 125 packets (capture, pit dig, shovel) are never learned as tem
   assert.equal(h.dec.autoCaptureState.hasTemplate, false);
 });
 
-test('batch990=true packs nearby shells into ONE cmd 990 with packed guids (never sea creatures) and confirms via 5017', (t) => {
-  const { h, framesAt } = setup(t);
-  spawnEntities(h, [
-    { guid: 7901, configId: 42014, type: 22, x: 1, z: 0 },
-    { guid: 7902, configId: 42016, type: 22, x: 1.5, z: 0 },
-    { guid: 7903, configId: 42017, type: 22, x: 2, z: 0 },
-    { guid: 7904, configId: 43014, type: 26, x: 1.2, z: 0 },
-  ]);
-  h.dec.setShellGather({ enabled: true, teleport: false, catchSea: true, batch990: true });
-  assert.ok(stepUntil(t, () => listOf(framesAt, 990).length >= 1, 1000), 'one 990 batch sent');
-  const f990 = listOf(framesAt, 990)[0];
-  const root990 = parseDeep(f990.frame.body);
-  assert.equal(root990.length, 1, '990 has only f1 field');
-  assert.equal(root990[0].f, 1);
-  assert.equal(root990[0].w, 2, '990 f1 is wire-2 packed varints');
-  // Decode packed varints from raw
-  const raw = root990[0].raw;
-  const ids = [];
-  let pos = 0;
-  while (pos < raw.length) {
-    let val = 0, shift = 1;
-    let b;
-    do { b = raw[pos]; pos += 1; val += (b & 0x7f) * shift; shift *= 128; } while (b & 0x80);
-    ids.push(val);
-  }
-  assert.deepEqual(ids.sort(), [7901, 7902, 7903], '990 contains exactly the 3 shell/coral guids, NOT shore creature 7904');
-  assert.equal(listOf(framesAt, 943).length, 0, 'no individual 943 sent for batch990 targets');
-  // Sea creature still hunted via its own 125
-  assert.ok(listOf(framesAt, 125).some((x) => numOf(pfield(parseDeep(x.frame.body), 3)) === 7904), 'sea creature hunted via 125');
-  // 5017 removes all 3 shells -> picked=3 counted individually from batch pending entries
-  rm5017(h, 7901, 7902, 7903);
-  assert.equal(h.dec.shellGatherState.picked, 3);
-  assert.equal(h.dec.shellGatherState.batch990Sent, 1);
-  assert.equal(h.dec.shellGatherState.timeouts, 0);
-});
-
 test('other players UIDs on 8967 and 10337 never trigger account reset or wipe playerGuid / gatherNodes', (t) => {
   const { h, framesAt } = setup(t);
   // Establish authoritative local uid via 108 (own player info f1)
