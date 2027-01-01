@@ -3444,7 +3444,7 @@ function drawRadarBaseLayers(ctx, data, toScreen, visBox) {
     nAny = true;
   }
   if (nAny) {
-    ctx.fillStyle = 'rgba(255, 253, 246, 0.16)'; ctx.fill();
+    ctx.fillStyle = 'rgba(204, 225, 188, 0.36)'; ctx.fill();
     ctx.strokeStyle = 'rgba(84, 116, 92, 0.30)'; ctx.lineWidth = visBox.lineWidth || 0.9; ctx.stroke();
   }
 }
