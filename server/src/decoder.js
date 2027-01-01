@@ -239,7 +239,8 @@ function rawFields(buf) {
 // the target objGUID (3) and at least one posInList Pos entry (14). Other tool
 // swings share cmd 125 but omit posInList, so never let them overwrite the
 // capture template.
-const SHELL_GATHER_IDS = new Set([42014, 42015, 42016, 42017, 42018]);
+// Includes 30050 (Broken Seashell 碎贝壳 loose ground entity, common on star islets, entity type 8) alongside 42014-42018 beach shell/coral nodes.
+const SHELL_GATHER_IDS = new Set([30050, 42014, 42015, 42016, 42017, 42018]);
 // Seasonal snowdrift entities: 30269/30270 (entityType 82) and 30271/30272 (entityType 6).
 // PetitPlanetServer proto/cmd/cmd_world.proto: 4325 WeatherActivitySnowdriftInteractReq
 // { snowdrift_guid = 1 } -> 4326 Rsp { retcode, snowdrift_guid, reward_item_list }.
