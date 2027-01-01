@@ -1488,8 +1488,9 @@ export function createDecoder(options = {}) {
   // creatureFromEntityData; trees/ores/plants/drops have empty creature kinds).
   const gatherNodeFromEntityData = (m, forceCategory = null) => {
     const guid = varintBigOf(pfield(m, 1));
-    const type = numOf(pfield(m, 2));
-    const configId = numOf(pfield(m, 3));
+    const prevNode = guid !== null ? gatherNodes.get(String(guid)) : null;
+    const type = numOf(pfield(m, 2)) ?? (prevNode ? prevNode.type : null);
+    const configId = numOf(pfield(m, 3)) ?? (prevNode ? prevNode.configId : null);
     if (guid === null || type === null || configId === null) return null;
     const cfg = resolveEntityCfg(configId, type);
     const kind = cfg ? cfg.kind : '';
@@ -1508,9 +1509,9 @@ export function createDecoder(options = {}) {
       type,
       name: cfg ? cfg.name : ('#' + configId),
       category,
-      x: pos ? pos.x : null,
-      y: pos ? pos.y : 0,
-      z: pos ? pos.z : null,
+      x: pos ? pos.x : (prevNode ? prevNode.x : null),
+      y: pos ? pos.y : (prevNode ? prevNode.y : 0),
+      z: pos ? pos.z : (prevNode ? prevNode.z : null),
       addedAt: Date.now(),
       sourceGuid: null,
       pickup: !!pfield(m, 21),
@@ -1588,13 +1589,6 @@ export function createDecoder(options = {}) {
         } else {
           const ackIdx = autoCapture.acks.findIndex((a) => a.guid === guid);
           if (ackIdx >= 0) checkCaptureConfirmed(autoCapture.acks[ackIdx].configId, autoCapture.acks.splice(ackIdx, 1)[0]);
-        }
-        if (autoWater.pending && autoWater.pending.guids.includes(guid)) {
-          autoWater.pending.guids = autoWater.pending.guids.filter((g) => g !== guid);
-          if (!autoWater.pending.guids.length) {
-            autoWater.watered += 1;
-            autoWater.pending = null;
-          }
         }
         // Gather nodes disappear through the same notify: a tree that broke,
         // a drop that was picked up, a plant that was harvested.
@@ -3194,6 +3188,12 @@ export function createDecoder(options = {}) {
         const rec = pfield(root, 1);
         const eid = rec && rec.m ? varintBigOf(pfield(rec.m, 1)) : null;
         if (eid !== null) toolJobOnEntityUpdate(String(eid));
+        // UpdateEntitiesNotify carries repeated EntityData in f1 (watering,
+        // harvesting, state deltas). Track plant flower_info updates too.
+        for (const wrap of pfields(root, 1)) {
+          if (!wrap.m) continue;
+          if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
+        }
       } catch { /* malformed 5016 */ }
       return;
     }
@@ -3403,28 +3403,30 @@ export function createDecoder(options = {}) {
       const looksLikeWater = reqE && reqE.m && pfield(reqE.m, 101);
       if (looksLikeWater || (autoWater.pending && (!reqE || !reqE.m))) {
         const pw = autoWater.pending;
-        if (pw) {
-          if (ret === 0) {
-            const nowW = Date.now();
-            autoWater.watered += pw.guids.length;
-            for (const g of pw.guids) {
-              const n = gatherNodes.get(g);
-              if (n) n.flower = { ...(n.flower || {}), watered: true };
-              autoWater.wateredGuids.set(g, nowW);
-            }
-            autoWater.pending = null;
-            autoWater.lastError = null;
-            autoWater.nextAt = Date.now() + autoWater.intervalMs;
-            stateDirty = true;
-            dlog('water', `watered ${pw.guids.length} flower(s) (rpc ${pw.rpcId})`, { guids: pw.guids, rpcId: pw.rpcId });
-            pushGatherLog({ ok: true, status: 'watered', name: `${pw.guids.length} flower(s)`, guid: '', detail: `watering accepted (rpc ${pw.rpcId})` });
-          } else {
-            autoWater.failed += 1;
-            autoWater.pending = null;
-            autoWater.nextAt = Date.now() + Math.max(600, autoWater.intervalMs * 2);
-            autoWater.lastError = `watering rejected (retcode ${ret})`;
-            pushGatherLog({ ok: false, status: 'water-failed', name: `${pw.guids.length} flower(s)`, guid: '', detail: autoWater.lastError });
+        if (ret === 0) {
+          const nowW = Date.now();
+          const paramE = reqE && reqE.m ? pfield(reqE.m, 101) : null;
+          const guids = paramE && paramE.m
+            ? readVarintList(paramE.m, 1).map((v) => String(v))
+            : (pw ? pw.guids.map(String) : []);
+          autoWater.watered += guids.length;
+          for (const g of guids) {
+            const n = gatherNodes.get(g);
+            if (n) n.flower = { ...(n.flower || {}), watered: true };
+            autoWater.wateredGuids.set(g, nowW);
           }
+          autoWater.pending = null;
+          autoWater.lastError = null;
+          autoWater.nextAt = Date.now() + autoWater.intervalMs;
+          stateDirty = true;
+          dlog('water', `watered ${guids.length} flower(s)${pw ? ' (auto)' : ' (manual)'}`, { guids });
+          pushGatherLog({ ok: true, status: 'watered', name: `${guids.length} flower(s)`, guid: '', detail: pw ? 'auto watering accepted' : 'manual watering observed' });
+        } else if (pw) {
+          autoWater.failed += 1;
+          autoWater.pending = null;
+          autoWater.nextAt = Date.now() + Math.max(600, autoWater.intervalMs * 2);
+          autoWater.lastError = `watering rejected (retcode ${ret})`;
+          pushGatherLog({ ok: false, status: 'water-failed', name: `${pw.guids.length} flower(s)`, guid: '', detail: autoWater.lastError });
         }
         return;
       }
@@ -6288,16 +6290,24 @@ export function createDecoder(options = {}) {
     if (now < autoWater.nextAt) { ddecision('autoWater', 'cooldown', `${autoWater.nextAt - now}ms`); return; }
     const targets = pickWaterTargets(now);
     if (!targets.length) { ddecision('autoWater', 'no unwatered flowers in range'); return; }
+    if (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number(semantic.staminaPoints) <= 0) {
+      autoWater.lastError = '体力不足，暂停自动浇水';
+      ddecision('autoWater', 'stamina depleted');
+      return;
+    }
+    const effTargets = (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number.isFinite(Number(semantic.staminaPoints)))
+      ? targets.slice(0, Math.max(1, Math.floor(Number(semantic.staminaPoints))))
+      : targets;
     if (typeof onInject !== 'function') { autoWater.lastError = 'no injector'; return; }
-    const body = buildWaterBody(targets.map((n) => n.guid), itemGuid);
+    const body = buildWaterBody(effTargets.map((n) => n.guid), itemGuid);
     const r = injectCommand(1619, body);
     if (!r) return;
     autoWater.attempts += 1;
-    autoWater.pending = { guids: targets.map((n) => n.guid), at: now, rpcId: r.rpcId };
+    autoWater.pending = { guids: effTargets.map((n) => n.guid), at: now, rpcId: r.rpcId };
     autoWater.nextAt = now + Math.max(120, autoWater.intervalMs || 350);
     autoWater.lastError = null;
-    dlog('water', `watering ${targets.length} flower(s) rpc=${r.rpcId}`, { guids: targets.map((n) => n.guid) });
-    ddecision('autoWater', 'sent', `${targets.length} target(s)`);
+    dlog('water', `watering ${effTargets.length} flower(s) rpc=${r.rpcId}`, { guids: effTargets.map((n) => n.guid) });
+    ddecision('autoWater', 'sent', `${effTargets.length} target(s)`);
   };
 
 
@@ -11463,9 +11473,13 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         rangeM: autoWater.rangeM,
         batch: autoWater.batch,
         intervalMs: autoWater.intervalMs,
-        learned: !!autoWater.itemGuid && !!autoWater.templateHex,
-        learnedAt: autoWater.learnedAt,
-        itemGuid: autoWater.itemGuid,
+        learned: false,
+        itemGuid: pickWateringCanGuid(),
+        itemConfigId: (() => {
+          const g = pickWateringCanGuid();
+          const it = g ? itemBag.get(String(g)) : null;
+          return it ? Number(it.configId) : null;
+        })(),
         attempts: autoWater.attempts,
         watered: autoWater.watered,
         failed: autoWater.failed,
