@@ -3260,7 +3260,7 @@ function renderFlowerPickShake(st) {
     if ($('shakeTreePickDrops')) $('shakeTreePickDrops').checked = sk.pickDrops !== false;
         if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
   }
-  if ($('shakeTreeLive')) $('shakeTreeLive').textContent = '可摇果树 ' + (sk.candidates || 0) + ' · 已摇 ' + (sk.shakes || sk.swingsSent || 0) + ' 击';
+  if ($('shakeTreeLive')) $('shakeTreeLive').textContent = '可摇果树 ' + (sk.candidates || 0) + ' · 已摇 ' + (sk.rounds || 0) + ' 轮';
   let stx = sk.enabled ? '已开启' : '已关闭';
   if (sk.rounds) stx += ' · 已摇 ' + sk.rounds + ' 棵轮次';
   if (sk.picked) stx += ' · 已捡果实 ' + sk.picked;

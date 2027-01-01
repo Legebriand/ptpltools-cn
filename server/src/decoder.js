@@ -6778,7 +6778,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
   const shakeCd = new Map();        // tree guid -> cooldown-until (10s like Photon shake_cd)
-  const shakeEmptyUntil = new Map();// tree guid -> until (backoff after a 0-drop round)
   const shakePendPick = new Map();  // drop guid -> { at } pending 943 ack (944)
   let shakeSession = null;          // per-tree shake session state machine
   const waterPickFailUntil = new Map();      // guid -> until (rejected/timeout flower backoff)
@@ -6978,7 +6977,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (!n || n.category !== 'tree') return false;
     if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
     if ((shakeCd.get(String(n.guid)) || 0) > now) return false;
-    if ((shakeEmptyUntil.get(String(n.guid)) || 0) > now) return false;
     if (shakeSession && String(shakeSession.guid) === String(n.guid)) return false;
     if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) return false;
     return true;
@@ -7030,6 +7028,26 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     stateDirty = true;
     return true;
   };
+  const shakeNearbyDropGuids = (s) => {
+    const out = [];
+    const pushIfDrop = (g) => {
+      const node = gatherNodes.get(String(g));
+      if (!node || node.category !== 'drop' || node.droppedByPlayer) return;
+      const k = String(g);
+      if (!out.includes(k)) out.push(k);
+    };
+    for (const g of s.drops || []) pushIfDrop(g);
+    const nearR = Math.max(6.5, Number(shakeTree.gatherRangeM) || 6.5);
+    for (const n of gatherNodes.values()) {
+      if (!n || n.category !== 'drop' || n.droppedByPlayer) continue;
+      if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
+      let near = false;
+      if (s.treePos && Math.hypot(Number(n.x) - Number(s.treePos.x), Number(n.z) - Number(s.treePos.z)) <= 8) near = true;
+      if (!near && playerPos && Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= nearR) near = true;
+      if (near) pushIfDrop(n.guid);
+    }
+    return out;
+  };
   const shakeAdvanceSession = (now) => {
     const s = shakeSession;
     if (!s || now < s.nextAt) return;
@@ -7057,14 +7075,13 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (s.stage === 'stop') {
       sendShakeStop994();
       shakeCd.set(String(s.guid), now + 10000);
-      if (!s.gotDrops) shakeEmptyUntil.set(String(s.guid), now + 45000);
       shakeTree.rounds += 1;
-      const queue = [];
-      for (const g of s.drops) if (gatherNodes.has(String(g)) && !queue.includes(String(g))) queue.push(String(g));
+      if (!s.attempted) s.attempted = [];
+      const queue = shakeNearbyDropGuids(s);
       if (shakeTree.pickDrops && queue.length) {
         s.queue = queue; s.stage = 'pick'; s.nextAt = now + 180; shakeTree.nextAt = s.nextAt;
       } else {
-        shakeSession = null; shakeTree.nextAt = now + 250;
+        s.queue = []; s.stage = 'drain'; s.drainUntil = now + 1400; s.nextAt = now + 300; shakeTree.nextAt = s.nextAt;
       }
       return;
     }
@@ -7072,9 +7089,11 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       while (s.queue.length && !gatherNodes.has(String(s.queue[0]))) s.queue.shift();
       if (shakePendPick.size >= 2) { s.nextAt = now + 150; shakeTree.nextAt = s.nextAt; return; }
       if (!s.queue.length) {
-        s.stage = 'drain'; s.drainUntil = now + 2500; s.nextAt = now + 120; shakeTree.nextAt = s.nextAt; return;
+        s.stage = 'drain'; s.drainUntil = now + 1400; s.nextAt = now + 150; shakeTree.nextAt = s.nextAt; return;
       }
+      if (!s.attempted) s.attempted = [];
       const g = String(s.queue.shift());
+      if (!s.attempted.includes(g)) s.attempted.push(g);
       const r = injectCommand(943, Buffer.concat([pbVarint(1, BigInt(g)), pbVarint(3, playerGuid)]));
       if (r) shakePendPick.set(g, { at: now });
       else { shakeTree.failed += 1; shakeTree.lastError = 'no injector for drop pickup'; }
@@ -7083,6 +7102,14 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       return;
     }
     if (s.stage === 'drain') {
+      if (shakeTree.pickDrops && now < s.drainUntil) {
+        if (!s.attempted) s.attempted = [];
+        const extra = shakeNearbyDropGuids(s).filter((g) => !s.attempted.includes(g) && !s.queue.includes(g));
+        if (extra.length) {
+          s.queue.push(...extra);
+          s.stage = 'pick'; s.nextAt = now + 60; shakeTree.nextAt = s.nextAt; return;
+        }
+      }
       if (!shakePendPick.size || now > s.drainUntil) {
         shakeSession = null; shakeTree.nextAt = now + 250;
       } else s.nextAt = now + 100;
@@ -7114,7 +7141,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const t = nearTrees[0];
       shakeSession = {
         stage: 'interact', guid: String(t.guid), treePos: { x: Number(t.x), y: Number(t.y) || 0, z: Number(t.z) },
-        swingIndex: 0, drops: [], gotDrops: 0, nextAt: now + 320, queue: [],
+        swingIndex: 0, drops: [], gotDrops: 0, nextAt: now + 320, queue: [], attempted: [],
       };
       shakeTree.nextAt = now + 320;
       const ok2614 = injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(t.guid))), pbVarint(2, SHAKE_INTERACT_TAG)]));
@@ -7162,12 +7189,20 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   };
   const shakeTreeView = () => {
     const now = Date.now();
-    let candidates = 0;
-    for (const n of gatherNodes.values()) if (shakeEligible(n, now) && playerPos && waterDist2d(n, playerPos) <= (shakeTree.rangeM || 120)) candidates += 1;
+    const center = shakeTree.seek && shakeTree.seek.originPos ? shakeTree.seek.originPos : playerPos;
+    const range = Number(shakeTree.rangeM) || 120;
+    let candidates = 0, readyCount = 0;
+    for (const n of gatherNodes.values()) {
+      if (!n || n.category !== 'tree' || n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
+      if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) continue;
+      if (!center || waterDist2d(n, center) > range) continue;
+      candidates += 1;
+      if (shakeEligible(n, now)) readyCount += 1;
+    }
     return {
       enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
       rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
-      candidates, rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
+      candidates, readyCount, rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
       failed: shakeTree.failed || 0, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
     };
   };
