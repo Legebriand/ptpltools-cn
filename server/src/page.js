@@ -1096,13 +1096,38 @@ const PAGE = `<!doctype html>
     </section>
     </div>
     <div class='page-panel' id='page-move' data-page='move'>
+    <section class='card' id='realTpCard' style='margin-bottom:12px'>
+      <div class='card-head'>
+        <img src='/ui/app-travel.png' alt=''>
+        <h2>真实传送</h2>
+        <span class='sub'>复刻 Photon 指定点传送</span>
+      </div>
+      <div class='sub'>通过 s2c 位移通知让游戏客户端自己真实瞬移并用原生移动包汇报坐标（不依赖传送石）。每次传送会自动记录原位，可在「生物雷达」页点「返回原位」回跳。</div>
+      <div class='row' style='flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px'>
+        <button type='button' class='btn primary' id='tpQuestBtn'>传送至任务</button>
+        <input type='text' id='tpSaveName' placeholder='点位名称（留空自动命名）' style='flex:1;min-width:130px;max-width:250px;padding:5px 10px;border:1px solid #d4c19c;border-radius:8px;font-size:12.5px;background:#fffdf6;color:var(--ink)'>
+        <button type='button' class='btn' id='tpSaveBtn'>保存当前点</button>
+        <button type='button' class='btn' id='tpRefreshListBtn'>刷新列表</button>
+      </div>
+      <div class='sub' id='tpRealNote' style='margin-top:6px'>传送至任务：按 Photon 逻辑找追踪任务的目标 NPC / 任务坐标点，落在目标旁 1.6m 站位；下方列表按距离排序。</div>
+      <div class='row' style='gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap'>
+        <div class='radar-chips' id='tpKindTabs' style='gap:6px'>
+          <button type='button' class='radar-chip on' id='tpTabSaved'>已保存</button>
+          <button type='button' class='radar-chip' id='tpTabPlayers'>玩家</button>
+          <button type='button' class='radar-chip' id='tpTabNpcs'>NPC</button>
+        </div>
+      </div>
+      <div class='ft-list' style='margin-top:8px'>
+        <table><thead><tr><th style='width:36%'>名称</th><th style='width:28%'>坐标 (x, z)</th><th class='num' style='width:14%'>距离</th><th style='width:22%'>操作</th></tr></thead><tbody id='realTpListBody'></tbody></table>
+      </div>
+    </section>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-travel.png' alt=''>
-        <h2>快速传送</h2>
+        <h2>官方传送石旅行</h2>
         <span class='sub' id='fastTravelCount'></span>
       </div>
-      <div class='sub'>在游戏内传送一次（地图/场景点位），这里会自动记录下来；重命名后即可一键传送。</div>
+      <div class='sub'>重放官方 902 传送包（非自由坐标瞬移）：在游戏内地图点击已解锁传送石传送一次会自动学习，重命名后可一键重放（同一点位有冷却）。</div>
       <div class='ft-list'>
         <table><thead><tr><th>名称</th><th class='num'>点位</th><th class='num'>场景</th><th class='num'>次数</th><th></th></tr></thead><tbody id='fastTravel'></tbody></table>
       </div>
@@ -1632,6 +1657,7 @@ function render(st) {
   renderLootPickup(st.lootPickup || {});
   renderCaptureLog(st.captureLog || [], st.captureCollection || null);
   renderFastTravel(st.fastTravel || { points: [] });
+  maybeFetchRealTpState();
   renderDailyClaim(st.dailyClaim);
   renderDailyStats(st.dailyStats || null);
   checkSpawnAlerts(st);
@@ -1894,6 +1920,144 @@ if ($('dailyStartBtn')) $('dailyStartBtn').addEventListener('click', () => {
   runDailyClaimRequest({ start: true, sources: keys });
 });
 if ($('dailyStopBtn')) $('dailyStopBtn').addEventListener('click', () => { runDailyClaimRequest({ stop: true }); });
+const realTpUi = { kind: 'saved', data: { saved: [], players: [], npcs: [] }, fetching: false, lastFetchAt: 0, busy: false, bound: false };
+function realTpDistToPlayer(x, z) {
+  const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+  const pl = st && st.radar ? st.radar.player : null;
+  if (!pl || pl.x === null || pl.z === null) return null;
+  return Math.hypot(Number(x) - Number(pl.x), Number(z) - Number(pl.z));
+}
+function realTpSetNote(msg, isErr) {
+  const note = $('tpRealNote');
+  if (!note) return;
+  note.textContent = msg;
+  note.style.color = isErr ? '#b91c1c' : '';
+}
+function renderRealTpList() {
+  const tabs = [['tpTabSaved', 'saved'], ['tpTabPlayers', 'player'], ['tpTabNpcs', 'npc']];
+  for (const pair of tabs) { const b = $(pair[0]); if (b) b.className = 'radar-chip' + (realTpUi.kind === pair[1] ? ' on' : ''); }
+  const box = $('realTpListBody');
+  if (!box) return;
+  box.innerHTML = '';
+  const data = realTpUi.data || { saved: [], players: [], npcs: [] };
+  const curScene = data.sceneId !== null && data.sceneId !== undefined ? Number(data.sceneId) : null;
+  const mkTd = (txt, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.textContent = txt; return td; };
+  const addRow = (item, nameTxt, distTxt, disabled, kind) => {
+    const tr = document.createElement('tr');
+    tr.appendChild(mkTd(nameTxt, ''));
+    tr.appendChild(mkTd(Number(item.x).toFixed(1) + ', ' + Number(item.z).toFixed(1), ''));
+    tr.appendChild(mkTd(distTxt, 'num'));
+    const act = document.createElement('td'); act.style.whiteSpace = 'nowrap';
+    const goB = document.createElement('button'); goB.type = 'button'; goB.className = 'btn'; goB.textContent = '传送';
+    goB.disabled = disabled || realTpUi.busy;
+    goB.addEventListener('click', (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); return realTpGo(kind, item.id, item.label || nameTxt); });
+    act.appendChild(goB);
+    if (kind === 'saved') {
+      const delB = document.createElement('button'); delB.type = 'button'; delB.className = 'btn'; delB.textContent = '删除'; delB.style.marginLeft = '6px';
+      delB.addEventListener('click', async (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        try {
+          const r = await post('/api/tp-tool/delete', { id: item.id });
+          if (r && Array.isArray(r.saved)) { realTpUi.data.saved = r.saved; renderRealTpList(); }
+          realTpSetNote('已删除点位「' + (item.label || '') + '」', false);
+        } catch (e) { realTpSetNote('删除失败：' + zhMsg((e && e.message) || String(e)), true); }
+      });
+      act.appendChild(delB);
+    }
+    tr.appendChild(act);
+    box.appendChild(tr);
+  };
+  if (realTpUi.kind === 'saved') {
+    const list = (data.saved || []).slice().reverse();
+    for (const p of list) {
+      const cross = p.sceneId !== null && p.sceneId !== undefined && curScene !== null && Number(p.sceneId) !== curScene;
+      let nm = p.label || '点位';
+      if (cross) nm += '（场景 ' + p.sceneId + '）';
+      const d = cross ? null : realTpDistToPlayer(p.x, p.z);
+      const distTxt = d === null ? '-' : d.toFixed(1) + 'm';
+      addRow(p, nm, distTxt, cross, 'saved');
+    }
+  } else if (realTpUi.kind === 'player') {
+    for (const p of (data.players || [])) { const d = realTpDistToPlayer(p.x, p.z); addRow(p, p.label || '玩家', d === null ? '-' : d.toFixed(1) + 'm', false, 'player'); }
+  } else {
+    for (const n of (data.npcs || [])) { const d = realTpDistToPlayer(n.x, n.z); addRow(n, n.label || 'NPC', d === null ? '-' : d.toFixed(1) + 'm', false, 'npc'); }
+  }
+  if (!box.children.length) {
+    const tr = document.createElement('tr'), td = document.createElement('td');
+    td.colSpan = 4;
+    if (realTpUi.kind === 'saved') td.textContent = '尚未保存点位——站在想记住的位置，点上方「保存当前点」即可';
+    else if (realTpUi.kind === 'player') td.textContent = '当前暂未发现在线其他玩家的坐标（有同岛玩家进入视野后自动出现）';
+    else td.textContent = '当前暂未收录到场景 NPC 坐标（进入新场景或重登后自动刷新）';
+    tr.appendChild(td); box.appendChild(tr);
+  }
+}
+async function fetchRealTpState(force) {
+  if (realTpUi.fetching) return;
+  if (!force && Date.now() - realTpUi.lastFetchAt < 2000) return;
+  realTpUi.fetching = true; realTpUi.lastFetchAt = Date.now();
+  try {
+    const res = await fetch('/api/tp-tool/state');
+    const d = await res.json();
+    if (d && typeof d === 'object') realTpUi.data = { saved: d.saved || [], players: d.players || [], npcs: d.npcs || [], sceneId: d.sceneId !== undefined ? d.sceneId : null };
+  } catch { /* keep last known list on transient error */ }
+  realTpUi.fetching = false;
+  renderRealTpList();
+}
+function maybeFetchRealTpState() {
+  const panel = $('page-move');
+  const onPage = panel && String(panel.className || '').indexOf('active') >= 0;
+  if (onPage) fetchRealTpState(false);
+}
+async function realTpGo(kind, id, label) {
+  if (realTpUi.busy) { realTpSetNote('上一次传送尚未完成，请稍候', true); return; }
+  realTpUi.busy = true; renderRealTpList();
+  realTpSetNote('正在传送至 ' + (label || '') + '...', false);
+  try {
+    const r = await post('/api/tp-tool/go', { kind, id: String(id) });
+    if (r && r.ok === false) throw new Error(r.error || '传送失败');
+    const t = r && r.target ? r.target : null;
+    realTpSetNote('已传送至 ' + (label || '目标点') + (t ? '（' + Number(t.x).toFixed(1) + ', ' + Number(t.z).toFixed(1) + '）' : ''), false);
+    fetchRealTpState(true);
+  } catch (e) {
+    realTpSetNote('传送失败：' + zhMsg((e && e.message) || String(e)), true);
+  }
+  realTpUi.busy = false; renderRealTpList();
+}
+function initRealTeleportCard() {
+  if (realTpUi.bound) return;
+  realTpUi.bound = true;
+  const bindTab = (id, kind) => { const b = $(id); if (b && b.addEventListener) b.addEventListener('click', () => { realTpUi.kind = kind; renderRealTpList(); fetchRealTpState(true); }); };
+  bindTab('tpTabSaved', 'saved'); bindTab('tpTabPlayers', 'player'); bindTab('tpTabNpcs', 'npc');
+  const qb = $('tpQuestBtn');
+  if (qb && qb.addEventListener) qb.addEventListener('click', async () => {
+    if (realTpUi.busy) return;
+    realTpUi.busy = true; qb.disabled = true;
+    realTpSetNote('正在定位追踪任务目标...', false);
+    try {
+      const r = await post('/api/tp-tool/quest', {});
+      const nm = r && r.quest && r.quest.name ? r.quest.name : (r && r.label ? r.label : '任务目标');
+      realTpSetNote('已传送至任务目标：' + nm + (r && r.quest && r.quest.via === 'position' ? '（任务坐标点）' : ''), false);
+    } catch (e) { realTpSetNote('任务传送失败：' + zhMsg((e && e.message) || String(e)), true); }
+    realTpUi.busy = false; qb.disabled = false;
+  });
+  const sb = $('tpSaveBtn');
+  if (sb && sb.addEventListener) sb.addEventListener('click', async () => {
+    const input = $('tpSaveName');
+    const label = input && input.value ? String(input.value) : '';
+    sb.disabled = true;
+    try {
+      const r = await post('/api/tp-tool/save', { label });
+      if (r && Array.isArray(r.saved)) { realTpUi.data.saved = r.saved; realTpUi.kind = 'saved'; renderRealTpList(); }
+      if (input) input.value = '';
+      realTpSetNote('已保存当前点：' + (r && r.point && r.point.label ? r.point.label : label), false);
+    } catch (e) { realTpSetNote('保存失败：' + zhMsg((e && e.message) || String(e)), true); }
+    sb.disabled = false;
+  });
+  const rb = $('tpRefreshListBtn');
+  if (rb && rb.addEventListener) rb.addEventListener('click', () => { fetchRealTpState(true).then(() => realTpSetNote('列表已刷新', false)); });
+  renderRealTpList();
+}
+
 function renderFastTravel(ft) {
   const tb = $('fastTravel');
   if (!tb) return;
@@ -4156,9 +4320,10 @@ function initPlanarRadar() {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
 }
 globalThis.__autoEatDishTest = { syncAutoEatFixedDish, saveAutoEat };
-globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, drawRadarBaseLayers, baseMap: radarBaseMap, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, radarRenderCatChips, radarPointEspCat, RADAR_ESP_CATS, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
+globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, drawRadarBaseLayers, baseMap: radarBaseMap, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, radarRenderCatChips, radarPointEspCat, RADAR_ESP_CATS, realTpUi, renderRealTpList, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
 
 bindNewFeatureEvents();
+initRealTeleportCard();
 bindLockProtectionEvents();
 renderSoundState();
 loadOfficialCookRecipes();
@@ -4918,6 +5083,42 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const rateGovernor = decoder?.getRateGovernor ? decoder.getRateGovernor() : null;
       const dbg = decoder?.debugState || {};
       json(200, { protocolDrift: drift, rateGovernor, shadow: dbg.shadow || null, injectionSchemaWarnings: dbg.injectionSchemaWarnings || 0 });
+      return;
+    }
+    if (url.pathname === '/api/tp-tool/state' && req.method === 'GET') {
+      const st = decoder && decoder.getTeleportToolState ? decoder.getTeleportToolState() : { sceneId: null, saved: [], players: [], npcs: [], tracking: null, lastQuest: null };
+      json(200, st);
+      return;
+    }
+    if (url.pathname === '/api/tp-tool/save' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!decoder || !decoder.saveCurrentTeleportPoint) { json(503, { ok: false, error: '解码器未就绪' }); return; }
+      const r = decoder.saveCurrentTeleportPoint(body.label);
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '保存失败' });
+      return;
+    }
+    if (url.pathname === '/api/tp-tool/delete' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!decoder || !decoder.deleteTeleportPoint) { json(503, { ok: false, error: '解码器未就绪' }); return; }
+      const r = decoder.deleteTeleportPoint(body.id);
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '删除失败' });
+      return;
+    }
+    if (url.pathname === '/api/tp-tool/go' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const kind = String(body.kind || '');
+      if (!['saved', 'player', 'npc'].includes(kind)) throw badRequest('kind 必须是 saved、player 或 npc');
+      if (!decoder) { json(503, { ok: false, error: '解码器未就绪' }); return; }
+      let r = null;
+      if (kind === 'saved') r = decoder.teleportToSavedPoint(body.id);
+      else r = decoder.teleportToEntityTarget(kind, body.id);
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '传送失败' });
+      return;
+    }
+    if (url.pathname === '/api/tp-tool/quest' && req.method === 'POST') {
+      if (!decoder || !decoder.teleportToQuestTarget) { json(503, { ok: false, error: '解码器未就绪' }); return; }
+      const r = decoder.teleportToQuestTarget();
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '传送至任务失败' });
       return;
     }
     if (url.pathname === '/api/dev/inject-s2c') {
