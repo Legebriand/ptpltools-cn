@@ -44,9 +44,15 @@ test('watering counts manual 1620 acks from echoed target list and updates flowe
   assert.equal(h.dec.autoWaterState.candidates, 1);
   h.s2c(1620, Buffer.concat([pbVarint(1, 601), pbMessage(2, [waterReq(2308, [7003])])]));
   assert.equal(h.dec.autoWaterState.watered, 2, 'rejected water not counted');
-  assert.equal(h.dec.autoWaterState.candidates, 1, 'rejected flower remains unwatered candidate');
-  // 5016 UpdateEntitiesNotify with partial EntityData (only guid + f64) marks 7003 watered.
-  h.s2c(5016, pbMessage(1, [flowerEntity(7003, true, false)]));
+  assert.equal(h.dec.autoWaterState.candidates, 0, 'recently rejected flower excluded during short cooldown');
+  // retcode 628 (already watered) marks flower watered without counting a failure.
+  const fBefore = h.dec.autoWaterState.failed;
+  h.s2c(1620, Buffer.concat([pbVarint(1, 628), pbMessage(2, [waterReq(2308, [7003])])]));
+  assert.equal(h.dec.autoWaterState.failed, fBefore, 'already-watered 628 does not increment failed');
+  // 5016 UpdateEntitiesNotify with partial EntityData (only guid + f64) marks a fresh flower watered.
+  h.s2c(5018, pbMessage(1, [flowerEntity(7004, false)]));
+  assert.equal(h.dec.autoWaterState.candidates, 1);
+  h.s2c(5016, pbMessage(1, [flowerEntity(7004, true, false)]));
   assert.equal(h.dec.autoWaterState.candidates, 0, '5016 flower_info update marks partial entity watered');
 });
 
