@@ -2441,44 +2441,29 @@ function renderAuto(st) {
   }
   syncAutoCookRecipeSelect(ak);
   let k = ak.enabled ? '已开启' : '已关闭';
-  if (ak.learned || ak.selectedRecipeId) {
-    const recipeLabel = foodChipHtml(ak.recipeInfo, ak.selectedRecipeId || ak.recipeId) || escHtml(ak.selectedRecipeName || ak.selectedRecipeId || ak.recipeId);
-    k += ' · 菜谱 ' + recipeLabel + (ak.cmd ? ' · cmd ' + escHtml(ak.cmd) : '');
-    k += ' · 每轮 ' + (ak.portionCount || 1) + ' 份';
-    k += ' · 食材 ' + (ak.ingredientCount || 0) + ' 种';
-    if (ak.targetFoodConfigId) {
-      const mealLabel = foodChipHtml(ak.mealInfo, ak.targetFoodConfigId) || escHtml(ak.targetFoodConfigId);
-      k += ' · 料理 ' + mealLabel + '（背包 ' + (ak.bagFoodCount || 0) + '）';
+  k += ' · 直连 3935';
+  if (ak.selectedRecipeId) {
+    const selRec = Array.isArray(ak.learnedRecipes) ? ak.learnedRecipes.find((r) => Number(r.recipeId) === Number(ak.selectedRecipeId)) : null;
+    const recipeLabel = foodChipHtml(ak.selectedDishInfo, ak.selectedDishConfigId || ak.selectedRecipeId) || escHtml(ak.selectedRecipeName || ('菜谱 #' + ak.selectedRecipeId));
+    k += ' · 菜谱 ' + recipeLabel;
+    if (ak.selectedApplianceZh) k += '（' + escHtml(ak.selectedApplianceZh) + '）';
+    if (ak.selectedDishConfigId) {
+      k += ' · 料理（背包 ' + (ak.selectedDishBagCount || 0) + '）';
     }
-    if (ak.sceneId && ak.currentSceneId && ak.sceneId !== ak.currentSceneId) {
-      k += ' · 等待前往灶台所在场景 ' + escHtml(ak.sceneId);
-    } else if (ak.stoveDistance !== null && ak.stoveDistance !== undefined && ak.stoveDistance > 15) {
-      k += ' · 请靠近灶台（当前 ' + ak.stoveDistance + 'm）';
-    }
-    if (ak.recipeData && ak.recipeData.isFullyProficient) k += ' · 已精通';
-    else if (ak.recipeData && ak.recipeData.proficiency) k += ' · 熟练 ' + escHtml(ak.recipeData.proficiency);
-    if (Array.isArray(ak.missingIngredients) && ak.missingIngredients.length) {
-      const miss = ak.missingIngredients.slice(0, 3).map((m) => escHtml(m.nameZh || m.name) + ' ' + m.have + '/' + m.need);
-      k += ' · 缺料 ' + miss.join('、');
-    }
-    if (ak.lastResult) {
-      const lr = ak.lastResult;
-      let rt = '上次';
-      if (lr.starLevel) rt += ' ' + starsText(lr.starLevel);
-      if (lr.isPerfect) rt += ' 完美';
-      else if (lr.isGreatSuccess) rt += ' 佳作';
-      if (lr.isFirstTime) rt += ' 首次';
-      if (lr.count) rt += ' ×' + lr.count;
-      k += ' · ' + escHtml(rt);
-    }
-    k += ' · 已烹饪 ' + (ak.completed || 0);
-    if (ak.attempts) k += ' / 尝试 ' + ak.attempts;
-    if (ak.pending) k += ' · 烹饪中 ' + (ak.pendingMs || 0) + 'ms';
-    if (ak.backoffMs > 0) k += ' · 退避 ' + ak.backoffMs + 'ms';
-    if (ak.failures) k += ' · 失败 ' + ak.failures;
+    if (selRec && selRec.proficiency) k += ' · 熟练 ' + escHtml(selRec.proficiency);
+    if (ak.enabled && !ak.sceneStoveFound) k += ' · 当前场景未找到烹饪台（10261）';
   } else {
     k += ' · 请在下拉框选择已学会菜谱（未显示时先进入游戏等待服务器下发菜谱列表）';
   }
+  if (ak.directPending) k += ' · 烹饪中 ' + (ak.directPendingMs || 0) + 'ms';
+  if (ak.directLast && ak.directLast.ok) {
+    const dl = ak.directLast;
+    const dlCfg = dl.resultFoodConfigId || dl.foodConfigId;
+    const dlLabel = foodChipHtml(ak.directLastInfo, dlCfg) || ('料理 #' + escHtml(dlCfg || ''));
+    k += ' · 上次 ' + dlLabel + ' ×' + (dl.resultCount || dl.quantity || 1);
+  }
+  k += ' · 已烹饪 ' + (ak.completed || 0) + ' · 尝试 ' + (ak.attempts || 0);
+  if (ak.backoffMs > 0) k += ' · 退避 ' + ak.backoffMs + 'ms';
   if (ak.lastError) k += ' · ' + escHtml(zhMsg(ak.lastError));
   setHtmlIfChanged($('autoCookState'), k);
 
