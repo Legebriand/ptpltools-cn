@@ -211,3 +211,27 @@ test('createTerrainCache.basemap merges BTID rows into rects, exports navmesh ri
     assert.equal(tc.basemap(), bm, 'repeated calls return cached payload object for same scene entry');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('getRadar player coords follow live cmd 150 movement reports instead of stale entity-table snapshot', (t) => {
+  const tmp = fs.mkdtempSync(path.join(process.cwd(), '.tmp-radar-pos-'));
+  t.after(() => { fs.rmSync(tmp, { recursive: true, force: true }); });
+  const stateFile = path.join(tmp, 'state.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ playerUid: 777, playerGuid: '88001', playerPos: { x: 50, y: 1, z: 50 } }), 'utf8');
+  const h = createHarness(t, { stateFile });
+  // cmd 10327 entity sync: sets uid=777, stale entity snapshot position (31, 1, 35) and links playerEntityId
+  const syncBody = Buffer.concat([
+    pbVarint(1, 88001),
+    pbMessage(3, [pbVarint(3, 777)]),
+    pbMessage(11, [pbMessage(100, [pbMessage(1, [pbVarint(1, 31), pbVarint(2, 1), pbVarint(3, 35)])])]),
+  ]);
+  h.s2c(10327, syncBody);
+  assert.equal(h.dec.getRadar().player.x, 31, 'before any cmd 150 move report, radar falls back to entity snapshot');
+
+  // Real client cmd 150 movement reports update radar immediately despite stale entity row
+  h.c2s(150, moveBody(12.5, 1.2, 8.5, 88001n));
+  assert.equal(Number(h.dec.getRadar().player.x.toFixed(2)), 12.5, 'first move report updates radar x immediately (not overwritten by pe.x=31)');
+  assert.equal(Number(h.dec.getRadar().player.z.toFixed(2)), 8.5, 'first move report updates radar z immediately');
+  h.c2s(150, moveBody(25.25, 0.5, -14.75, 88001n));
+  assert.equal(Number(h.dec.getRadar().player.x.toFixed(2)), 25.25, 'second move report updates radar x (does not freeze at old spot)');
+  assert.equal(Number(h.dec.getRadar().player.z.toFixed(2)), -14.75, 'second move report updates radar z');
+});
