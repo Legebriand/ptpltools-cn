@@ -8997,7 +8997,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
   const meteoriteDig = {
     active: false, phase: 'idle', targets: [], doneGuids: new Set(), target: null,
-    rangeM: 120, gatherRangeM: 4, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0, fillPit: false,
+    rangeM: 120, gatherRangeM: 4, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0, fillPit: false, fillProtocolVerified: false,
     stats: meteoriteStats(), realPos: null, serverPos: null, pend: null,
     nextAt: 0, startedAt: 0, lastRun: null, lastError: null, lastRet: null,
   };
@@ -9087,6 +9087,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       settleMs: active ? meteoriteDig.settleMs : 350,
       teleport: active ? meteoriteDig.teleport : true,
       fillPit: meteoriteDig.fillPit === true,
+      fillNote: meteoriteDig.fillPit && !meteoriteDig.fillProtocolVerified ? '填坑协议待校准：914 实测只重建土坑而非填平，已暂停发送待抓手动包' : '',
       pitsFilled: stats.pitsFilled || 0,
       fillFailed: stats.fillFailed || 0,
       target,
@@ -9131,6 +9132,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     meteoriteDig.settleMs = settleMs;
     meteoriteDig.teleport = teleport;
     if (typeof opts.fillPit === 'boolean') meteoriteDig.fillPit = opts.fillPit;
+    if (opts.fillProtocolVerified === true) meteoriteDig.fillProtocolVerified = true;
     meteoriteDig.maxTargets = maxTargets;
     meteoriteDig.stats = meteoriteStats();
     meteoriteDig.active = true;
@@ -9174,6 +9176,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     } catch { /* malformed 5017 */ }
   }
   const meteoriteTryStartFillNear = (cx, cz, maxDist, now) => {
+    // 线上日志已证实：对 10201 发 914 后服务端 5017 删旧坑并 5018 原样重建同 config 的新坑，并非填平。
+    // 在拿到客户端手动填坑真包前默认不发送该候选包，避免假填坑与反复重建坑。
+    if (!meteoriteDig.fillProtocolVerified) return false;
     if (!meteoriteDig.fillPit || !Number.isFinite(Number(cx)) || !Number.isFinite(Number(cz))) return false;
     let best = null, bd = Infinity;
     for (const p of meteoritePits.values()) {
