@@ -159,10 +159,47 @@ const PAGE = `<!doctype html>
     margin: 0 auto;
     padding: 18px 20px 32px;
     display: grid;
-    grid-template-columns: minmax(350px, 470px) minmax(0, 1fr);
+    grid-template-columns: 148px minmax(360px, 560px) minmax(0, 1fr);
     gap: 18px;
     align-items: start;
   }
+  .page-nav {
+    position: sticky;
+    top: 14px;
+    background: var(--paper-2);
+    border: 2px solid var(--brown);
+    border-radius: 18px;
+    box-shadow: 4px 4px 0 var(--shadow);
+    padding: 10px 8px 12px;
+  }
+  .nav-group + .nav-group { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cdb992; }
+  .nav-group-title {
+    padding: 2px 8px 4px;
+    font-size: 10.5px;
+    font-weight: 800;
+    letter-spacing: .06em;
+    color: var(--ink-soft);
+  }
+  .nav-item {
+    display: block;
+    width: 100%;
+    margin-top: 2px;
+    padding: 6px 8px 6px 10px;
+    border: 0;
+    border-left: 3px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 700;
+    text-align: left;
+    cursor: pointer;
+  }
+  .nav-item:hover { background: var(--paper-3); }
+  .nav-item.active { background: #f7e3c3; border-left-color: #c86a2a; color: var(--brown); }
+  .page-panel { display: none; }
+  .page-panel.active { display: block; }
   .col { min-width: 0; }
   .card {
     background: var(--paper-2);
@@ -453,8 +490,15 @@ const PAGE = `<!doctype html>
 .rarity-3 { color: #c79316; font-weight: 700; }
 .size-star { color: #2f6f73; font-weight: 700; }
 .btn.row-btn { padding: 3px 8px; font-size: 12px; border-radius: 7px; width: auto; }
+  @media (max-width: 1180px) {
+    main { grid-template-columns: 148px minmax(0, 1fr); }
+    .radar-col { grid-column: 1 / -1; }
+  }
   @media (max-width: 980px) {
     main { grid-template-columns: 1fr; }
+    .radar-col { grid-column: auto; }
+    .page-nav { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; }
+    .nav-group + .nav-group { margin-top: 0; padding-top: 0; border-top: 0; }
     .postcard { display: none; }
     .top-right { margin-left: 0; }
   }
@@ -508,12 +552,39 @@ const PAGE = `<!doctype html>
   </div>
 </div>
 <main>
-  <div class='col'>
-    <section class='card'>
-      <div class='card-head'>
-        <img src='/ui/app-automation.png' alt=''>
-        <h2>自动化</h2>
-      </div>
+  <nav class='page-nav' id='pageNav' aria-label='功能页签'>
+    <div class='nav-group'>
+      <div class='nav-group-title'>自动化</div>
+      <button class='nav-item active' id='nav-collect' type='button'>采集</button>
+      <button class='nav-item' id='nav-routes' type='button'>路线</button>
+      <button class='nav-item' id='nav-cook' type='button'>烹饪</button>
+      <button class='nav-item' id='nav-bag' type='button'>背包与礼物</button>
+      <button class='nav-item' id='nav-daily' type='button'>NPC与每日</button>
+    </div>
+    <div class='nav-group'>
+      <div class='nav-group-title'>角色</div>
+      <button class='nav-item' id='nav-move' type='button'>移动与传送</button>
+      <button class='nav-item' id='nav-outfit' type='button'>换装</button>
+      <button class='nav-item' id='nav-qol' type='button'>便捷工具</button>
+    </div>
+    <div class='nav-group'>
+      <div class='nav-group-title'>世界</div>
+      <button class='nav-item' id='nav-esp' type='button'>透视 ESP</button>
+      <button class='nav-item' id='nav-camera' type='button'>镜头与世界</button>
+      <button class='nav-item' id='nav-building' type='button'>建造</button>
+    </div>
+    <div class='nav-group'>
+      <div class='nav-group-title'>系统</div>
+      <button class='nav-item' id='nav-settings' type='button'>系统设置</button>
+    </div>
+  </nav>
+  <div class='col page-panels' id='pagePanels'>
+    <div class='page-panel active' id='page-collect' data-page='collect'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <h2>采集</h2>
+        </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-creature.webp' alt=''>
@@ -642,7 +713,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='starEventsStateText'>已关闭</div>
       </div>
-
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
@@ -677,7 +747,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='shellGatherStateText'>已关闭</div>
       </div>
-
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
@@ -709,7 +778,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
       </div>
-
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
@@ -739,6 +807,24 @@ const PAGE = `<!doctype html>
           </label>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-cook.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动进食</strong>
+            <span>自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>力气 ≤
+            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
+          </label>
+          <span class='sub' style='margin:0'>时进食</span>
+        </div>
+        <div class='sub' id='autoEatState'>已关闭</div>
+      </div>
       </div>
       <div class='tool' style='display:none'>
         <div class='tool-head'>
@@ -783,16 +869,30 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='rapidSyncState'>已关闭</div>
       </div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-routes' data-page='routes'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-guide.webp' alt=''>
+          <h2>路线</h2>
+        </div>
+        <div class='sub'>Photon 的「路线」页用于自动寻路与步行路线录制；本工具当前没有对应功能卡片。</div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-cook' data-page='cook'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-cook.webp' alt=''>
+          <h2>烹饪</h2>
+        </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
-            <strong>自动料理</strong>
-            <span>自动烹饪保持料理库存；自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
+            <strong>自动烹饪</strong>
+            <span>保持常备料理库存；支持已学菜谱自动烹饪与官方配方快捷下锅</span>
           </div>
-        </div>
-        <div class='row' style='justify-content:space-between;align-items:center'>
-          <strong>自动烹饪</strong>
           <label class='switch'><input type='checkbox' id='autoCook'><span class='slider'></span></label>
         </div>
         <div class='row'>
@@ -825,36 +925,58 @@ const PAGE = `<!doctype html>
           </div>
           <div class='sub' id='cookOfficialState' style='margin-top:4px'>官方配方加载中…</div>
         </div>
-        <div class='row' style='justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px dashed #cdb992'>
-          <strong>自动进食</strong>
-          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>力气 ≤
-            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
-          </label>
-          <span class='sub' style='margin:0'>时进食</span>
-        </div>
-        <div class='sub' id='autoEatState'>已关闭</div>
       </div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-bag' data-page='bag'>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-island.webp' alt=''>
+        <h2>自动出售</h2>
+        <span class='sub' id='autoSellState'>就绪</span>
+      </div>
+      <div class='sub'>出售背包中所有可出售的生物（鱼类/赶海与贝类/昆虫），每批最多 99 只；保留作物、料理与工具；包含焕彩个体</div>
+      <div class='row'>
+        <button class='btn coral' id='autoSellAllBtn'>一键出售生物（每批 99）</button>
+      </div>
+      <div class='row' style='align-items:center;gap:8px;flex-wrap:wrap'>
+        <label style='display:inline-flex;align-items:center;gap:6px;font-size:13px'><input type='checkbox' id='autoSellPeriodic'> 定时自动出售，每</label>
+        <select id='autoSellPeriodicHours' style='padding:4px 6px;border:2px solid #d4c19c;border-radius:8px;background:#fffdf6;color:var(--ink);font:inherit;font-size:13px'>
+          <option value='1'>1</option><option value='2'>2</option><option value='3'>3</option><option value='4'>4</option><option value='5'>5</option>
+          <option value='6'>6</option><option value='7'>7</option><option value='8'>8</option><option value='9'>9</option><option value='10'>10</option>
+        </select>
+        <span class='sub' style='margin:0'>小时一次</span>
+      </div>
+      <div class='sub' id='autoSellPeriodicState'></div>
+      <div class='sub' id='autoSellDetail'></div>
     </section>
     <section class='card'>
       <div class='card-head'>
-        <img src='/ui/app-creature.webp' alt=''>
-        <h2>每日捕获统计</h2>
-        <span class='sub' id='dailyStatDateText'>本地持久保存</span>
+        <img src='/ui/app-island.webp' alt=''>
+        <h2>锁定保护（防误吃/误煮/误卖）</h2>
+        <span class='sub'>本地清单持久保存</span>
       </div>
-      <div class='sub'>记录雷达确认的捕获与 125 攻击次数，跨重启按天保留（存于本地 server/daily-stats.json，不上传）。</div>
-      <div class='sub' id='dailyStatToday' style='margin-top:8px'>今日：加载中…</div>
-      <div class='sub' id='dailyStatTotal' style='margin-top:4px'>累计：-</div>
-      <div class='row' style='gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap'>
-        <input type='date' id='dailyStatDate'>
-        <button class='btn cream' id='dailyStatQueryBtn' type='button'>查询日期</button>
+      <div class='sub'>游戏内的背包锁定只存在客户端内存中、不随网络背包包下发（已在官方协议 1,949 命令/3,839 消息中核实无对应字段），因此这里使用本工具的本地独立锁定清单：锁定的物品 ID 或具体堆叠 GUID 不会被自动吃、自动煮、自动出售。清单保存在本地缓存，重启不丢。</div>
+      <div class='row' style='margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center'>
+        <label class='field' style='flex:1;min-width:220px'>当前背包物品
+          <select id='lockBagSelect'></select>
+        </label>
       </div>
-      <div class='sub' id='dailyStatSelected' style='margin-top:6px'>-</div>
-      <div class='sub' id='dailyStatSpecies' style='margin-top:6px'></div>
-      <div class='sub' id='dailyStatRecent' style='margin-top:6px'></div>
+      <div class='row' style='margin-top:6px;flex-wrap:wrap;gap:6px'>
+        <button class='btn' id='lockByCfgBtn' type='button'>锁此物品(整个ID)</button>
+        <button class='btn cream' id='lockByGuidBtn' type='button'>只锁这一堆</button>
+        <button class='btn cream' id='lockRefreshBtn' type='button'>刷新背包/清单</button>
+        <button class='btn coral' id='lockClearAllBtn' type='button'>清空本地锁定</button>
+      </div>
+      <div class='row' style='margin-top:6px;gap:6px'>
+        <input type='text' id='lockManualInput' placeholder='手动输入物品configId或堆叠GUID' style='flex:1'>
+        <button class='btn' id='lockManualBtn' type='button'>按输入锁定</button>
+      </div>
+      <div class='sub' id='lockStateText' style='margin-top:8px'>尚未加载锁定清单</div>
+      <div class='row' id='lockChips' style='flex-wrap:wrap;gap:6px;margin-top:4px'></div>
     </section>
+    </div>
+    <div class='page-panel' id='page-daily' data-page='daily'>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-season.webp' alt=''>
@@ -883,53 +1005,8 @@ const PAGE = `<!doctype html>
       </div>
       <div class='sub' id='dailyResults' style='margin-top:8px'></div>
     </section>
-    <section class='card'>
-      <div class='card-head'>
-        <img src='/ui/app-island.webp' alt=''>
-        <h2>自动出售</h2>
-        <span class='sub' id='autoSellState'>就绪</span>
-      </div>
-      <div class='sub'>出售背包中所有可出售的生物（鱼类/赶海与贝类/昆虫），每批最多 99 只；保留作物、料理与工具；包含焕彩个体</div>
-      <div class='row'>
-        <button class='btn coral' id='autoSellAllBtn'>一键出售生物（每批 99）</button>
-      </div>
-      <div class='row' style='align-items:center;gap:8px;flex-wrap:wrap'>
-        <label style='display:inline-flex;align-items:center;gap:6px;font-size:13px'><input type='checkbox' id='autoSellPeriodic'> 定时自动出售，每</label>
-        <select id='autoSellPeriodicHours' style='padding:4px 6px;border:2px solid #d4c19c;border-radius:8px;background:#fffdf6;color:var(--ink);font:inherit;font-size:13px'>
-          <option value='1'>1</option><option value='2'>2</option><option value='3'>3</option><option value='4'>4</option><option value='5'>5</option>
-          <option value='6'>6</option><option value='7'>7</option><option value='8'>8</option><option value='9'>9</option><option value='10'>10</option>
-        </select>
-        <span class='sub' style='margin:0'>小时一次</span>
-      </div>
-      <div class='sub' id='autoSellPeriodicState'></div>
-      <div class='sub' id='autoSellDetail'></div>
-    </section>
-
-    <section class='card'>
-      <div class='card-head'>
-        <img src='/ui/app-island.webp' alt=''>
-        <h2>锁定保护（防误吃/误煮/误卖）</h2>
-        <span class='sub'>本地清单持久保存</span>
-      </div>
-      <div class='sub'>游戏内的背包锁定只存在客户端内存中、不随网络背包包下发（已在官方协议 1,949 命令/3,839 消息中核实无对应字段），因此这里使用本工具的本地独立锁定清单：锁定的物品 ID 或具体堆叠 GUID 不会被自动吃、自动煮、自动出售。清单保存在本地缓存，重启不丢。</div>
-      <div class='row' style='margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center'>
-        <label class='field' style='flex:1;min-width:220px'>当前背包物品
-          <select id='lockBagSelect'></select>
-        </label>
-      </div>
-      <div class='row' style='margin-top:6px;flex-wrap:wrap;gap:6px'>
-        <button class='btn' id='lockByCfgBtn' type='button'>锁此物品(整个ID)</button>
-        <button class='btn cream' id='lockByGuidBtn' type='button'>只锁这一堆</button>
-        <button class='btn cream' id='lockRefreshBtn' type='button'>刷新背包/清单</button>
-        <button class='btn coral' id='lockClearAllBtn' type='button'>清空本地锁定</button>
-      </div>
-      <div class='row' style='margin-top:6px;gap:6px'>
-        <input type='text' id='lockManualInput' placeholder='手动输入物品configId或堆叠GUID' style='flex:1'>
-        <button class='btn' id='lockManualBtn' type='button'>按输入锁定</button>
-      </div>
-      <div class='sub' id='lockStateText' style='margin-top:8px'>尚未加载锁定清单</div>
-      <div class='row' id='lockChips' style='flex-wrap:wrap;gap:6px;margin-top:4px'></div>
-    </section>
+    </div>
+    <div class='page-panel' id='page-move' data-page='move'>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-travel.png' alt=''>
@@ -942,6 +1019,63 @@ const PAGE = `<!doctype html>
       </div>
       <div class='sub' id='fastTravelNote'></div>
     </section>
+    </div>
+    <div class='page-panel' id='page-outfit' data-page='outfit'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-guide.webp' alt=''>
+          <h2>换装</h2>
+        </div>
+        <div class='sub'>本工具当前未提供换装或保存穿搭槽位功能。</div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-qol' data-page='qol'>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-creature.webp' alt=''>
+        <h2>每日捕获统计</h2>
+        <span class='sub' id='dailyStatDateText'>本地持久保存</span>
+      </div>
+      <div class='sub'>记录雷达确认的捕获与 125 攻击次数，跨重启按天保留（存于本地 server/daily-stats.json，不上传）。</div>
+      <div class='sub' id='dailyStatToday' style='margin-top:8px'>今日：加载中…</div>
+      <div class='sub' id='dailyStatTotal' style='margin-top:4px'>累计：-</div>
+      <div class='row' style='gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap'>
+        <input type='date' id='dailyStatDate'>
+        <button class='btn cream' id='dailyStatQueryBtn' type='button'>查询日期</button>
+      </div>
+      <div class='sub' id='dailyStatSelected' style='margin-top:6px'>-</div>
+      <div class='sub' id='dailyStatSpecies' style='margin-top:6px'></div>
+      <div class='sub' id='dailyStatRecent' style='margin-top:6px'></div>
+    </section>
+    </div>
+    <div class='page-panel' id='page-esp' data-page='esp'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-creature.webp' alt=''>
+          <h2>透视 ESP</h2>
+        </div>
+        <div class='sub'>本工具不提供游戏内 ESP 叠层；附近的生物与捕捉记录继续显示在右侧栏。</div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-camera' data-page='camera'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <h2>镜头与世界</h2>
+        </div>
+        <div class='sub'>本工具未提供镜头、天气或相册导入设置。</div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-building' data-page='building'>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <h2>建造</h2>
+        </div>
+        <div class='sub'>本工具未提供岛屿建造辅助设置。</div>
+      </section>
+    </div>
+    <div class='page-panel' id='page-settings' data-page='settings'>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-session.png' alt=''>
@@ -961,8 +1095,9 @@ const PAGE = `<!doctype html>
       </div>
       <div class='sub' id='keyReloadState'>支持 .bin 原始字节 / hex / base64 / read-key JSON；导入即生效并自动开启手动锁定（锁定期间自动推导 K0 与代理推送不会覆盖它）。</div>
     </section>
+    </div>
   </div>
-  <div class='col'>
+  <div class='col radar-col'>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-creature.webp' alt=''>
@@ -1044,6 +1179,36 @@ const PAGE = `<!doctype html>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
+const TAB_PAGE_IDS = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings'];
+function switchTabPage(id) {
+  if (!TAB_PAGE_IDS.includes(id)) return;
+  for (const p of TAB_PAGE_IDS) {
+    const isOn = p === id;
+    const panel = $('page-' + p);
+    const btn = $('nav-' + p);
+    if (panel && panel.classList) {
+      if (isOn) panel.classList.add('active');
+      else panel.classList.remove('active');
+    }
+    if (btn && btn.classList) {
+      if (isOn) btn.classList.add('active');
+      else btn.classList.remove('active');
+    }
+  }
+  try { localStorage.setItem('pp_tab_page', id); } catch { /* ignore */ }
+}
+for (const p of TAB_PAGE_IDS) {
+  const btn = $('nav-' + p);
+  if (btn && btn.addEventListener) {
+    btn.addEventListener('click', () => switchTabPage(p));
+  }
+}
+let initialTabPage = 'collect';
+try {
+  const savedTab = localStorage.getItem('pp_tab_page');
+  if (savedTab && TAB_PAGE_IDS.includes(savedTab)) initialTabPage = savedTab;
+} catch { /* ignore */ }
+switchTabPage(initialTabPage);
 const CMD_NAMES = {};
 fetch('/api/cmd-names').then((r) => r.json()).then((m) => Object.assign(CMD_NAMES, m)).catch(() => {});
 const STAT_KEYS = [
