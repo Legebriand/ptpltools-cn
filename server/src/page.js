@@ -335,6 +335,13 @@ const PAGE = `<!doctype html>
   .tool-title .tool-title-row strong { display: inline; }
 .tool-help { display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px; margin-left: 5px; border-radius: 50%; border: 1px solid #b9a98c; color: #8c7a5b; font-size: 11px; line-height: 1; cursor: help; vertical-align: middle; user-select: none; flex: none; }
 .tool-help:hover { border-color: #c86a2a; color: #c86a2a; }
+.tool-title .tool-title-row .tool-help { display: inline-flex; margin-top: 0; font-size: 10px; color: #8c7a5b; }
+#page-collect .tool { padding: 6px 10px 7px; border-width: 1.5px; border-radius: 12px; }
+#page-collect .tool + .tool { margin-top: 6px; }
+#page-collect .tool-head { gap: 8px; }
+#page-collect .tool-head img { width: 32px; height: 32px; border-radius: 9px; border-width: 1.5px; }
+#page-collect .tool .row { margin-top: 5px; gap: 4px 8px; }
+#page-collect .tool > .sub { margin-top: 4px; line-height: 1.3; }
   .tool-title .tool-live {
     display: inline-flex;
     align-items: center;
