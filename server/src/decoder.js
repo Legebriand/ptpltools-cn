@@ -481,7 +481,11 @@ function emptyAutoGather() {
 function emptyAutoWater() {
   return {
     enabled: false,
-    rangeM: 8,        // gather splash targets around the player
+    rangeM: 40,       // search radius for unwatered flowers (teleport seek)
+    gatherRangeM: 4.5, // local watering radius around the current stand
+    teleport: true,    // teleport near flowers to water, restore origin when idle
+    teleports: 0,
+    seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
     batch: 10,        // max targets per watering-can request
     intervalMs: 350,
     attempts: 0,
@@ -6262,75 +6266,154 @@ export function createDecoder(options = {}) {
     ]);
   };
 
-  const waterFailUntil = new Map(); // guid -> until (rejected by server, e.g. retcode 179/925)
+  const waterFailUntil = new Map(); // guid -> until (rejected/in-flight, skipped by seek)
+  const waterSeekCd = new Map();     // guid -> until (recent teleport target cooldown)
 
-  const pickWaterTargets = (now) => {
-    const range = Math.max(1, Number(autoWater.rangeM) || 8);
-    const batch = Math.max(1, Math.min(30, Number(autoWater.batch) || 10));
+  const waterResetSeek = () => {
+    const s = autoWater.seek || (autoWater.seek = { phase: 'idle' });
+    s.phase = 'idle'; s.originPos = null; s.serverPos = null; s.stand = null; s.targetGuid = null;
+    s.nextAt = 0; s.idleSince = 0; s.lastMoveAt = lastMoveReportAt;
+  };
+
+  const waterReportPos = (pos, snapY = true) => {
+    if (!playerGuid || !pos) return false;
+    let y = Number(pos.y) || 0;
+    if (Math.abs(y) < 0.001 && playerPos && Number.isFinite(Number(playerPos.y))) y = Number(playerPos.y);
+    if (snapY) { const sy = snapTerrainYAt(pos.x, pos.z); if (sy !== null) y = sy; }
+    return !!injectCommand(150, jobPosBody(Number(pos.x), y, Number(pos.z)));
+  };
+
+  function waterRestoreOrigin() {
+    const s = autoWater.seek;
+    const origin = s && s.originPos;
+    const wasAway = !!(s && s.phase !== 'idle');
+    waterResetSeek();
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = waterReportPos(origin, false);
+    if (ok) dlog('water', 'autoWater restored origin (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  }
+
+  const waterNodeEligible = (n, now) => {
+    if (!n || n.category !== 'plant' || !n.flower || n.flower.watered !== false) return false;
+    if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
+    if ((autoWater.wateredGuids.get(n.guid) || 0) + 5000 > now) return false;
+    if ((waterFailUntil.get(n.guid) || 0) > now) return false;
+    return true;
+  };
+
+  const waterDist2d = (n, p) => Math.hypot(Number(n.x) - Number(p.x), Number(n.z) - Number(p.z));
+
+  const waterNodesWithin = (center, radius, now) => {
+    if (!center) return [];
     const out = [];
     for (const n of gatherNodes.values()) {
-      if (n.category !== 'plant' || !n.flower) continue;
-      if (n.flower.watered !== false) continue;
-      if (n.x === null || n.z === null) continue;
-      const last = autoWater.wateredGuids.get(n.guid) || 0;
-      if (now - last < 5000) continue;
-      if ((waterFailUntil.get(n.guid) || 0) > now) continue;
-      const d = distanceToNode(n);
-      if (d === Infinity || d > range) continue;
-      out.push({ node: n, d });
+      if (!waterNodeEligible(n, now)) continue;
+      const d = waterDist2d(n, center);
+      if (d <= radius) out.push({ n, d });
     }
     out.sort((a, b) => a.d - b.d);
-    return out.slice(0, batch).map((x) => x.node);
+    return out.slice(0, Math.max(1, Number(autoWater.batch) || 10)).map((x) => x.n);
+  };
+
+  function waterBeginSeek(target, now) {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const s = autoWater.seek;
+    const standoff = 1.8;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = {
+      x: Math.round((Number(target.x) + (dx / dLen) * standoff) * 100) / 100,
+      z: Math.round((Number(target.z) + (dz / dLen) * standoff) * 100) / 100,
+    };
+    const origin = (s && s.originPos) || { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    const targetY = Number(target.y);
+    const reportPos = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!waterReportPos(reportPos)) { autoWater.lastError = 'no injector for water teleport'; return false; }
+    s.phase = 'settle'; s.originPos = origin; s.stand = stand; s.serverPos = stand;
+    s.targetGuid = String(target.guid); s.nextAt = now + 350; s.idleSince = 0; s.lastMoveAt = lastMoveReportAt;
+    autoWater.teleports = (autoWater.teleports || 0) + 1;
+    autoWater.nextAt = now + 350;
+    waterSeekCd.set(String(target.guid), now + 3500);
+    dlog('water', 'autoWater seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    stateDirty = true;
+    return true;
+  }
+
+  const sendAutoWaterBatch = (targets, now, itemGuid) => {
+    if (!targets.length) return false;
+    if (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number(semantic.staminaPoints) <= 0) {
+      autoWater.lastError = '体力不足，暂停自动浇水';
+      autoWater.nextAt = now + 1000;
+      return false;
+    }
+    const eff = (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number.isFinite(Number(semantic.staminaPoints)))
+      ? targets.slice(0, Math.max(1, Math.floor(Number(semantic.staminaPoints)))) : targets;
+    const body = buildWaterBody(eff.map((n) => n.guid), itemGuid);
+    const r = injectCommand(1619, body);
+    if (!r) return false;
+    autoWater.attempts += 1;
+    autoWater.pending = { guids: eff.map((n) => String(n.guid)), at: now, rpcId: r.rpcId };
+    autoWater.nextAt = now + Math.max(200, Number(autoWater.intervalMs) || 350);
+    autoWater.lastError = null;
+    for (const n of eff) waterFailUntil.set(String(n.guid), now + 4000); // short in-flight guard
+    dlog('water', 'watering ' + eff.length + ' flower(s) rpc=' + r.rpcId);
+    return true;
   };
 
   const autoWaterTick = () => {
-    if (!autoWater.enabled) { ddecision('autoWater', 'disabled'); return; }
     const now = Date.now();
-    if (autoRefresh.phase !== 'idle') { ddecision('autoWater', 'refresh phase', autoRefresh.phase); return; }
-    if (sceneLoadBusy(now)) { ddecision('autoWater', 'scene loading'); return; }
-    if (semantic.sceneId === null) return;
-    const itemGuid = pickWateringCanGuid();
-    if (!itemGuid) {
-      if (autoWater.lastError !== 'no watering can in bag (configId 20012/20014)') {
-        autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
-        pushEvent('gather', autoWater.lastError);
-      }
-      ddecision('autoWater', 'no watering can');
-      return;
-    }
+    if (!autoWater.enabled) { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin(); return; }
     if (autoWater.pending) {
       if (now - autoWater.pending.at > 1600) {
-        autoWater.failed += 1;
-        autoWater.pending = null;
-        autoWater.nextAt = now + 600;
-        autoWater.lastError = 'no watering response';
+        for (const g of autoWater.pending.guids || []) waterFailUntil.set(String(g), now + 10000);
+        autoWater.failed += 1; autoWater.pending = null; autoWater.nextAt = now + 500;
+        autoWater.lastError = 'no watering response'; stateDirty = true;
       }
       return;
     }
-    if (now < autoWater.nextAt) { ddecision('autoWater', 'cooldown', `${autoWater.nextAt - now}ms`); return; }
-    const targets = pickWaterTargets(now);
-    if (!targets.length) { ddecision('autoWater', 'no unwatered flowers in range'); return; }
-    if (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number(semantic.staminaPoints) <= 0) {
-      autoWater.lastError = '体力不足，暂停自动浇水';
-      ddecision('autoWater', 'stamina depleted');
+    if (toolJob.active || autoRefresh.phase !== 'idle') { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin(); return; }
+    if (autoWater.seek && autoWater.seek.phase !== 'idle' && lastMoveReportAt > (autoWater.seek.lastMoveAt || 0)) waterResetSeek();
+    if (sceneLoadBusy(now)) { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterResetSeek(); return; }
+    if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
+    if (now < autoWater.nextAt) return;
+    const itemGuid = pickWateringCanGuid();
+    if (!itemGuid) {
+      if (autoWater.lastError !== 'no watering can in bag (configId 20012/20014)') autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
+      autoWater.nextAt = now + 1000;
       return;
     }
-    const effTargets = (semantic.staminaPoints !== null && semantic.staminaPoints !== undefined && Number.isFinite(Number(semantic.staminaPoints)))
-      ? targets.slice(0, Math.max(1, Math.floor(Number(semantic.staminaPoints))))
-      : targets;
-    if (typeof onInject !== 'function') { autoWater.lastError = 'no injector'; return; }
-    const body = buildWaterBody(effTargets.map((n) => n.guid), itemGuid);
-    const r = injectCommand(1619, body);
-    if (!r) return;
-    autoWater.attempts += 1;
-    autoWater.pending = { guids: effTargets.map((n) => n.guid), at: now, rpcId: r.rpcId };
-    autoWater.nextAt = now + Math.max(120, autoWater.intervalMs || 350);
-    autoWater.lastError = null;
-    dlog('water', `watering ${effTargets.length} flower(s) rpc=${r.rpcId}`, { guids: effTargets.map((n) => n.guid) });
-    ddecision('autoWater', 'sent', `${effTargets.length} target(s)`);
+    const s = autoWater.seek;
+    if (s.phase === 'settle' && now >= s.nextAt) { s.phase = 'anchored'; s.targetGuid = null; s.idleSince = 0; }
+    const center = s.phase !== 'idle' ? (s.serverPos || playerPos) : playerPos;
+    const gatherR = Number(autoWater.gatherRangeM) || 4.5;
+    const near = waterNodesWithin(center, gatherR, now);
+    if (near.length) { sendAutoWaterBatch(near, now, itemGuid); s.idleSince = 0; return; }
+    if (!autoWater.teleport) {
+      autoWater.nextAt = now + 400;
+      ddecision('autoWater', 'no unwatered flowers in local watering radius');
+      return;
+    }
+    const originRef = s.originPos || playerPos;
+    const range = Math.max(1, Number(autoWater.rangeM) || 40);
+    const far = [];
+    for (const n of gatherNodes.values()) {
+      if (!waterNodeEligible(n, now)) continue;
+      if (waterDist2d(n, originRef) > range) continue;
+      if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
+      far.push({ n, d: waterDist2d(n, center) });
+    }
+    far.sort((a, b) => a.d - b.d);
+    if (far.length) { if (!waterBeginSeek(far[0].n, now)) autoWater.nextAt = now + 500; return; }
+    if (s.phase !== 'idle') {
+      if (!s.idleSince) s.idleSince = now;
+      if (now - s.idleSince >= 3500) waterRestoreOrigin();
+      else autoWater.nextAt = now + 250;
+      return;
+    }
+    autoWater.nextAt = now + 400;
+    ddecision('autoWater', 'no unwatered flowers in search range');
   };
-
-
   const saveState = () => {
     if (!STATE_FILE) return;
     stateDirty = false;
@@ -6482,6 +6565,9 @@ export function createDecoder(options = {}) {
         autoWater: {
           enabled: autoWater.enabled,
           rangeM: autoWater.rangeM,
+          gatherRangeM: autoWater.gatherRangeM,
+          teleport: autoWater.teleport,
+          teleports: autoWater.teleports || 0,
           batch: autoWater.batch,
           intervalMs: autoWater.intervalMs,
           itemGuid: autoWater.itemGuid,
@@ -6915,7 +7001,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (data.autoWater && typeof data.autoWater === 'object') {
         const w = data.autoWater;
         if (typeof w.enabled === 'boolean') autoWater.enabled = w.enabled;
-        if (Number.isFinite(Number(w.rangeM))) autoWater.rangeM = Math.max(1, Math.min(60, Number(w.rangeM)));
+        if (Number.isFinite(Number(w.rangeM))) autoWater.rangeM = Math.max(1, Math.min(300, Number(w.rangeM)));
+        if (Number.isFinite(Number(w.gatherRangeM))) autoWater.gatherRangeM = Math.max(1.5, Math.min(8, Number(w.gatherRangeM)));
+        if (typeof w.teleport === 'boolean') autoWater.teleport = w.teleport;
+        if (Number.isFinite(Number(w.teleports))) autoWater.teleports = Number(w.teleports) || 0;
         if (Number.isFinite(Number(w.batch))) autoWater.batch = Math.max(1, Math.min(30, Number(w.batch)));
         if (Number.isFinite(Number(w.intervalMs))) autoWater.intervalMs = Math.max(120, Math.min(5000, Number(w.intervalMs)));
         if (typeof w.itemGuid === 'string' && /^\d+$/.test(w.itemGuid)) autoWater.itemGuid = w.itemGuid;
@@ -11457,29 +11546,26 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         log: gatherLog.slice(-14).reverse(),
       };
     },
-    setAutoWater({ enabled, rangeM, batch, intervalMs, forget } = {}) {
-      if (forget === true) {
-        autoWater.itemGuid = null;
-        autoWater.itemNum = 1;
-        autoWater.templateHex = null;
-        autoWater.learnedAt = 0;
-        autoWater.pending = null;
-        autoWater.lastError = null;
-        stateDirty = true;
-        pushGatherLog({ ok: true, status: 'notice', name: 'auto water', detail: 'forgot watering action' });
-      }
+    setAutoWater({ enabled, teleport, rangeM, gatherRangeM, batch, intervalMs } = {}) {
+      if (typeof teleport === 'boolean') { autoWater.teleport = teleport; if (!teleport) waterRestoreOrigin(); }
       if (typeof enabled === 'boolean') {
-        if (autoWater.enabled && !enabled) autoWater.pending = null;
+        if (autoWater.enabled && !enabled) {
+          autoWater.pending = null;
+          waterRestoreOrigin();
+          waterResetSeek();
+        }
         autoWater.enabled = enabled;
       }
-      if (Number.isFinite(Number(rangeM))) autoWater.rangeM = Math.max(1, Math.min(60, Math.round(Number(rangeM))));
+      if (Number.isFinite(Number(rangeM))) autoWater.rangeM = Math.max(1, Math.min(300, Number(rangeM)));
+      if (Number.isFinite(Number(gatherRangeM))) autoWater.gatherRangeM = Math.max(1.5, Math.min(8, Number(gatherRangeM)));
       if (Number.isFinite(Number(batch))) autoWater.batch = Math.max(1, Math.min(30, Math.round(Number(batch))));
       if (Number.isFinite(Number(intervalMs))) autoWater.intervalMs = Math.max(120, Math.min(5000, Math.round(Number(intervalMs))));
       if (autoWater.enabled) {
         autoWater.nextAt = 0;
-        if (!autoWater.itemGuid) autoWater.lastError = 'water one flower manually once to learn the watering action';
+        if (!pickWateringCanGuid()) autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
         else autoWater.lastError = null;
       }
+      stateDirty = true;
       return api.autoWaterState;
     },
     get autoWaterState() {
@@ -11488,12 +11574,16 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       for (const n of gatherNodes.values()) {
         if (n.category !== 'plant' || !n.flower || n.flower.watered !== false) continue;
         if ((waterFailUntil.get(n.guid) || 0) > now) continue;
-        if (distanceToNode(n) <= (autoWater.rangeM || 8)) candidates += 1;
+        if (distanceToNode(n) <= (autoWater.rangeM || 40)) candidates += 1;
       }
       const pw = autoWater.pending;
       return {
         enabled: autoWater.enabled,
         rangeM: autoWater.rangeM,
+        gatherRangeM: autoWater.gatherRangeM !== undefined ? autoWater.gatherRangeM : 4.5,
+        teleport: autoWater.teleport !== false,
+        teleports: autoWater.teleports || 0,
+        seekPhase: autoWater.seek ? autoWater.seek.phase : 'idle',
         batch: autoWater.batch,
         intervalMs: autoWater.intervalMs,
         learned: false,
