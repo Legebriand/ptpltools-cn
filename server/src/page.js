@@ -626,7 +626,7 @@ const PAGE = `<!doctype html>
     <div class='nav-group'>
       <div class='nav-group-title'>自动化</div>
       <button class='nav-item active' id='nav-collect' type='button'>采集</button>
-      <button class='nav-item' id='nav-routes' type='button'>路线</button>
+      <button class='nav-item' id='nav-routes' type='button' style='display:none'>路线</button>
       <button class='nav-item' id='nav-cook' type='button'>烹饪</button>
       <button class='nav-item' id='nav-bag' type='button'>背包与礼物</button>
       <button class='nav-item' id='nav-daily' type='button'>NPC与每日</button>
@@ -634,14 +634,14 @@ const PAGE = `<!doctype html>
     <div class='nav-group'>
       <div class='nav-group-title'>角色</div>
       <button class='nav-item' id='nav-move' type='button'>移动与传送</button>
-      <button class='nav-item' id='nav-outfit' type='button'>换装</button>
+      <button class='nav-item' id='nav-outfit' type='button' style='display:none'>换装</button>
       <button class='nav-item' id='nav-qol' type='button'>便捷工具</button>
     </div>
     <div class='nav-group'>
       <div class='nav-group-title'>世界</div>
       <button class='nav-item' id='nav-esp' type='button'>生物雷达</button>
-      <button class='nav-item' id='nav-camera' type='button'>镜头与世界</button>
-      <button class='nav-item' id='nav-building' type='button'>建造</button>
+      <button class='nav-item' id='nav-camera' type='button' style='display:none'>镜头与世界</button>
+      <button class='nav-item' id='nav-building' type='button' style='display:none'>建造</button>
     </div>
     <div class='nav-group'>
       <div class='nav-group-title'>系统</div>
@@ -1371,8 +1371,9 @@ const PAGE = `<!doctype html>
 <script>
 const $ = (id) => document.getElementById(id);
 const TAB_PAGE_IDS = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings', 'debug'];
+const HIDDEN_TAB_PAGE_IDS = ['routes', 'outfit', 'camera', 'building'];
 function switchTabPage(id) {
-  if (!TAB_PAGE_IDS.includes(id)) return;
+  if (!TAB_PAGE_IDS.includes(id) || HIDDEN_TAB_PAGE_IDS.includes(id)) return;
   for (const p of TAB_PAGE_IDS) {
     const isOn = p === id;
     const panel = $('page-' + p);
@@ -1402,10 +1403,14 @@ for (const p of TAB_PAGE_IDS) {
     btn.addEventListener('click', () => switchTabPage(p));
   }
 }
+for (const hiddenId of HIDDEN_TAB_PAGE_IDS) {
+  const hiddenBtn = $('nav-' + hiddenId);
+  if (hiddenBtn && hiddenBtn.style) hiddenBtn.style.display = 'none';
+}
 let initialTabPage = 'collect';
 try {
   const savedTab = localStorage.getItem('pp_tab_page');
-  if (savedTab && TAB_PAGE_IDS.includes(savedTab)) initialTabPage = savedTab;
+  if (savedTab && TAB_PAGE_IDS.includes(savedTab) && !HIDDEN_TAB_PAGE_IDS.includes(savedTab)) initialTabPage = savedTab;
 } catch { /* ignore */ }
 switchTabPage(initialTabPage);
 const CMD_NAMES = {};
@@ -3386,8 +3391,7 @@ let lastRadarState = null;
 const RADAR_SORT_NAMES = ['稀有度', '数量', '名称'];
 const RADAR_RANK_COLORS = { 1: '#7c6a55', 2: '#7a5bc7', 3: '#c48a0a' };
 
-// migu pos_axes port: screen right (ex, ez) and screen down (ux, uz) world unit vectors.
-// Fixed planar axes: world +x right, world +z down (view rotation feature removed).
+// Fixed planar axes: world +x right, world +z down.
 const RADAR_FIXED_AXES = { ex: 1, ez: 0, ux: 0, uz: 1 };
 function radarAxes() { return RADAR_FIXED_AXES; }
 function radarOffsetToScreen(dx, dz, scale, axes) {
@@ -3620,10 +3624,10 @@ function drawRadarCanvas() {
   const r = st && st.radar ? st.radar : { points: [], player: null };
   const player = r.player || null;
   const cx = w / 2, cy = h / 2;
-  const baseScale = (Math.min(w, h) / 2 / 48) * radarUi.zoom; // pixels per meter (migu 48m half-view base)
+  const baseScale = (Math.min(w, h) / 2 / 48) * radarUi.zoom; // pixels per meter (48m half-view base at zoom 1)
   const axes = radarAxes();
 
-  // Resolve view center world coords and player screen position (migu _pos_center / update_pos)
+  // Resolve view center world coords and player screen position
   let vcx = player && player.x !== null && player.x !== undefined ? Number(player.x) : 0;
   let vcz = player && player.z !== null && player.z !== undefined ? Number(player.z) : 0;
   if (!radarUi.followPlayer) {
@@ -3734,7 +3738,7 @@ function drawRadarCanvas() {
     }
     if (ctx.fillText) { ctx.font = 'bold 11px Microsoft YaHei, sans-serif'; ctx.fillStyle = '#c86a2a'; ctx.fillText('你', psx - 6, psy - 15); }
 
-    // Off-screen player indicator (migu port)
+    // Off-screen player indicator
     if (!(psx >= 0 && psx <= w && psy >= 0 && psy <= h)) {
       const dx = psx - cx, dy = psy - cy;
       const m = 30;
@@ -3891,6 +3895,7 @@ async function radarCaptureGuid(guid, label, btn) {
   }
 }
 
+// FIXME: cmd 150 位置上报在当前版本不会让游戏内角色实际移动（用户实测确认），暂保留入口供后续更换传送协议。
 async function radarSendTeleport(useOrigin) {
   const statusEl = $('radarTpStatus');
   const now = Date.now();
@@ -3931,7 +3936,7 @@ function radarAnimLoop() {
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
 }
 
-function initSphereRadar() {
+function initPlanarRadar() {
   if (radarUi.bound) return;
   radarUi.bound = true;
   const searchEl = $('radarSearch');
@@ -4034,7 +4039,7 @@ bindNewFeatureEvents();
 bindLockProtectionEvents();
 renderSoundState();
 loadOfficialCookRecipes();
-initSphereRadar();
+initPlanarRadar();
 tick();
 setInterval(tick, 1000);
 </script>
