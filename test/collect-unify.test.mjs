@@ -42,6 +42,11 @@ test('group defaults follow Photon (120m / 6.5m, batch990 on) and propagate atom
   assert.equal(h.dec.shakeTreeState.teleport, false, 'group teleport=false syncs shakeTree');
   assert.equal(h.dec.lootPickupState.teleport, false, 'group teleport=false syncs loot');
   assert.equal(h.dec.mushroomGatherState.teleport, false, 'group teleport=false syncs mushroom');
+  h.dec.setCollectGroup('noStamina', { standoffM: 2.2 });
+  assert.equal(h.dec.collectGroupsState.noStamina.standoffM, 2.2);
+  assert.equal(h.dec.shellGatherState.standoffM, 2.2, 'shellGather standoff synced from group');
+  assert.equal(h.dec.mushroomGatherState.standoffM, 2.2, 'mushroomGather standoff synced from group');
+  assert.equal(h.dec.lootPickupState.standoffM, 2.2, 'lootPickup standoff synced from group');
   assert.equal(h.dec.flowerPickState.rangeM, 90); assert.equal(h.dec.flowerPickState.gatherRangeM, 5);
   assert.equal(h.dec.shakeTreeState.rangeM, 90); assert.equal(h.dec.mushroomGatherState.batch990, false);
   assert.equal(h.dec.lootPickupState.batch990, false); assert.equal(h.dec.lootPickupState.rangeM, 90);
@@ -98,12 +103,13 @@ test('HTTP routes and HTML reflect group bars, removed items and compact labels'
   t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
   const base = 'http://127.0.0.1:' + page.port;
   const html = await (await fetch(base + '/')).text();
-  for (const gone of ['chopMaxTrees', 'chopRangeM', 'chopBatch990', 'mineRangeM', 'mineBatch990', 'autoWaterRangeM', 'flowerPickRangeM', 'shakeTreeRangeM', 'mushroomBatch990', 'lootBatch990', 'starPickRangeM', 'soundKingEnabled', 'autoWaterTeleport', 'flowerPickTeleport', 'shakeTreeTeleport']) {
+  for (const gone of ['chopMaxTrees', 'chopRangeM', 'chopBatch990', 'mineRangeM', 'mineBatch990', 'autoWaterRangeM', 'flowerPickRangeM', 'shakeTreeRangeM', 'mushroomBatch990', 'lootBatch990', 'starPickRangeM', 'soundKingEnabled', 'autoWaterTeleport', 'flowerPickTeleport', 'shakeTreeTeleport', 'shellGatherStandoffM', 'mushroomStandoffM']) {
     assert.equal(html.includes(gone), false, 'removed element absent from page: ' + gone);
   }
   assert.ok(html.includes('id=' + String.fromCharCode(39) + 'grpStaminaRangeM' + String.fromCharCode(39)), 'stamina group bar present');
   assert.ok(html.includes('原地作业半径') && html.includes('本组统一设定'), 'unified group labels present');
   assert.ok(html.includes("id='grpStaminaTeleport'") && html.includes("id='grpNoStaminaTeleport'"), 'group-level teleport toggles present in both 需要瞬移 bars');
+  assert.ok(html.includes("id='grpNoStaminaStandoffM'"), 'group-level standoff input present in noStamina group');
   assert.ok(html.includes("id='chopSpeciesDetails'") && html.includes("id='waterSpeciesDetails'"), 'species selector details present');
   assert.ok(html.includes('id=\'shakeTreeSwings\' min=\'1\' max=\'10\' step=\'1\' value=\'3\''), 'shake swings default 3 in HTML');
   assert.ok(!html.includes('采杂草（不耗体力）') && html.includes('<span>采杂草</span>'), 'weed label without redundant stamina words');

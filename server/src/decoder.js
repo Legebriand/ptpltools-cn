@@ -744,7 +744,7 @@ export function createDecoder(options = {}) {
   let lastQuestTp = null;
   const collectGroups = {
     stamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
-    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
+    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true, standoffM: 1.6 },
   };
   let chopFilterIds = [];
   let waterFilterIds = [];
@@ -6759,7 +6759,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const FLOWER_PICK_CHECK = 6148914691236517205n;
   // Standalone auto flower-pick (split out of autoWater; does not require autoWater.enabled and consumes no stamina).
   const flowerPick = {
-    enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 4.5, intervalMs: 350,
+    enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 6.5, standoffM: 1.6, intervalMs: 350,
     nextAt: 0, picked: 0, attempts: 0, teleports: 0, failed: 0, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -6768,7 +6768,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const SHAKE_POS14_OFFSETS = [[-2, 2], [0, 2], [2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]];
   const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
   const shakeTree = {
-    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 6.5, swings: 3, intervalMs: 380,
+    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 6.5, standoffM: 1.6, swings: 3, intervalMs: 380,
     nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -6959,7 +6959,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       far.push({ n, d: waterDist2d(n, center) });
     }
     far.sort((a, b) => a.d - b.d);
-    if (far.length) { if (!beginSeekOf(flowerPick, far[0].n, now, 1.8, 'flowerPick')) flowerPick.nextAt = now + 500; return; }
+    if (far.length) { if (!beginSeekOf(flowerPick, far[0].n, now, (Number(flowerPick.standoffM) || 1.6), 'flowerPick')) flowerPick.nextAt = now + 500; return; }
     if (s.phase !== 'idle') {
       if (!s.idleSince) s.idleSince = now;
       if (now - s.idleSince >= 3500) restoreOriginOf(flowerPick, 'flowerPick');
@@ -7134,7 +7134,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       far.push({ n, d: waterDist2d(n, center) });
     }
     far.sort((a, b) => a.d - b.d);
-    if (far.length) { if (!beginSeekOf(shakeTree, far[0].n, now, 2.0, 'shakeTree')) shakeTree.nextAt = now + 500; return; }
+    if (far.length) { if (!beginSeekOf(shakeTree, far[0].n, now, (Number(shakeTree.standoffM) || 1.6), 'shakeTree')) shakeTree.nextAt = now + 500; return; }
     if (s.phase !== 'idle') {
       if (!s.idleSince) s.idleSince = now;
       if (now - s.idleSince >= 3500) restoreOriginOf(shakeTree, 'shakeTree');
@@ -7652,6 +7652,7 @@ const saveState = () => {
           if (Number.isFinite(Number(src.gatherRangeM))) collectGroups[gk].gatherRangeM = Number(src.gatherRangeM);
           if (typeof src.batch990 === 'boolean') collectGroups[gk].batch990 = src.batch990;
           if (typeof src.teleport === 'boolean') collectGroups[gk].teleport = src.teleport;
+          if (Number.isFinite(Number(src.standoffM))) collectGroups[gk].standoffM = Number(src.standoffM);
         }
       }
       if (Array.isArray(data.chopFilterIds)) chopFilterIds = data.chopFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
@@ -11814,6 +11815,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     mushroomGather.rangeM = ns.rangeM; mushroomGather.gatherRangeM = ns.gatherRangeM; mushroomGather.batch990 = ns.batch990; mushroomGather.teleport = ns.teleport;
     lootPickup.rangeM = ns.rangeM; lootPickup.gatherRangeM = ns.gatherRangeM; lootPickup.batch990 = ns.batch990; lootPickup.teleport = ns.teleport;
     starEvent.pickTeleport = ns.teleport;
+    const gStand = Number(ns.standoffM) || 1.6;
+    flowerPick.standoffM = gStand; shakeTree.standoffM = gStand;
+    shellGather.standoffM = gStand; mushroomGather.standoffM = gStand; lootPickup.standoffM = gStand;
+    starEvent.standoffM = gStand;
     starEvent.rangeM = ns.rangeM;
     const starNear = Number(ns.gatherRangeM);
     if (starNear >= 2 && starNear <= 15) starEvent.pickRangeM = starNear;
@@ -11832,6 +11837,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (Number.isFinite(Number(opts.gatherRangeM))) target.gatherRangeM = Math.max(1, Math.min(30, Number(opts.gatherRangeM)));
     if (typeof opts.batch990 === 'boolean') target.batch990 = opts.batch990;
     if (typeof opts.teleport === 'boolean') target.teleport = opts.teleport;
+    if (Number.isFinite(Number(opts.standoffM))) target.standoffM = Math.max(0.5, Math.min(8, Number(opts.standoffM)));
     applyCollectGroupToModules();
     if (opts.teleport === false) {
       waterRestoreOrigin(); restoreOriginOf(flowerPick, 'flowerPick'); restoreOriginOf(shakeTree, 'shakeTree');
