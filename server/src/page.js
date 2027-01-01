@@ -1156,7 +1156,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='row' style='flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:6px'>
           <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowFish' checked> <span>显示鱼类</span></label>
-          <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarFollowPlayer' checked> <span>跟随玩家居中</span></label>
           <label class='field' style='font-size:12px'>区域 <select id='radarRegion' style='padding:3px 6px;font-size:12px'><option value='all'>全部区域</option></select></label>
           <button type='button' class='btn row-btn' id='radarHomeBtn'>回到玩家</button>
           <span class='sub' id='radarScaleText' style='margin-left:auto;font-size:11px'>平面 1:1 坐标投影</span>
@@ -3399,8 +3398,8 @@ function bindLockProtectionEvents() {
 }
 
 const radarUi = {
-  rank: 'all', search: '', showFish: true, followPlayer: true, region: 'all',
-  viewMode: 'player', viewX: 0, viewZ: 0, zoom: 1, sortMode: 0, selectedGuid: null,
+  rank: 'all', search: '', showFish: true, region: 'all',
+  viewMode: 'free', viewInited: false, viewX: 0, viewZ: 0, zoom: 1, sortMode: 0, selectedGuid: null,
   icons: {}, projected: [], tpBusyUntil: 0, drag: null, listKey: '', regionKey: '', bound: false, lastSelSnap: null,
 };
 let lastRadarState = null;
@@ -3582,16 +3581,33 @@ function radarIsPanelActive() {
   if (!panel) return false;
   return String(panel.className || '').indexOf('active') >= 0;
 }
-function setRadarFollow(on) {
-  radarUi.followPlayer = !!on;
-  if (radarUi.followPlayer) radarUi.viewMode = 'player';
-  const cb = $('radarFollowPlayer');
-  if (cb) cb.checked = radarUi.followPlayer;
-}
+// One-shot jump of the free-pan camera to the player's current position (never enables follow lock).
 function radarHomeToPlayer() {
-  radarUi.viewMode = 'player';
-  setRadarFollow(true);
+  radarUi.viewMode = 'free';
+  const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+  const pl = st && st.radar ? st.radar.player : null;
+  if (pl && pl.x !== null && pl.x !== undefined && pl.z !== null && pl.z !== undefined) {
+    radarUi.viewX = Number(pl.x);
+    radarUi.viewZ = Number(pl.z);
+  }
+  radarUi.viewInited = true;
   drawRadarCanvas();
+}
+// Resolve the current world-space view center: free-pan position (viewX/viewZ), or focused target if user explicitly chose 聚焦/定位.
+function radarViewCenter(r) {
+  if (!radarUi.viewInited) {
+    const pl = r && r.player ? r.player : null;
+    if (pl && pl.x !== null && pl.x !== undefined && pl.z !== null && pl.z !== undefined) {
+      radarUi.viewX = Number(pl.x);
+      radarUi.viewZ = Number(pl.z);
+    }
+    radarUi.viewInited = true;
+  }
+  if (radarUi.viewMode === 'focus' && r) {
+    const fc = radarFindCreature(r, radarUi.selectedGuid) || (radarUi.lastSelSnap && String(radarUi.lastSelSnap.guid) === String(radarUi.selectedGuid) ? radarUi.lastSelSnap : null);
+    if (fc) return { x: Number(fc.x), z: Number(fc.z) };
+  }
+  return { x: radarUi.viewX, z: radarUi.viewZ };
 }
 function radarFindCreature(r, guid) {
   if (!guid) return null;
@@ -3606,7 +3622,6 @@ function selectRadarTarget(guid, focusMap) {
   if (found) radarUi.lastSelSnap = { guid: String(guid), configId: found.configId, x: found.x, y: found.y, z: found.z, nameZh: radarPointName(found), rarity: found.rarity, sizeStar: found.sizeStar };
   if (focusMap && found) {
     radarUi.viewMode = 'focus';
-    setRadarFollow(false);
   }
   if (st) renderRadarPanel(st);
 }
@@ -3643,16 +3658,9 @@ function drawRadarCanvas() {
   const baseScale = (Math.min(w, h) / 2 / 48) * radarUi.zoom; // pixels per meter (48m half-view base at zoom 1)
   const axes = radarAxes();
 
-  // Resolve view center world coords and player screen position
-  let vcx = player && player.x !== null && player.x !== undefined ? Number(player.x) : 0;
-  let vcz = player && player.z !== null && player.z !== undefined ? Number(player.z) : 0;
-  if (!radarUi.followPlayer) {
-    if (radarUi.viewMode === 'free') { vcx = radarUi.viewX; vcz = radarUi.viewZ; }
-    else if (radarUi.viewMode === 'focus') {
-      const fc = radarFindCreature(r, radarUi.selectedGuid) || (radarUi.lastSelSnap && String(radarUi.lastSelSnap.guid) === String(radarUi.selectedGuid) ? radarUi.lastSelSnap : null);
-      if (fc) { vcx = Number(fc.x); vcz = Number(fc.z); }
-    }
-  }
+  // Resolve view center world coords (free pan, or explicit target focus) and player screen position
+  const vc = radarViewCenter(r);
+  const vcx = vc.x, vcz = vc.z;
   let psx = cx, psy = cy;
   if (player && player.x !== null && player.x !== undefined) {
     const po = radarOffsetToScreen(Number(player.x) - vcx, Number(player.z) - vcz, baseScale, axes);
@@ -3979,8 +3987,6 @@ function initPlanarRadar() {
     el.addEventListener('change', () => { radarUi[key] = el.checked === true; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
   };
   bindCheck('radarShowFish', 'showFish');
-  const fCb = $('radarFollowPlayer');
-  if (fCb && fCb.addEventListener) fCb.addEventListener('change', () => { setRadarFollow(fCb.checked === true); });
   const regEl = $('radarRegion');
   if (regEl && regEl.addEventListener) regEl.addEventListener('change', () => { radarUi.region = regEl.value || 'all'; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
   const sortCycle = () => { radarUi.sortMode = (radarUi.sortMode + 1) % 3; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); };
@@ -3992,21 +3998,16 @@ function initPlanarRadar() {
   const backB = $('radarBackBtn'); if (backB && backB.addEventListener) backB.addEventListener('click', () => radarSendTeleport(true));
   const focusB = $('radarFocusBtn'); if (focusB && focusB.addEventListener) focusB.addEventListener('click', () => {
     if (!radarUi.selectedGuid) return;
-    radarUi.viewMode = 'focus'; setRadarFollow(false);
+    radarUi.viewMode = 'focus';
   });
-  const clrB = $('radarClearSelBtn'); if (clrB && clrB.addEventListener) clrB.addEventListener('click', () => { radarUi.selectedGuid = null; radarUi.listKey = ''; if (radarUi.viewMode === 'focus') radarHomeToPlayer(); if (lastRadarState) renderRadarPanel(lastRadarState); });
+  const clrB = $('radarClearSelBtn'); if (clrB && clrB.addEventListener) clrB.addEventListener('click', () => { radarUi.selectedGuid = null; radarUi.listKey = ''; if (radarUi.viewMode === 'focus') radarUi.viewMode = 'free'; if (lastRadarState) renderRadarPanel(lastRadarState); });
 
   const cv = $('radarMapCanvas');
   if (cv && cv.addEventListener) {
     cv.addEventListener('pointerdown', (e) => {
-      let cx0 = 0, cz0 = 0;
       const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
-      const pl = st && st.radar ? st.radar.player : null;
-      if (!radarUi.followPlayer && radarUi.viewMode === 'free') { cx0 = radarUi.viewX; cz0 = radarUi.viewZ; }
-      else if (!radarUi.followPlayer && radarUi.viewMode === 'focus') {
-        const fc = radarFindCreature(st && st.radar ? st.radar : { points: [] }, radarUi.selectedGuid);
-        if (fc) { cx0 = Number(fc.x); cz0 = Number(fc.z); }
-      } else if (pl && pl.x !== null && pl.x !== undefined) { cx0 = Number(pl.x); cz0 = Number(pl.z); }
+      const vc0 = radarViewCenter(st && st.radar ? st.radar : { points: [], player: null });
+      const cx0 = vc0.x, cz0 = vc0.z;
       radarUi.drag = { x: e.clientX, y: e.clientY, cx0, cz0, moved: false };
     });
     cv.addEventListener('pointermove', (e) => {
@@ -4019,7 +4020,6 @@ function initPlanarRadar() {
         const axes = radarAxes();
         const shift = radarScreenToOffset(mx, my, scale, axes);
         radarUi.viewMode = 'free';
-        setRadarFollow(false);
         radarUi.viewX = d.cx0 - shift.dx;
         radarUi.viewZ = d.cz0 - shift.dz;
       }
