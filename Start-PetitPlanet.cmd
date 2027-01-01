@@ -83,40 +83,40 @@ if not defined PP_SKIP_STOP (
 )
 
 :start_services
-echo Starting local relay (visible window PetitPlanet-Relay) on http://127.0.0.1:%HTTP%/ ^(region: %REGIONLABEL% ^) ...
-start "PetitPlanet-Relay" /D "%ROOT%" cmd /c ""%NODE%" server\src\relay.js --host 127.0.0.1 --port %PORT% --http-port %HTTP% --region %REGION% & echo. & echo [PetitPlanet-Relay exited] Window closes in 5s... & timeout /t 5 >nul"
+echo Starting hidden local relay service (logs: server\relay.log, server\relay.err.log) on http://127.0.0.1:%HTTP%/ ...
+powershell -NoProfile -Command "Start-Process -FilePath '%NODE%' -ArgumentList 'server\src\relay.js','--host','127.0.0.1','--port','%PORT%','--http-port','%HTTP%','--region','%REGION%' -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput '%ROOT%server\relay.log' -RedirectStandardError '%ROOT%server\relay.err.log'"
 
 powershell -NoProfile -Command "$u='http://127.0.0.1:%HTTP%/api/state'; for($i=0;$i -lt 40;$i++){ try { Invoke-WebRequest -UseBasicParsing $u -TimeoutSec 1 | Out-Null; exit 0 } catch { Start-Sleep -Milliseconds 250 } }; exit 1"
-if errorlevel 1 echo [WARN] dashboard did not answer yet - check the PetitPlanet-Relay window for errors
+if errorlevel 1 echo [WARN] dashboard did not answer yet - press L below or check server\relay.err.log
 
 if not defined PP_RELAY_ONLY (
-  echo Starting WinDivert proxy in visible window PetitPlanet-Proxy ^(game process: %GPROC%, region: %REGIONLABEL%^) ...
-  start "PetitPlanet-Proxy" /D "%ROOT%" cmd /c ""%NODE%" client\local-proxy.js --server 127.0.0.1 --port %PORT% --plain --token %TOKEN% --process %GPROC% --region %REGION% --game-port %GAMEPORT% & echo. & echo [PetitPlanet-Proxy exited] Window closes in 5s... & timeout /t 5 >nul"
-  ping -n 3 127.0.0.1 >nul
+  echo Starting hidden WinDivert proxy service (logs: client\client.log) ^(game process: %GPROC%, region: %REGIONLABEL%^) ...
+  powershell -NoProfile -Command "Start-Process -FilePath '%NODE%' -ArgumentList 'client\local-proxy.js','--server','127.0.0.1','--port','%PORT%','--plain','--token','%TOKEN%','--process','%GPROC%','--region','%REGION%','--game-port','%GAMEPORT%' -WorkingDirectory '%ROOT%' -WindowStyle Hidden -RedirectStandardOutput '%ROOT%client\client.log' -RedirectStandardError '%ROOT%client\client.err.log'"
+  ping -n 2 127.0.0.1 >nul
 )
-if not defined STARTED_ONCE echo Opening dashboard in browser...
-if not defined STARTED_ONCE start "" "http://127.0.0.1:%HTTP%/"
-set "STARTED_ONCE=1"
-goto :menu_loop
-
+if not defined STARTED_ONCE (
+  set "STARTED_ONCE=1"
+  echo Opening dashboard in browser...
+  start "" "http://127.0.0.1:%HTTP%/"
+)
 goto :menu_loop
 
 :menu_loop
 echo.
 echo ============================================================
-echo  PetitPlanet local relay is running ^(service consoles VISIBLE^)
-echo    Relay console : window title PetitPlanet-Relay
-if not defined PP_RELAY_ONLY echo  Proxy console : window title PetitPlanet-Proxy
-echo    Dashboard     : http://127.0.0.1:%HTTP%/  ^(%REGIONLABEL%^)
+echo  PetitPlanet local relay is running ^(services hidden in background^)
+echo    Dashboard : http://127.0.0.1:%HTTP%/  ^(%REGIONLABEL%^)
+echo    Logs      : server\relay.log  /  client\client.log
 echo ------------------------------------------------------------
-echo  This control window stays OPEN. Choose an action:
-echo    S = Stop ALL services (relay + proxy + windivert) and exit
+echo  This is the ONLY console window and it stays open.
+echo    S = Stop ALL services and close this window
 echo    R = Restart all services now
-echo    Q = Close ONLY this control window ^(keep services running^)
-echo  Command line stop is also available: Start-PetitPlanet.cmd stop
+echo    L = Show recent relay / proxy log lines
+echo    Q = Close this window ^(keep services running in background^)
 echo ============================================================
-choice /c SRQ /n /m "Press S, R or Q: "
-if errorlevel 3 goto :quit_control_only
+choice /c SRLQ /n /m "Press S, R, L or Q: "
+if errorlevel 4 goto :quit_control_only
+if errorlevel 3 goto :show_logs
 if errorlevel 2 goto :restart_services
 if errorlevel 1 goto :stop_and_exit
 goto :menu_loop
@@ -128,6 +128,17 @@ call :stop_services
 ping -n 2 127.0.0.1 >nul
 goto :start_services
 
+:show_logs
+echo.
+echo ---------------- server\relay.log (tail) ----------------
+powershell -NoProfile -Command "if (Test-Path 'server\relay.log') { Get-Content 'server\relay.log' -Tail 12 -ErrorAction SilentlyContinue } else { Write-Output '(no relay.log yet)' }"
+echo ---------------- server\relay.err.log (tail) ----------------
+powershell -NoProfile -Command "if (Test-Path 'server\relay.err.log') { Get-Content 'server\relay.err.log' -Tail 8 -ErrorAction SilentlyContinue } else { Write-Output '(no relay.err.log)' }"
+echo ---------------- client\client.log (tail) ----------------
+powershell -NoProfile -Command "if (Test-Path 'client\client.log') { Get-Content 'client\client.log' -Tail 12 -ErrorAction SilentlyContinue } else { Write-Output '(no client.log yet)' }"
+echo -----------------------------------------------------------
+goto :menu_loop
+
 :stop_and_exit
 echo.
 call :stop_services
@@ -136,7 +147,7 @@ timeout /t 2 /nobreak >nul
 exit /b 0
 
 :quit_control_only
-echo Keeping services running in their visible windows. Bye.
+echo Keeping hidden background services running. Bye.
 timeout /t 2 /nobreak >nul
 exit /b 0
 
