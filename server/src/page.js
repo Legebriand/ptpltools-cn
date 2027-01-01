@@ -3406,8 +3406,8 @@ let lastRadarState = null;
 const RADAR_SORT_NAMES = ['稀有度', '数量', '名称'];
 const RADAR_RANK_COLORS = { 1: '#7c6a55', 2: '#7a5bc7', 3: '#c48a0a' };
 
-// Fixed planar axes: world +x right, world +z down.
-const RADAR_FIXED_AXES = { ex: 1, ez: 0, ux: 0, uz: 1 };
+// Fixed planar axes matching game WorldGrid (MaaPetit grid_position flips gz so row-down = -z): +x right, +z up.
+const RADAR_FIXED_AXES = { ex: 1, ez: 0, ux: 0, uz: -1 };
 function radarAxes() { return RADAR_FIXED_AXES; }
 function radarOffsetToScreen(dx, dz, scale, axes) {
   const ax = axes || RADAR_FIXED_AXES;
@@ -3432,6 +3432,29 @@ function radarLayerColor(name, idx) {
 }
 function drawRadarBaseLayers(ctx, data, toScreen, visBox) {
   if (!ctx || !data) return;
+  const nav = Array.isArray(data.nav) ? data.nav : [];
+  const traceNavPath = () => {
+    if (!ctx || !ctx.beginPath) return false;
+    ctx.beginPath();
+    let nAny = false;
+    for (const poly of nav) {
+      if (!poly || poly.length < 7) continue;
+      if (poly[2] < visBox.minX || poly[0] > visBox.maxX || poly[3] < visBox.minZ || poly[1] > visBox.maxZ) continue;
+      const p0 = toScreen(poly[4], poly[5]);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 6; i + 1 < poly.length; i += 2) {
+        const pt = toScreen(poly[i], poly[i + 1]);
+        ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.closePath();
+      nAny = true;
+    }
+    return nAny;
+  };
+  // Base walkable ground fill from navmesh (keeps plazas/paths/floors solid instead of background holes).
+  if (traceNavPath()) {
+    ctx.fillStyle = '#e6ecd9'; ctx.fill();
+  }
   const layers = Array.isArray(data.layers) ? data.layers : [];
   for (let li = 0; li < layers.length; li += 1) {
     const l = layers[li];
@@ -3446,24 +3469,8 @@ function drawRadarBaseLayers(ctx, data, toScreen, visBox) {
     }
     if (any) { ctx.fillStyle = radarLayerColor(l.name, li); ctx.fill(); }
   }
-  const nav = Array.isArray(data.nav) ? data.nav : [];
   if (!nav.length) return;
-  ctx.beginPath();
-  let nAny = false;
-  for (const poly of nav) {
-    if (!poly || poly.length < 7) continue;
-    if (poly[2] < visBox.minX || poly[0] > visBox.maxX || poly[3] < visBox.minZ || poly[1] > visBox.maxZ) continue;
-    const p0 = toScreen(poly[4], poly[5]);
-    ctx.moveTo(p0.x, p0.y);
-    for (let i = 6; i + 1 < poly.length; i += 2) {
-      const pt = toScreen(poly[i], poly[i + 1]);
-      ctx.lineTo(pt.x, pt.y);
-    }
-    ctx.closePath();
-    nAny = true;
-  }
-  if (nAny) {
-    ctx.fillStyle = 'rgba(204, 225, 188, 0.36)'; ctx.fill();
+  if (traceNavPath()) {
     ctx.strokeStyle = 'rgba(84, 116, 92, 0.30)'; ctx.lineWidth = visBox.lineWidth || 0.9; ctx.stroke();
   }
 }
@@ -3494,7 +3501,7 @@ function radarEnsureBasemap() {
         off.height = Math.max(1, Math.ceil((z1 - z0) * bakeScale));
         const octx = off.getContext && off.getContext('2d');
         if (octx) {
-          drawRadarBaseLayers(octx, data, (wx, wz) => ({ x: (wx - x0) * bakeScale, y: (wz - z0) * bakeScale }), { minX: x0 - 1, minZ: z0 - 1, maxX: x1 + 1, maxZ: z1 + 1, lineWidth: 1.6 });
+          drawRadarBaseLayers(octx, data, (wx, wz) => ({ x: (wx - x0) * bakeScale, y: (z1 - wz) * bakeScale }), { minX: x0 - 1, minZ: z0 - 1, maxX: x1 + 1, maxZ: z1 + 1, lineWidth: 1.6 });
           radarBaseMap.off = off;
           radarBaseMap.offBounds = { minX: x0, minZ: z0, maxX: x1, maxZ: z1 };
         }
@@ -3673,10 +3680,10 @@ function drawRadarCanvas() {
   if (radarBaseMap.data) {
     if (radarBaseMap.off && radarBaseMap.offBounds && typeof ctx.drawImage === 'function') {
       const ob = radarBaseMap.offBounds;
-      const dx0 = cx + (ob.minX - vcx) * baseScale, dy0 = cy + (ob.minZ - vcz) * baseScale;
+      const dx0 = cx + (ob.minX - vcx) * baseScale, dy0 = cy + (vcz - ob.maxZ) * baseScale;
       ctx.drawImage(radarBaseMap.off, dx0, dy0, (ob.maxX - ob.minX) * baseScale, (ob.maxZ - ob.minZ) * baseScale);
     } else {
-      drawRadarBaseLayers(ctx, radarBaseMap.data, (wx, wz) => ({ x: cx + (wx - vcx) * baseScale, y: cy + (wz - vcz) * baseScale }), visBox);
+      drawRadarBaseLayers(ctx, radarBaseMap.data, (wx, wz) => ({ x: cx + (wx - vcx) * baseScale, y: cy + (vcz - wz) * baseScale }), visBox);
     }
   } else if (ctx.beginPath) {
     // Subtle 8m reference grid while terrain caches load (straight lines only).
@@ -3781,7 +3788,7 @@ function drawRadarCanvas() {
     }
   }
   const sc = $('radarScaleText');
-  if (sc) sc.textContent = (radarBaseMap.data ? 'BTID 地形 + Navmesh 网格' : '地形底图加载中') + ' · +x 向右 / +z 向下 · 1px ≈ ' + (1 / baseScale).toFixed(2) + ' m';
+  if (sc) sc.textContent = (radarBaseMap.data ? 'BTID 地形 + Navmesh 网格' : '地形底图加载中') + ' · +x 向右 / +z 向上 · 1px ≈ ' + (1 / baseScale).toFixed(2) + ' m';
 }
 
 function renderRadarRegionOptions(list) {

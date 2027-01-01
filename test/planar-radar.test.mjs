@@ -49,17 +49,17 @@ function makeVmPage(t) {
 
 test('planar projection uses fixed axes (view rotation feature deleted) and no range rings', async (t) => {
   const { api, html } = await makeVmPage(t);
-  assert.deepEqual({ ...api.radarAxes() }, { ex: 1, ez: 0, ux: 0, uz: 1 });
+  assert.deepEqual({ ...api.radarAxes() }, { ex: 1, ez: 0, ux: 0, uz: -1 });
   for (const yaw of [0, 90, 180, 270, 280.4]) {
     const ax = api.radarAxes(true, yaw);
-    assert.deepEqual({ ...ax }, { ex: 1, ez: 0, ux: 0, uz: 1 }, 'radarAxes ignores rotation args; fixed world axes');
-    const fw = api.radarOffsetToScreen(0, -10, 1, ax);
-    assert.ok(fw.oy < 0 && fw.ox === 0);
+    assert.deepEqual({ ...ax }, { ex: 1, ez: 0, ux: 0, uz: -1 }, 'radarAxes ignores rotation args; fixed world axes');
+    const fw = api.radarOffsetToScreen(0, 10, 1, ax);
+    assert.ok(fw.oy < -9.9 && fw.ox === 0, '+z world (yaw 0 forward) projects UP on screen');
   }
   const o = api.radarOffsetToScreen(10, 5, 2);
-  assert.deepEqual({ x: o.ox, y: o.oy }, { x: 20, y: 10 });
+  assert.deepEqual({ x: o.ox, y: o.oy }, { x: 20, y: -10 });
   const inv = api.radarScreenToOffset(o.ox, o.oy, 2);
-  assert.ok(Math.abs(inv.dx - 10) < 1e-9 && Math.abs(inv.dz - 5) < 1e-9, 'screen<->world offset inverse exact with default fixed axes');
+  assert.ok(Math.abs(inv.dx - 10) < 1e-9 && Math.abs(inv.dz - 5) < 1e-9, 'screen<->world offset inverse exact with +z-up fixed axes');
   const i0 = html.indexOf("id='page-esp'"), i1 = html.indexOf("id='page-camera'");
   const espHtml = html.slice(i0, i1);
   assert.ok(!espHtml.includes('球面') && espHtml.includes('平面'), 'radar panel copy uses planar terms and no sphere labels');

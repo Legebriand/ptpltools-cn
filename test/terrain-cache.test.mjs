@@ -204,8 +204,10 @@ test('createTerrainCache.basemap merges BTID rows into rects, exports navmesh ri
     assert.deepEqual(bm.layers.map((l) => l.name), ['OpenArea', 'Beach'], 'paint order puts OpenArea before Beach regardless of file order');
     const openRects = bm.layers[0].rects;
     assert.equal(openRects.length, 2, 'contiguous gx 416..418 merged into one run; gx=420 separate');
-    assert.ok(Math.abs(openRects[0][0] - (-0.3)) < 1e-6 && Math.abs(openRects[0][2] - 1.8) < 1e-6, 'merged strip starts at -0.3m width 1.8m');
-    assert.ok(Math.abs(openRects[1][0] - 2.1) < 1e-6 && Math.abs(openRects[1][2] - 0.6) < 1e-6, 'second run starts at 2.1m width 0.6m');
+    assert.ok(Math.abs(openRects[0][0] - 0) < 1e-6 && Math.abs(openRects[0][2] - 1.8) < 1e-6, 'gx 416..418 maps to world x [0, 1.8) with zero half-cell shift');
+    assert.ok(Math.abs(openRects[1][0] - 2.4) < 1e-6 && Math.abs(openRects[1][2] - 0.6) < 1e-6, 'gx=420 maps to world x [2.4, 3.0)');
+    assert.equal(tc.regionAt(2.1, 0), null, 'x=2.1 lies in gap cell gx=419 [1.8,2.4), not gx=420');
+    assert.equal(tc.regionAt(2.45, 0).primary, '开阔地', 'x=2.45 lies in cell gx=420 [2.4,3.0)');
     assert.equal(tc.basemap(), bm, 'repeated calls return cached payload object for same scene entry');
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 });

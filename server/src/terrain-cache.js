@@ -250,8 +250,9 @@ export class TerrainMap {
 
   layersAt(x, z) {
     if (!Number.isFinite(x) || !Number.isFinite(z)) return [];
-    const gx = Math.round(x / METERS_PER_CELL + ORIGIN_GX);
-    const gz = Math.round(z / METERS_PER_CELL + ORIGIN_GZ);
+    // MaaPetit continuous_cell_index: floor on left-closed [gx, gx+1) intervals.
+    const gx = Math.floor(x / METERS_PER_CELL + ORIGIN_GX);
+    const gz = Math.floor(z / METERS_PER_CELL + ORIGIN_GZ);
     const k = gx * 100000 + gz;
     const out = [];
     for (const [name, set] of Object.entries(this.layerCells)) if (set.has(k)) out.push(name);
@@ -316,8 +317,9 @@ function buildBasemapPayload(entry) {
       for (let i = 1; i <= gxs.length; i += 1) {
         const cur = gxs[i];
         if (i < gxs.length && cur === prev + 1) { prev = cur; continue; }
-        const x0 = (start - ORIGIN_GX - 0.5) * METERS_PER_CELL;
-        const z0 = (gz - ORIGIN_GZ - 0.5) * METERS_PER_CELL;
+        // Left-closed cell [gx, gx+1) maps to world x in [(gx-ORIGIN_GX)*0.6, (gx+1-ORIGIN_GX)*0.6).
+        const x0 = (start - ORIGIN_GX) * METERS_PER_CELL;
+        const z0 = (gz - ORIGIN_GZ) * METERS_PER_CELL;
         rects.push([round2(x0), round2(z0), round2((prev - start + 1) * METERS_PER_CELL), METERS_PER_CELL]);
         if (i < gxs.length) { start = cur; prev = cur; }
       }
