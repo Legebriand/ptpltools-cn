@@ -114,3 +114,24 @@ test('autoWater teleport seek TPs to stand, sends 1619 with official scene_id, a
   assert.equal(h.injected.filter((f) => f && f.cmdId === 150).length, tpBefore + 1, 'disable restores origin via one 150 report');
   assert.equal(h.dec.autoWaterState.seekPhase, 'idle');
 });
+
+test('CropPlantInfo (EntityData f42 water_status=1) tracked as unwatered plant candidates', (t) => {
+  const h = createHarness(t, {});
+  // type 99 is not in GATHER_CATEGORY_BY_TYPE; f42 plant_info must still make it tracked as plant.
+  const crop = (guid, status) => Buffer.concat([
+    pbVarint(1, guid), pbVarint(2, 99), pbVarint(3, 30001),
+    pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 2), pbVarint(3, 3)])])]),
+    pbMessage(42, [pbVarint(1, status)]),
+  ]);
+  const wateredCrop = Buffer.concat([ // omit water_status (proto3 default 0 = PLANT_WATERED)
+    pbVarint(1, 7202), pbVarint(2, 99), pbVarint(3, 30001),
+    pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 2), pbVarint(3, 3)])])]),
+    pbMessage(42, []),
+  ]);
+  h.s2c(5018, Buffer.concat([pbMessage(1, [crop(7201, 1)]), pbMessage(1, [wateredCrop])]));
+  assert.equal(h.dec.autoWaterState.candidates, 1, 'only PLANT_UNWATERED(1) crop counts as candidate');
+  assert.equal(h.dec.autoWaterState.breakdown.cropEntities, 2, 'both f42 crops tracked in breakdown');
+  // 5016 updates crop water_status to 0 (PLANT_WATERED) -> candidate drops to 0
+  h.s2c(5016, pbMessage(1, [Buffer.concat([pbVarint(1, 7201), pbMessage(42, [pbVarint(1, 0)])])]));
+  assert.equal(h.dec.autoWaterState.candidates, 0, 'crop marked watered via 5016 leaves candidates');
+});

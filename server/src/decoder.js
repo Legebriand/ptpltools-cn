@@ -1471,9 +1471,10 @@ export function createDecoder(options = {}) {
     const droppedByPlayer = !!pfield(m, 45) || droppedPlayerUid > 0;
     const sourceType = numOf(pfield(m, 73), 0);
     const flowerInfo = pfield(m, 64);
+    const cropInfo = pfield(m, 42);
     const cfg = resolveEntityCfg(numOf(pfield(m, 3)), type);
     const shellName = !!(cfg && SHELL_NAME_RE.test(cfg.name || ''));
-    if (flowerInfo && flowerInfo.m) return 'plant';
+    if ((flowerInfo && flowerInfo.w === 2) || (cropInfo && cropInfo.w === 2)) return 'plant';
     const entityConfigId = numOf(pfield(m, 3));
     if (entityConfigId !== null && SHELL_GATHER_IDS.has(Number(entityConfigId)) && !droppedByPlayer) return 'shell';
     if (entityConfigId !== null && SNOWDRIFT_CONFIG_IDS.has(Number(entityConfigId))) return 'snowdrift';
@@ -1502,11 +1503,12 @@ export function createDecoder(options = {}) {
     if (!category) return null;
     const pos = readLocation(pfield(m, 4));
     const fi = pfield(m, 64);
-    const fiFields = fi && fi.m ? fi.m : null;
-    const flower = fiFields ? {
-      harvested: numOf(pfield(fiFields, 1), 0) !== 0,
-      watered: numOf(pfield(fiFields, 2), 0) !== 0,
-    } : null;
+    const fiFields = fi && fi.w === 2 ? (fi.m || []) : null;
+    const pi = pfield(m, 42);
+    const piFields = pi && pi.w === 2 ? (pi.m || []) : null;
+    // f64 FlowerEntityInfo: is_watered_today (bool, f2).
+    // f42 CropPlantInfo: water_status enum (f1) 0=PLANT_WATERED, 1=PLANT_UNWATERED, 2=PLANT_DRIED.
+    const waterStatus = piFields ? (numOf(pfield(piFields, 1), 0) ?? 0) : null;
     return {
       guid: guid.toString(),
       configId,
@@ -1523,7 +1525,16 @@ export function createDecoder(options = {}) {
       droppedByPlayer: (!!pfield(m, 45)) || (numOf(pfield(m, 48), 0) || 0) > 0,
       droppedPlayerUid: numOf(pfield(m, 48), 0) || 0,
       sourceType: numOf(pfield(m, 73), 0),
-      flower,
+      flower: fiFields ? {
+        harvested: numOf(pfield(fiFields, 1), 0) !== 0,
+        watered: numOf(pfield(fiFields, 2), 0) !== 0,
+        source: 'flower',
+      } : (piFields ? {
+        harvested: false,
+        watered: waterStatus !== 1,
+        waterStatus,
+        source: 'crop',
+      } : null),
     };
   };
 
@@ -11597,6 +11608,22 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         watered: autoWater.watered,
         failed: autoWater.failed,
         candidates,
+        breakdown: (() => {
+          const b = { trackedPlants: 0, flowerEntities: 0, cropEntities: 0, unwateredTotal: 0, nearestUnwateredM: null };
+          let bestD = Infinity;
+          for (const n of gatherNodes.values()) {
+            if (n.category !== 'plant' || !n.flower) continue;
+            b.trackedPlants += 1;
+            if (n.flower.source === 'crop') b.cropEntities += 1; else b.flowerEntities += 1;
+            if (n.flower.watered === false) {
+              b.unwateredTotal += 1;
+              const d = distanceToNode(n);
+              if (d < bestD) bestD = d;
+            }
+          }
+          if (Number.isFinite(bestD)) b.nearestUnwateredM = Math.round(bestD * 10) / 10;
+          return b;
+        })(),
         pending: pw ? { count: pw.guids.length, at: pw.at, ageMs: now - pw.at } : null,
         lastError: autoWater.lastError,
       };
