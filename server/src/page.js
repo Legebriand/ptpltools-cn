@@ -630,7 +630,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>无需瞬移 · 消耗体力</h2>
-          <span class='sub'>自动捕捉 · 捕捉飞流星 · 自动浇水</span>
+          <span class='sub'>自动捕捉 · 捕捉飞流星</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -691,40 +691,12 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='starFlyingStateText'>已关闭</div>
       </div>
-      <div class='tool'>
-        <div class='tool-head'>
-          <img src='/ui/app-island.webp' alt=''>
-          <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
-            <span>绑定自动瞬移到花旁（站距 1.8m、就位 350ms）后批量发 1619；浇完空闲 3.5s 回原位；每株约耗 1 点体力</span>
-          </div>
-          <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>搜索范围 (米)
-            <input type='number' id='autoWaterRangeM' min='1' max='300' step='1' value='40' style='width:70px'>
-          </label>
-          <label class='field'>浇水半径 (米)
-            <input type='number' id='autoWaterGatherRangeM' min='1.5' max='8' step='0.5' value='4.5' style='width:64px'>
-          </label>
-          <label class='field'>每轮最多
-            <input type='number' id='autoWaterBatch' min='1' max='30' step='1' value='10' style='width:66px'>
-          </label>
-          <label class='field'>间隔 (ms)
-            <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
-          </label>
-        </div>
-        <div class='row'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
-        </div>
-        <div class='sub' id='autoWaterState'>已关闭</div>
-      </div>
       </section>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-automation.png' alt=''>
           <h2>需要瞬移 · 消耗体力</h2>
-          <span class='sub'>自动砍树 / 自动挖矿</span>
+          <span class='sub'>自动砍树 / 自动挖矿 · 自动浇水</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -775,6 +747,34 @@ const PAGE = `<!doctype html>
           </label>
         </div>
         <div class='sub' id='mineState'>空闲</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
+            <span>绑定自动瞬移到花旁（站距 1.8m、就位 350ms）后批量发 1619；浇完空闲 3.5s 回原位；每株约耗 1 点体力</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>搜索范围 (米)
+            <input type='number' id='autoWaterRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
+          </label>
+          <label class='field'>浇水半径 (米)
+            <input type='number' id='autoWaterGatherRangeM' min='1.5' max='8' step='0.5' value='4.5' style='width:64px'>
+          </label>
+          <label class='field'>每轮最多
+            <input type='number' id='autoWaterBatch' min='1' max='6' step='1' value='6' style='width:66px'>
+          </label>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
+          </label>
+        </div>
+        <div class='row'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
+        </div>
+        <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
       </section>
       <section class='card'>
@@ -2957,9 +2957,9 @@ async function saveAutoWater() {
     const data = await post('/api/auto-water', {
       enabled: $('autoWater').checked,
       teleport: $('autoWaterTeleport') ? $('autoWaterTeleport').checked !== false : true,
-      rangeM: Number($('autoWaterRangeM').value) || 40,
+      rangeM: Number($('autoWaterRangeM').value) || 120,
       gatherRangeM: Number($('autoWaterGatherRangeM') && $('autoWaterGatherRangeM').value) || 4.5,
-      batch: Number($('autoWaterBatch').value) || 10,
+      batch: Math.min(6, Number($('autoWaterBatch').value) || 6),
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
     if (lastState && data && data.autoWater) lastState.autoWater = data.autoWater;

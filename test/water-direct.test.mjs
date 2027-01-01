@@ -60,21 +60,21 @@ test('watering counts manual 1620 acks from echoed target list and updates flowe
   assert.equal(h.dec.autoWaterState.candidates, 0, '5016 flower_info update marks partial entity watered');
 });
 
-test('page categorizes autoWater under no-teleport stamina card and does not claim stamina-free', async (t) => {
+test('page categorizes autoWater under teleport stamina card with 120m search and batch<=6 defaults', async (t) => {
   const { createPage } = await import('../server/src/page.js');
   const page = await createPage({ relay: { counters: {}, fastTravelState: { points: [] } }, decoder: null, host: '127.0.0.1', port: 0 });
   t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
   const html = await (await fetch('http://127.0.0.1:' + page.port + '/')).text();
-  const i1 = html.indexOf("<h2>无需瞬移 · 不消耗体力</h2>");
-  const i2 = html.indexOf("<h2>无需瞬移 · 消耗体力</h2>");
-  const i3 = html.indexOf("<h2>需要瞬移 · 消耗体力</h2>");
-  const card1 = html.slice(i1, i2);
-  const card2 = html.slice(i2, i3);
-  assert.equal(card1.includes("id='autoWater'"), false, 'autoWater removed from stamina-free card');
-  assert.ok(card2.includes("id='autoWater'"), 'autoWater in no-teleport stamina-consuming card');
-  assert.equal(card2.includes('未浇花浇水，不耗体力'), false, 'old stamina-free claim removed');
+  const cardSlice = (from, to) => html.slice(html.indexOf('<h2>' + from + '</h2>'), html.indexOf('<h2>' + to + '</h2>'));
+  const card1 = cardSlice('无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力');
+  const card2 = cardSlice('无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力');
+  const card3 = cardSlice('需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力');
+  assert.ok(card3.length > 100 && html.includes('季节活动采集'), 'all collect cards intact');
+  assert.equal(card1.includes("id='autoWater'"), false, 'autoWater not in card1');
+  assert.equal(card2.includes("id='autoWater'"), false, 'autoWater not in card2');
+  assert.ok(card3.includes("id='autoWater'") && card3.includes("id='autoWaterTeleport'"), 'autoWater in card3');
+  assert.ok(card3.includes("value='120'") && card3.includes("min='1' max='6' step='1' value='6'"), 'UI defaults 120m search and batch 6 max');
 });
-
 const canBag1634 = () => {
   const itemRaw = Buffer.concat([pbVarint(1, 20014), pbVarint(2, 2308), pbVarint(4, 1)]);
   const itemManager = pbMessage(1, [itemRaw]);
