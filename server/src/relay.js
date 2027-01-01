@@ -426,7 +426,7 @@ export function createRelay(args) {
 
   flushInjections = () => {
     if (!pendingInjections.length) return;
-    if (!udpSocket || !lastClientSeg || !lastInjectTarget) return;
+    if (!lastClientSeg || !lastInjectTarget) return;
     if (serverSnHigh === null || c2sSnConv === null) return;
     if (decoder?.isSceneLoadingNow && decoder.isSceneLoadingNow()
         && !(decoder?.allowInjectWhileSceneLoading && decoder.allowInjectWhileSceneLoading())) return;
@@ -438,7 +438,7 @@ export function createRelay(args) {
       injectedSns.push(sn);
       const wire = decoder?.xorOut ? decoder.xorOut(frame) : frame;
       const datagram = buildInjectDatagram(lastClientSeg, sn, wire);
-      udpSocket.send(datagram, dport, dst, (error) => {
+      sendToServer(datagram, dport, dst, (error) => {
         if (error) process.stderr.write(`[relay] inject send ${dst}:${dport}: ${error.message}\n`);
         else console.log(`[relay] injected ${frame.length}B frame sn=${sn}`);
       });
@@ -465,6 +465,8 @@ export function createRelay(args) {
   const flows = new Map();
   let udpSocket = null;
   let udpPromise = null;
+  let udp6Socket = null;
+  let udp6Promise = null;
 
   const describePayload = (buf) => {
     // kcpnet 32 字节数据包头：[0]conv u32le [4]token u32le [8]cmd (0x51 PUSH/0x52 ACK/0x53 WASK/0x54 WINS)
@@ -553,12 +555,38 @@ export function createRelay(args) {
     });
     return udpPromise;
   };
+  const getUdp6 = () => {
+    if (udp6Promise) return udp6Promise;
+    udp6Promise = new Promise((resolve, reject) => {
+      const s = dgram.createSocket('udp6');
+      const onBindError = (error) => { udp6Promise = null; reject(error); };
+      s.once('error', onBindError);
+      s.bind(0, () => {
+        s.removeListener('error', onBindError);
+        s.on('error', (error) => process.stderr.write(`[relay] udp6: ${error.message}\n`));
+        s.on('message', onUdpReply);
+        udp6Socket = s;
+        resolve(s);
+      });
+    });
+    return udp6Promise;
+  };
+  // Route by destination IP family: sending to an IPv6 dst from udp4 fails with send EINVAL.
+  const sendToServer = (payload, dport, dst, cb) => {
+    const isV6 = net.isIP(dst) === 6;
+    const promise = isV6 ? getUdp6() : getUdp();
+    promise.then((sock) => sock.send(payload, dport, dst, (error) => cb(error))).catch((error) => cb(error));
+  };
+
   const stopAllFlows = () => {
     flows.clear();
     counters.flows = 0;
     try { udpSocket?.close(); } catch { /* ignore */ }
     udpSocket = null;
     udpPromise = null;
+    try { udp6Socket?.close(); } catch { /* ignore */ }
+    udp6Socket = null;
+    udp6Promise = null;
   };
 
   const closeFlow = (key) => {
@@ -620,19 +648,16 @@ export function createRelay(args) {
       total.packetsIn += 1;
       total.bytesIn += payload.length;
       touchDecoder('c2s', {
-        src, sport, dst, dport, payload, family: 'udp4',
+        src, sport, dst, dport, payload, family: net.isIP(dst) === 6 ? 'udp6' : 'udp4',
       });
       const rewritten = rewriteClientPayload(payload);
       if (rewritten.seg) {
         lastClientSeg = rewritten.seg;
         lastInjectTarget = { dst, dport };
       }
-      getUdp().then((socket) => {
-        socket.send(rewritten.payload, dport, dst, (error) => {
-          if (error) { process.stderr.write(`[relay] udp send ${dst}:${dport}: ${error.message}
-`); return; }
-          if (flushInjections) flushInjections();
-        });
+      sendToServer(rewritten.payload, dport, dst, (error) => {
+        if (error) { process.stderr.write(`[relay] udp send ${dst}:${dport}: ${error.message}\n`); return; }
+        if (flushInjections) flushInjections();
       });
       return;
     }
