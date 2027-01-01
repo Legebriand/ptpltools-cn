@@ -2940,7 +2940,7 @@ export function createDecoder(options = {}) {
   const buildEatBodyForGuid = (guid) => Buffer.concat([
     pbVarint(1, BigInt(guid)),
     pbVarint(2, 1),
-    pbVarint(3, Number(semantic.sceneId) || 2),
+    pbVarint(3, Number(semantic.sceneConfigId) || 2),
   ]);
 
   // FoodQuickBarSetReq (c2s cmd 3932): set slot 0 to the food we are about to eat.
@@ -3403,12 +3403,11 @@ export function createDecoder(options = {}) {
       const looksLikeWater = reqE && reqE.m && pfield(reqE.m, 101);
       if (looksLikeWater || (autoWater.pending && (!reqE || !reqE.m))) {
         const pw = autoWater.pending;
+        const paramE = reqE && reqE.m ? pfield(reqE.m, 101) : null;
+        const echoGuids = paramE && paramE.m ? readVarintList(paramE.m, 1).map((v) => String(v)) : [];
         if (ret === 0) {
           const nowW = Date.now();
-          const paramE = reqE && reqE.m ? pfield(reqE.m, 101) : null;
-          const guids = paramE && paramE.m
-            ? readVarintList(paramE.m, 1).map((v) => String(v))
-            : (pw ? pw.guids.map(String) : []);
+          const guids = echoGuids.length ? echoGuids : (pw ? pw.guids.map(String) : []);
           autoWater.watered += guids.length;
           for (const g of guids) {
             const n = gatherNodes.get(g);
@@ -3421,12 +3420,30 @@ export function createDecoder(options = {}) {
           stateDirty = true;
           dlog('water', `watered ${guids.length} flower(s)${pw ? ' (auto)' : ' (manual)'}`, { guids });
           pushGatherLog({ ok: true, status: 'watered', name: `${guids.length} flower(s)`, guid: '', detail: pw ? 'auto watering accepted' : 'manual watering observed' });
-        } else if (pw) {
-          autoWater.failed += 1;
-          autoWater.pending = null;
-          autoWater.nextAt = Date.now() + Math.max(600, autoWater.intervalMs * 2);
-          autoWater.lastError = `watering rejected (retcode ${ret})`;
-          pushGatherLog({ ok: false, status: 'water-failed', name: `${pw.guids.length} flower(s)`, guid: '', detail: autoWater.lastError });
+        } else {
+          const nowF = Date.now();
+          const guids = echoGuids.length ? echoGuids : (pw ? pw.guids.map(String) : []);
+          // 628 RET_USE_ITEM_WATERING_CAN_TARGET_WATERED / 923 RET_FLOWER_PLANT_ALREADY_WATERED:
+          // server confirms already watered; mark locally so we stop selecting them.
+          if (ret === 628 || ret === 923) {
+            for (const g of guids) {
+              const n = gatherNodes.get(g);
+              if (n) n.flower = { ...(n.flower || {}), watered: true };
+              autoWater.wateredGuids.set(g, nowF);
+            }
+          } else {
+            // 179 distance exceed -> 60s cooldown; 625/925 not plant/not waterable -> 10min cooldown.
+            const cooldownMs = ret === 179 ? 60000 : (ret === 625 || ret === 925 ? 600000 : 15000);
+            for (const g of guids) waterFailUntil.set(g, nowF + cooldownMs);
+          }
+          if (pw) {
+            autoWater.pending = null;
+            autoWater.nextAt = Date.now() + Math.max(600, autoWater.intervalMs * 2);
+            if (ret !== 628 && ret !== 923) autoWater.failed += 1;
+            autoWater.lastError = (ret === 628 || ret === 923) ? null : `watering rejected (retcode ${ret})`;
+            pushGatherLog({ ok: ret === 628 || ret === 923, status: ret === 628 || ret === 923 ? 'watered' : 'water-failed', name: `${guids.length || 1} flower(s)`, guid: '', detail: `retcode ${ret}` });
+          }
+          stateDirty = true;
         }
         return;
       }
@@ -6148,7 +6165,7 @@ export function createDecoder(options = {}) {
       body = pbVarint(1, BigInt(node.guid));
     } else if (cmd === 3601) {
       if (semantic.sceneId === null) return false;
-      body = Buffer.concat([pbVarint(1, BigInt(node.guid)), pbVarint(2, BigInt(semantic.sceneId))]);
+      body = Buffer.concat([pbVarint(1, BigInt(node.guid)), pbVarint(2, BigInt(semantic.sceneConfigId || 2))]);
       const act = bestGatherAction('plant');
       templateKey = act && act.key ? act.key : 'plant:3601';
     } else {
@@ -6240,10 +6257,12 @@ export function createDecoder(options = {}) {
     return Buffer.concat([
       pbVarint(1, BigInt(itemGuid)),
       pbVarint(2, 1),
-      pbVarint(3, Number(semantic.sceneId) || 2),
+      pbVarint(3, Number(semantic.sceneConfigId) || 2),
       pbMessage(101, [pbBytes(1, Buffer.from(packed))]),
     ]);
   };
+
+  const waterFailUntil = new Map(); // guid -> until (rejected by server, e.g. retcode 179/925)
 
   const pickWaterTargets = (now) => {
     const range = Math.max(1, Number(autoWater.rangeM) || 8);
@@ -6255,6 +6274,7 @@ export function createDecoder(options = {}) {
       if (n.x === null || n.z === null) continue;
       const last = autoWater.wateredGuids.get(n.guid) || 0;
       if (now - last < 5000) continue;
+      if ((waterFailUntil.get(n.guid) || 0) > now) continue;
       const d = distanceToNode(n);
       if (d === Infinity || d > range) continue;
       out.push({ node: n, d });
@@ -6322,6 +6342,7 @@ export function createDecoder(options = {}) {
         playerGuid: playerGuid !== null ? playerGuid.toString() : null,
         playerPos,
         sceneId: semantic.sceneId,
+        sceneConfigId: semantic.sceneConfigId,
         sceneEntities,
         creatures: [...creatures.values()],
         attackTemplate: attackTemplate ? attackTemplate.map((e) => ({ f: e.f, raw: e.raw.toString('hex') })) : null,
@@ -6505,6 +6526,7 @@ export function createDecoder(options = {}) {
       if (typeof data.playerGuid === 'string' && /^\d+$/.test(data.playerGuid)) playerGuid = BigInt(data.playerGuid);
       if (data.playerPos && typeof data.playerPos.x === 'number' && typeof data.playerPos.z === 'number') playerPos = data.playerPos;
       if (Number.isFinite(data.sceneId)) { semantic.sceneId = data.sceneId; counters.sceneId = data.sceneId; }
+      if (Number.isFinite(data.sceneConfigId)) semantic.sceneConfigId = data.sceneConfigId;
       if (Number.isFinite(data.sceneEntities)) sceneEntities = data.sceneEntities;
       // Saved creatures are intentionally NOT restored: entity guids from a
       // previous connection session no longer exist on the server (ghost
@@ -11465,6 +11487,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       let candidates = 0;
       for (const n of gatherNodes.values()) {
         if (n.category !== 'plant' || !n.flower || n.flower.watered !== false) continue;
+        if ((waterFailUntil.get(n.guid) || 0) > now) continue;
         if (distanceToNode(n) <= (autoWater.rangeM || 8)) candidates += 1;
       }
       const pw = autoWater.pending;
