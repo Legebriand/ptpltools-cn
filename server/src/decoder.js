@@ -1386,6 +1386,13 @@ let lastStellarSeaAt = 0;
   // EntityData: f1 guid, f2 entityType, f3 configId, f4 location
   //   location: f100 { f1 { f1:x f2:y f3:z } f2 { f2:yaw } }  (world)
   //          or f101 { f1:x100, f2:z100, f3:dir }             (placement grid)
+  // Per-scene plane-grid origin in 0.3m cell-index units at world (x,z)=(0,0).
+  // Verified on real client cmd 150 ToPos vs PosF pairs: main island (832,416), star islet 710000068 (64,64).
+  // Cell (gx,gz) center world = ((gx-ox)+0.5)*0.3; client ToPos index = floor(x/0.3 + ox).
+  const DEFAULT_GRID_ORIGIN = { x: 832, z: 416 };
+  let sceneGridOrigin = { x: DEFAULT_GRID_ORIGIN.x, z: DEFAULT_GRID_ORIGIN.z };
+  let sceneOriginLearned = false;
+  let pendingOriginObs = null;
   const readLocation = (f4) => {
     if (!f4 || !f4.m) return null;
     const world = pfield(f4.m, 100);
@@ -1399,11 +1406,10 @@ let lastStellarSeaAt = 0;
       const gz = numOf(pfield(plane.m, 2), 0);
       const layer = numOf(pfield(plane.m, 3), 1);
       if (typeof gx === 'number' && typeof gz === 'number') {
-        // f4.f101 holds planting-grid cell {gx, gz, layer}, NOT centimetres:
-        // world x = (gx - 989)*0.3 + 47.4, world z = (gz - 509)*0.3 + 28.2
-        // (petit-pro flower.pos_for_cell: origin (990,510), bias (-1,-1), step 0.3m).
-        const wx = Math.round(((gx - 989) * 0.3 + 47.4) * 1000) / 1000;
-        const wz = Math.round(((gz - 509) * 0.3 + 28.2) * 1000) / 1000;
+        // f4.f101 PlaneLocationData holds integer cell (gx, gz) on the current scene's 0.3m plane grid.
+        // Grid origin varies by scene (auto-learned from client cmd 150 ToPos/PosF pairs).
+        const wx = Math.round(((gx - sceneGridOrigin.x + 0.5) * 0.3) * 1000) / 1000;
+        const wz = Math.round(((gz - sceneGridOrigin.z + 0.5) * 0.3) * 1000) / 1000;
         return { x: wx, y: 0, z: wz, yaw: null, plane: { x: gx, y: gz, dir: layer || 1 } };
       }
     }
@@ -1536,6 +1542,8 @@ let lastStellarSeaAt = 0;
       x: pos ? pos.x : (prevNode ? prevNode.x : null),
       y: pos ? pos.y : (prevNode ? prevNode.y : 0),
       z: pos ? pos.z : (prevNode ? prevNode.z : null),
+      planeGx: pos && pos.plane ? pos.plane.x : (prevNode && prevNode.planeGx !== undefined ? prevNode.planeGx : null),
+      planeGz: pos && pos.plane ? pos.plane.y : (prevNode && prevNode.planeGz !== undefined ? prevNode.planeGz : null),
       addedAt: Date.now(),
       sourceGuid: null,
       pickup: !!pfield(m, 21),
@@ -1789,6 +1797,9 @@ let lastStellarSeaAt = 0;
       sceneLoadingSince = Date.now();
       sceneReadyAt = 0;
       sceneLoadSeq += 1;
+      sceneGridOrigin = { x: DEFAULT_GRID_ORIGIN.x, z: DEFAULT_GRID_ORIGIN.z };
+      sceneOriginLearned = false;
+      pendingOriginObs = null;
       const now = Date.now();
       const clientIntent = clientSceneIntentAt > 0 && now - clientSceneIntentAt < CLIENT_SCENE_INTENT_MS;
       const hadPendingStealth = sceneSyncPendingAt > 0;
@@ -3098,6 +3109,31 @@ let lastStellarSeaAt = 0;
     }
     return null;
   };
+
+  const learnSceneGridOrigin = (x, z, toX, toY) => {
+    const vals = [x, z, toX, toY];
+    if (!vals.every((v) => typeof v === 'number' && Number.isFinite(v))) return;
+    const ox = Math.round(toX - Math.floor(x / 0.3));
+    const oz = Math.round(toY - Math.floor(z / 0.3));
+    if (Math.abs(ox) > 100000 || Math.abs(oz) > 100000) return;
+    let accept = false;
+    if (!sceneOriginLearned || (ox === sceneGridOrigin.x && oz === sceneGridOrigin.z)) accept = true;
+    else if (pendingOriginObs && pendingOriginObs.ox === ox && pendingOriginObs.oz === oz) accept = true;
+    pendingOriginObs = { ox, oz };
+    if (!accept) return;
+    const changed = ox !== sceneGridOrigin.x || oz !== sceneGridOrigin.z;
+    sceneOriginLearned = true;
+    if (!changed) return;
+    sceneGridOrigin = { x: ox, z: oz };
+    for (const n of gatherNodes.values()) {
+      if (typeof n.planeGx === 'number' && typeof n.planeGz === 'number') {
+        n.x = Math.round(((n.planeGx - ox + 0.5) * 0.3) * 1000) / 1000;
+        n.z = Math.round(((n.planeGz - oz + 0.5) * 0.3) * 1000) / 1000;
+      }
+    }
+    stateDirty = true;
+  };
+
   const applySemantic = (direction, frame) => {
     const cmd = frame.cmdId;
     if (STELLAR_ACTIVITY_CMDS.has(cmd)) {
@@ -3300,6 +3336,10 @@ let lastStellarSeaAt = 0;
             }
             playerPos = { x, y: typeof y === 'number' ? y : 0, z, yaw };
             lastMoveReportAt = Date.now();
+            const toNode = pfield(root, 2);
+            if (toNode && toNode.m) {
+              learnSceneGridOrigin(x, z, numOf(pfield(toNode.m, 1)), numOf(pfield(toNode.m, 2)));
+            }
           }
         }
       }
@@ -7437,17 +7477,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   const TOOL_AXE = 796;
   const TOOL_SHOVEL = 5628;
   const ORE_CONFIG_IDS = new Set(Array.from({ length: 11 }, (_, i) => 39000 + i));
-  const LANDING_SCALE = 3.0;
-  const LANDING_OFFSET_X = 47.4;
-  const LANDING_OFFSET_Z = 28.2;
-  const JOB_GRID_SCALE = 10;
-  const JOB_GRID_OFFSET_X = 989;
-  const JOB_GRID_OFFSET_Z = 509;
   const float32LE = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(Number(v) || 0, 0); return b; };
   const cellForLanding = (x, z) => {
-    const rx = (Number(x) - LANDING_OFFSET_X) / LANDING_SCALE;
-    const rz = (Number(z) - LANDING_OFFSET_Z) / LANDING_SCALE;
-    return [Math.floor(rx * JOB_GRID_SCALE + 0.5) + JOB_GRID_OFFSET_X, Math.floor(rz * JOB_GRID_SCALE + 0.5) + JOB_GRID_OFFSET_Z, 1];
+    // Exact inverse of plane101 cell-center world mapping: ToPos cell = floor(x/0.3 + sceneGridOrigin.x).
+    return [Math.floor(Number(x) / 0.3 + sceneGridOrigin.x), Math.floor(Number(z) / 0.3 + sceneGridOrigin.z), 1];
   };
   const manhattanFrom = (node, p) => (node && p && node.x !== null && node.z !== null && p.x !== null && p.z !== null)
     ? Math.abs(Number(node.x) - Number(p.x)) + Math.abs(Number(node.z) - Number(p.z)) : Infinity;
@@ -7542,8 +7575,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
 
   const jobPosBody = (x, y, z) => {
-    const gx = Math.floor((Number(x) - LANDING_OFFSET_X) / 0.3) + 990;
-    const gz = Math.floor((Number(z) - LANDING_OFFSET_Z) / 0.3) + 510;
+    const [gx, gz] = cellForLanding(x, z);
+    const sceneMapId = Number(semantic.sceneConfigId) > 0 ? Number(semantic.sceneConfigId) : 2;
     const f6 = Buffer.concat([
       Buffer.from([0x0d]), float32LE(x),
       Buffer.from([0x15]), float32LE(y),
@@ -7554,7 +7587,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       pbMessage(2, [pbVarint(1, gx), pbVarint(2, gz)]),
       pbVarint(3, playerGuid),
       pbBytes(6, f6),
-      pbVarint(10, 2),
+      pbVarint(10, sceneMapId),
       pbVarint(12, 1),
     ]);
   };

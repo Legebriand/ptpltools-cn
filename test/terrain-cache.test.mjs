@@ -147,7 +147,7 @@ function pbInt32(field, val) {
 function moveBody(x, y, z, pg, ang = 90000) {
   const fl = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v, 0); return b; };
   const f6 = Buffer.concat([Buffer.from([0x0d]), fl(x), Buffer.from([0x15]), fl(y), Buffer.from([0x1d]), fl(z), pbInt32(4, ang)]);
-  return Buffer.concat([pbMessage(2, [pbVarint(1, 990), pbVarint(2, 510)]), pbVarint(3, pg), pbBytes(6, f6)]);
+  return Buffer.concat([pbMessage(2, [pbVarint(1, Math.floor(x / 0.3 + 832)), pbVarint(2, Math.floor(z / 0.3 + 416))]), pbVarint(3, pg), pbBytes(6, f6)]);
 }
 
 test('decoder outbound chop teleport y snaps to NavMesh ground height while restore keeps original y; default isolated null', (t) => {
