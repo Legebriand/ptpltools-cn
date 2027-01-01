@@ -39,9 +39,10 @@ test('autoPick single uses 2614+992(855605903)->125(f11=12,f12=1), skips hybrid 
   // 50289 = rank0 base flower; 56000 = rank1 hybrid flower (blue quality)
   h.s2c(5018, pbMessage(1, [flowerEnt(9101, 50289, 1, 1)]));
   h.s2c(5018, pbMessage(1, [flowerEnt(9102, 56000, 1.5, 1)]));
-  assert.equal(h.dec.autoWaterState.pickSkipHybrid, true, 'skip hybrid default true');
-  assert.equal(h.dec.autoWaterState.pickEnabled, false, 'auto pick itself default off until enabled');
-  h.dec.setAutoWater({ enabled: true, pickEnabled: true, teleport: false, gatherRangeM: 4.5 });
+  assert.equal(h.dec.flowerPickState.skipHybrid, true, 'skip hybrid default true');
+  assert.equal(h.dec.flowerPickState.enabled, false, 'auto pick itself default off until enabled');
+  h.dec.setFlowerPick({ enabled: true, teleport: false, gatherRangeM: 4.5 });
+  assert.equal(h.dec.autoWaterState.enabled, false, 'auto pick runs independently while autoWater stays OFF');
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 992), 3000);
   const f2614 = h.injected.filter((f) => f && f.cmdId === 2614)[0];
   assert.ok(f2614, '2614 ReportFurnitureInteractActionReq sent');
@@ -58,10 +59,10 @@ test('autoPick single uses 2614+992(855605903)->125(f11=12,f12=1), skips hybrid 
   assert.equal(fieldNum(f125.body, 12), 1, '125 f12=1');
   // Simulate 987 PickUpFlowerNotify with is_harvested=1
   h.s2c(987, Buffer.concat([pbVarint(1, 9101), pbMessage(2, [flowerEnt(9101, 50289, 1, 1, true)])]));
-  assert.equal(h.dec.autoWaterState.pickedFlowers, 1, '987 credits 1 picked flower');
+  assert.equal(h.dec.flowerPickState.picked, 1, '987 credits 1 picked flower');
   await new Promise((r) => setTimeout(r, 800));
   assert.equal(h.injected.filter((f) => f && f.cmdId === 2614).length, 1, 'no repeat pick of harvested flower and hybrid flower never touched');
-  h.dec.setAutoWater({ enabled: false });
+  h.dec.setFlowerPick({ enabled: false });
 });
 
 test('autoPick batch caps 990 at 9 guids from terrain-tight cluster and credits via 987 without 125', async (t) => {
@@ -69,13 +70,13 @@ test('autoPick batch caps 990 at 9 guids from terrain-tight cluster and credits 
   const parts = [];
   for (let i = 0; i < 12; i++) parts.push(pbMessage(1, [flowerEnt(9200 + i, 50289, 1 + (i % 4) * 0.4, 1 + Math.floor(i / 4) * 0.4)]));
   h.s2c(5018, Buffer.concat(parts));
-  h.dec.setAutoWater({ enabled: true, pickEnabled: true, teleport: false, gatherRangeM: 4.5 });
+  h.dec.setFlowerPick({ enabled: true, teleport: false, gatherRangeM: 4.5 });
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 990), 4000);
   const f990 = h.injected.filter((f) => f && f.cmdId === 990)[0];
   const guids = decodePacked(f990.body);
   assert.equal(guids.length, 9, 'batch 990 packs exactly 9 targets (cap 9, 12 nearby)');
   assert.equal(h.injected.filter((f) => f && f.cmdId === 125).length, 0, 'batch mode sends no single 125 attack');
   for (const g of guids) h.s2c(987, Buffer.concat([pbVarint(1, g), pbMessage(2, [flowerEnt(g, 50289, 1, 1, true)])]));
-  assert.equal(h.dec.autoWaterState.pickedFlowers, 9, '9 picked flowers confirmed via 987');
-  h.dec.setAutoWater({ enabled: false });
+  assert.equal(h.dec.flowerPickState.picked, 9, '9 picked flowers confirmed via 987');
+  h.dec.setFlowerPick({ enabled: false });
 });
