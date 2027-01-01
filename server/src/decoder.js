@@ -6811,7 +6811,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   // Standalone auto flower-pick (split out of autoWater; does not require autoWater.enabled and consumes no stamina).
   const flowerPick = {
     enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 4, standoffM: 0, intervalMs: 350,
-    nextAt: 0, picked: 0, attempts: 0, teleports: 0, failed: 0, lastError: null,
+    nextAt: 0, picked: 0, attempts: 0, teleports: 0, failed: 0, lastError: null, emptySince: 0, lastRunFinished: false,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
   // Standalone tree-shake loop learned from real plum-tree capture (tag 1017968191, slot 31, 125 f11=3, drops via 909).
@@ -6989,6 +6989,22 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     }
     if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
     if (waterPickSession) { waterAdvancePickSession(now); return; }
+    const fpOriginRef = s.originPos || playerPos;
+    if (waterPickPending.size === 0 && flowerRawRemainingCount(fpOriginRef) === 0) {
+      if (!flowerPick.emptySince) { flowerPick.emptySince = now; flowerPick.nextAt = now + 150; return; }
+      if (now - flowerPick.emptySince >= 1200) {
+        restoreOriginOf(flowerPick, 'flowerPick');
+        flowerPick.enabled = false;
+        flowerPick.emptySince = 0;
+        flowerPick.lastRunFinished = true;
+        stateDirty = true;
+        dlog('flower-pick', 'flowerPick finished (raw target pool empty) -> auto disabled and restored');
+        return;
+      }
+      flowerPick.nextAt = now + 150;
+      return;
+    }
+    if (flowerPick.emptySince) flowerPick.emptySince = 0;
     if (now < flowerPick.nextAt) return;
     if (s.phase === 'settle' && now >= s.nextAt) { s.phase = 'anchored'; s.targetGuid = null; s.idleSince = 0; }
     const center = s.phase !== 'idle' ? (s.serverPos || playerPos) : playerPos;
@@ -7254,14 +7270,30 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     shakeTree.nextAt = now + 400;
   };
 
+  const flowerRawRemainingCount = (center) => {
+    const ref = center || playerPos;
+    const range = Math.max(1, Number(flowerPick.rangeM) || 120);
+    let n = 0;
+    for (const x of gatherNodes.values()) {
+      if (!x || x.category !== 'plant' || !x.flower || x.flower.source !== 'flower') continue;
+      if (x.flower.harvested === true) continue;
+      if (x.x === null || x.x === undefined || x.z === null || x.z === undefined) continue;
+      if (flowerPick.skipHybrid !== false) {
+        const r = Number((itemInfo(x.configId) || {}).rank) || 0;
+        if (r >= 1) continue;
+      }
+      if (ref && waterDist2d(x, ref) <= range) n += 1;
+    }
+    return n;
+  };
   const flowerPickView = () => {
     let nearCandidates = 0;
     const now = Date.now();
     for (const n of gatherNodes.values()) if (flowerPickEligible(n, now) && playerPos && waterDist2d(n, playerPos) <= (flowerPick.rangeM || 120)) nearCandidates += 1;
     return {
-      enabled: flowerPick.enabled, teleport: flowerPick.teleport !== false, skipHybrid: flowerPick.skipHybrid !== false,
+      enabled: flowerPick.enabled, lastRunFinished: flowerPick.lastRunFinished === true, teleport: flowerPick.teleport !== false, skipHybrid: flowerPick.skipHybrid !== false,
       rangeM: flowerPick.rangeM, gatherRangeM: flowerPick.gatherRangeM, intervalMs: flowerPick.intervalMs,
-      candidates: nearCandidates, picked: flowerPick.picked || 0, attempts: flowerPick.attempts || 0, teleports: flowerPick.teleports || 0,
+      candidates: nearCandidates, rawRemaining: flowerRawRemainingCount(playerPos), picked: flowerPick.picked || 0, attempts: flowerPick.attempts || 0, teleports: flowerPick.teleports || 0,
       failed: flowerPick.failed || 0, seekPhase: flowerPick.seek ? flowerPick.seek.phase : 'idle', lastError: flowerPick.lastError || null,
     };
   };
@@ -12980,6 +13012,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (typeof opts.skipHybrid === 'boolean') flowerPick.skipHybrid = opts.skipHybrid;
       if (typeof opts.enabled === 'boolean') {
         if (flowerPick.enabled && !opts.enabled) { if (waterPickSession) waterCancelPickSession(true); restoreOriginOf(flowerPick, 'flowerPick'); }
+        if (opts.enabled && !flowerPick.enabled) { flowerPick.emptySince = 0; flowerPick.lastRunFinished = false; }
         flowerPick.enabled = opts.enabled;
       }
       if (Number.isFinite(Number(opts.rangeM))) flowerPick.rangeM = Math.max(1, Math.min(300, Number(opts.rangeM)));
