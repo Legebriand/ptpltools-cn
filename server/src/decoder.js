@@ -22,7 +22,7 @@ import { KcpStream } from './kcp.js';
 import { decodeMessage, summarize } from './proto.js';
 import { parseDeep, pfield, pfields, numOf, readTransform, readVarintBig, varintBigOf } from './deep.js';
 import { buildFrame, buildHead, pbVarint, pbMessage, pbBytes, writeVarint } from './proto-build.js';
-import { itemInfo, creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf } from './catalog.js';
+import { itemInfo, creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf, npcNameZhOf } from './catalog.js';
 import { detectRegion, getRegion, defaultRegion } from './regions.js';
 import { DailyStats } from './daily-stats.js';
 import { findOfficialCookRecipe, officialRecipeList, planCookByFlow, applianceLabel, loadCookOfficial } from './cook-flow.js';
@@ -7018,14 +7018,14 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const g = String(guid);
       if (seen.has(g) || x === null || z === null || x === undefined || z === undefined) return;
       seen.add(g);
-      out.push({ id: g, guid: g, configId: Number(configId), nameZh: nameZhOf(Number(configId)) || nameFallback || ('目标 #' + configId), x: Number(x), y: Number(y) || 0, z: Number(z) });
+      out.push({ id: g, guid: g, configId: Number(configId), nameZh: nameFallback || nameZhOf(Number(configId)) || ('目标 #' + configId), x: Number(x), y: Number(y) || 0, z: Number(z) });
     };
     for (const n of radarNpcNodes.values()) {
       if (Number(n.configId) !== Number(configId)) continue;
       let x = n.x, y = n.y, z = n.z;
       const ent = entities.get(n.guid);
       if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { x = ent.x; y = ent.y; z = ent.z; }
-      pushItem(n.guid, x, y, z, 'NPC');
+      pushItem(n.guid, x, y, z, npcNameZhOf(Number(n.configId)) || 'NPC');
     }
     for (const n of gatherNodes.values()) { if (Number(n.configId) === Number(configId)) pushItem(n.guid, n.x, n.y, n.z, n.name); }
     for (const c of creatures.values()) { if (Number(c.configId) === Number(configId)) pushItem(c.guid, c.x, c.y, c.z, c.name); }
@@ -7042,7 +7042,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const ent = entities.get(n.guid);
       if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { x = ent.x; y = ent.y; z = ent.z; }
       if (x === null || z === null || x === undefined || z === undefined) continue;
-      out.push({ id: String(n.guid), guid: String(n.guid), configId: Number(n.configId) || 0, label: nameZhOf(Number(n.configId)) || ('NPC·' + (n.configId || '')), x: Number(x), y: Number(y) || 0, z: Number(z), sceneId: semantic.sceneId, distance: distToPlayerXZ(x, z) });
+      out.push({ id: String(n.guid), guid: String(n.guid), configId: Number(n.configId) || 0, label: npcNameZhOf(Number(n.configId)) || ('NPC·' + (n.configId || '')), x: Number(x), y: Number(y) || 0, z: Number(z), sceneId: semantic.sceneId, distance: distToPlayerXZ(x, z) });
     }
     out.sort((a, b) => (a.distance === null ? 1e9 : a.distance) - (b.distance === null ? 1e9 : b.distance));
     return out;
@@ -7097,6 +7097,7 @@ const saveState = () => {
         quickFoodSlots: [...quickFoodSlots].map(([idx, slot]) => [idx, slot.guid, slot.at]),
         savedTpPoints: savedTpPoints.map((p) => ({ ...p })),
         tpTaskCache: [...taskTargets.values()].slice(-400),
+        npcNodeCache: [...radarNpcNodes.values()].slice(0, 200).map((n) => ({ guid: n.guid, configId: n.configId, x: n.x, y: n.y, z: n.z })),
         tpTrackingCache: { curTrackType, entries: [...trackingMap.values()].slice(-40) },
         autoSellNpcConfigId: autoSell.learnedNpcConfigId,
         autoSellNpcsSceneId: sellNpcsSceneId,
@@ -7328,6 +7329,11 @@ const saveState = () => {
         trackingMap.clear();
         for (const e of data.tpTrackingCache.entries) { if (e && e.id) trackingMap.set(e.trackType + ':' + e.id + ':' + e.sourceType, { ...e, seq: ++trackingSeq }); }
         curTrackType = Number(data.tpTrackingCache.curTrackType) || curTrackType;
+      }
+      if (Array.isArray(data.npcNodeCache) && radarNpcNodes.size === 0) {
+        for (const n of data.npcNodeCache) {
+          if (n && n.guid && Number(n.configId) > 0) radarNpcNodes.set(String(n.guid), { guid: String(n.guid), configId: Number(n.configId), x: Number.isFinite(Number(n.x)) ? Number(n.x) : null, y: Number(n.y) || 0, z: Number.isFinite(Number(n.z)) ? Number(n.z) : null, lastSeen: Date.now() });
+        }
       }
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
       if (typeof data.eatTemplate === 'string' && data.eatTemplate.length >= 2) eatTemplate = Buffer.from(data.eatTemplate, 'hex');
@@ -12656,7 +12662,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { nx = ent.x; ny = ent.y; nz = ent.z; }
         if (nx === null || nz === null || nx === undefined || nz === undefined || seenIds.has(n.guid)) continue;
         seenIds.add(n.guid);
-        points.push(baseExtra(n.guid, 'npc', nx, ny, nz, nameZhOf(n.configId) || ('NPC' + (n.configId ? '·' + n.configId : '')), n.configId));
+        points.push(baseExtra(n.guid, 'npc', nx, ny, nz, npcNameZhOf(n.configId) || ('NPC' + (n.configId ? '·' + n.configId : '')), n.configId));
       }
       for (const p of otherPlayers.values()) {
         if (playerUid !== null && String(p.uid) === String(playerUid)) continue;
@@ -12835,7 +12841,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         const n = radarNpcNodes.get(String(act.longId));
         if (n.x !== null && n.z !== null) {
           const r = api.teleportToPosition({ x: n.x, y: n.y, z: n.z, standoffM: 1.6, snapGround: true });
-          lastQuestTp = r && r.ok ? { ok: true, via: 'entity', trackId: taskId, name: nameZhOf(n.configId) || '追踪目标', at: Date.now() } : { ok: false, trackId: taskId, error: r && r.error, at: Date.now() };
+          lastQuestTp = r && r.ok ? { ok: true, via: 'entity', trackId: taskId, name: npcNameZhOf(n.configId) || '追踪目标', at: Date.now() } : { ok: false, trackId: taskId, error: r && r.error, at: Date.now() };
           return Object.assign({}, r, { quest: lastQuestTp });
         }
       }

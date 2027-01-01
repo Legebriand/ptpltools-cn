@@ -20,6 +20,7 @@ const CREATURES = loadMap('creature-catalog.json');
 const FOODS = loadMap('food-catalog.json');
 const INGREDIENTS = loadMap('ingredient-catalog.json');
 const ZH_NAMES = loadMap('zh-names.json');
+const NPC_NAMES = loadMap('npc-names.json');
 const ITEMS = loadMap('item-catalog.json');
 
 // Attach official Simplified Chinese display names alongside the original
@@ -38,6 +39,12 @@ export function itemInfo(configId) {
 export function nameZhOf(configId) {
   if (configId === null || configId === undefined) return null;
   return ZH_NAMES[String(configId)] || null;
+}
+
+// Official NpcCfg names only (never fall back to ZH_NAMES, where small IDs collide with furniture sets).
+export function npcNameZhOf(configId) {
+  if (configId === null || configId === undefined) return null;
+  return NPC_NAMES[String(configId)] || null;
 }
 
 const FOODS_BY_RECIPE_ID = new Map();
