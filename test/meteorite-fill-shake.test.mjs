@@ -41,7 +41,7 @@ test('meteorite dig defaults to all mounds and auto fill-pit sends 914 for 10201
   h.s2c(5018, pbMessage(1, [mound]));
   const pit = Buffer.concat([pbVarint(1, 77001), pbVarint(2, 16), pbVarint(3, 10201), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
   h.s2c(5018, pbMessage(1, [pit]));
-  const r = h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true });
+  const r = h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true, fillProtocolVerified: true });
   assert.equal(r.ok, true, JSON.stringify(r));
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 73001), 3000);
   assert.equal(h.injected.filter((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 77001).length, 0, 'fill 914 only after dig ack/completion');
@@ -75,4 +75,20 @@ test('meteorite card UI drops max-ores input, adds auto fill-pit checkbox, route
   assert.equal(receivedOpts.fillPit, true);
   const r2 = await fetch(base + '/api/meteorite/fill-pit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fillPit: false }) });
   assert.equal((await r2.json()).meteorite.fillPit, false);
+});
+
+test('by default fillPit does NOT fire unverified 914 on 10201 and exposes honest calibration fillNote', async (t) => {
+  const h = mkH(t);
+  const mound = Buffer.concat([pbVarint(1, 74001), pbVarint(2, 17), pbVarint(3, 10202), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
+  const pit = Buffer.concat([pbVarint(1, 78001), pbVarint(2, 16), pbVarint(3, 10201), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
+  h.s2c(5018, pbMessage(1, [mound]));
+  h.s2c(5018, pbMessage(1, [pit]));
+  h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true });
+  assert.equal(h.dec.autoMeteoriteState.fillPit, true);
+  assert.ok(h.dec.autoMeteoriteState.fillNote.includes('待校准'), 'UI note warns protocol unverified instead of reporting fake fills');
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 74001), 3000);
+  h.s2c(915, Buffer.alloc(0));
+  await new Promise((r) => setTimeout(r, 600));
+  assert.equal(h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 78001), false, 'no fake 914 sent to 10201 pit while protocol unverified');
+  assert.equal(h.dec.autoMeteoriteState.pitsFilled, 0, 'no fake pitsFilled counted');
 });
