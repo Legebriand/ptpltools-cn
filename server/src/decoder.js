@@ -3256,17 +3256,28 @@ export function createDecoder(options = {}) {
       }
       return;
     }
-    if (cmd === 150) { // PlayMoveReq: f6 { f1:x, f2:y, f3:z } is the real client player position
+    if (cmd === 150) { // PlayMoveReq: f6 NewPos PosF { X=1, Y=2, Z=3, Ang=4 } is the real client position + heading
       const root = parseDeep(frame.body);
-      const f6 = pfield(root, 6);
-      if (f6 && f6.m) {
-        const x = numOf(pfield(f6.m, 1));
-        const y = numOf(pfield(f6.m, 2));
-        const z = numOf(pfield(f6.m, 3));
+      let posNode = pfield(root, 6);
+      // ClientMoveSync.position (f11.f1) is also a PosF; use it only when f6 NewPos is absent.
+      if (!posNode || !posNode.m) {
+        const f11 = pfield(root, 11);
+        if (f11 && f11.m) posNode = pfield(f11.m, 1);
+      }
+      if (posNode && posNode.m) {
+        const x = numOf(pfield(posNode.m, 1));
+        const y = numOf(pfield(posNode.m, 2));
+        const z = numOf(pfield(posNode.m, 3));
         if (typeof x === 'number' && typeof z === 'number') {
           counters.lastToolPos = { x, y, z };
           if (direction === 'c2s') {
-            playerPos = { x, y: typeof y === 'number' ? y : 0, z };
+            // PosF.Ang is int32 in milli-degrees (verified on real captures: 339576 = 339.576 deg).
+            const angRaw = numOf(pfield(posNode.m, 4));
+            let yaw = playerPos && typeof playerPos.yaw === 'number' ? playerPos.yaw : undefined;
+            if (angRaw !== null && angRaw !== undefined && Number.isFinite(Number(angRaw))) {
+              yaw = ((Number(angRaw) / 1000) % 360 + 360) % 360;
+            }
+            playerPos = { x, y: typeof y === 'number' ? y : 0, z, yaw };
             lastMoveReportAt = Date.now();
           }
         }

@@ -137,9 +137,16 @@ function f32val(buf, fieldNo) {
   const e = m && m.m ? pfield(m.m, fieldNo) : null;
   return e ? numOf(e) : null;
 }
-function moveBody(x, y, z, pg) {
+function pbInt32(field, val) {
+  let v = BigInt.asUintN(64, BigInt(val));
+  const out = [(field << 3) | 0];
+  while (v >= 0x80n) { out.push(Number(v & 0x7fn) | 0x80); v >>= 7n; }
+  out.push(Number(v));
+  return Buffer.from(out);
+}
+function moveBody(x, y, z, pg, ang = 90000) {
   const fl = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v, 0); return b; };
-  const f6 = Buffer.concat([Buffer.from([0x0d]), fl(x), Buffer.from([0x15]), fl(y), Buffer.from([0x1d]), fl(z), pbVarint(4, 1)]);
+  const f6 = Buffer.concat([Buffer.from([0x0d]), fl(x), Buffer.from([0x15]), fl(y), Buffer.from([0x1d]), fl(z), pbInt32(4, ang)]);
   return Buffer.concat([pbMessage(2, [pbVarint(1, 990), pbVarint(2, 510)]), pbVarint(3, pg), pbBytes(6, f6)]);
 }
 
@@ -234,4 +241,29 @@ test('getRadar player coords follow live cmd 150 movement reports instead of sta
   h.c2s(150, moveBody(25.25, 0.5, -14.75, 88001n));
   assert.equal(Number(h.dec.getRadar().player.x.toFixed(2)), 25.25, 'second move report updates radar x (does not freeze at old spot)');
   assert.equal(Number(h.dec.getRadar().player.z.toFixed(2)), -14.75, 'second move report updates radar z');
+
+  // Facing: inject stale entity yaw=180 via readTransform rot { f2: float32 } and verify PosF.Ang overrides it live
+  const f32le = (v) => { const b = Buffer.alloc(4); b.writeFloatLE(v, 0); return b; };
+  const rotF2 = Buffer.concat([Buffer.from([0x15]), f32le(180)]);
+  const syncWithYaw = Buffer.concat([
+    pbVarint(1, 88001),
+    pbMessage(3, [pbVarint(3, 777)]),
+    pbMessage(11, [pbMessage(100, [
+      pbMessage(1, [pbVarint(1, 31), pbVarint(2, 1), pbVarint(3, 35)]),
+      pbBytes(2, rotF2),
+    ])]),
+  ]);
+  // Trigger entity transform sync AFTER >15s without move reports so pe.yaw=180 lands in entities
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.after(() => t.mock.timers.reset());
+  t.mock.timers.tick(20000);
+  h.s2c(10327, syncWithYaw);
+  assert.ok(Math.abs(h.dec.getRadar().player.yaw - 180) < 0.01, 'stale entity yaw=180 used only as fallback when no recent cmd 150');
+
+  h.c2s(150, moveBody(26, 0.5, -10, 88001n, 339576));
+  assert.ok(Math.abs(h.dec.getRadar().player.yaw - 339.576) < 1e-6, 'cmd 150 Ang=339576 (milli-degrees) -> yaw 339.576 deg, overriding stale entity yaw 180');
+  h.c2s(150, moveBody(28, 0.5, -8, 88001n, 90000));
+  assert.ok(Math.abs(h.dec.getRadar().player.yaw - 90) < 1e-6, 'Ang=90000 -> yaw 90 deg east (+x) on subsequent move');
+  h.c2s(150, moveBody(30, 0.5, -6, 88001n, -90000));
+  assert.ok(Math.abs(h.dec.getRadar().player.yaw - 270) < 1e-6, 'negative Ang=-90000 normalizes to 270 deg');
 });
