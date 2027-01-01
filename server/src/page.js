@@ -531,32 +531,33 @@ const PAGE = `<!doctype html>
 .cap-shiny-badge { background: #fae8ff; color: #c026d3; border: 1px solid #f5d0fe; }
 
 
-  .radar-chips { display: flex; flex-wrap: wrap; gap: 4px; }
-  .radar-chip { padding: 4px 10px; border: 1px solid #d4c19c; border-radius: 999px; background: #fffdf6; color: #6b5a45; font: inherit; font-size: 12px; cursor: pointer; }
-  .radar-chip.on { background: #c86a2a; border-color: #c86a2a; color: #fff; font-weight: 700; }
-  .radar-stats { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
-  .radar-stat { flex: 1; min-width: 96px; background: var(--paper-3); border: 1px solid #dccbae; border-radius: 12px; padding: 6px 10px; display: flex; flex-direction: column; cursor: pointer; user-select: none; }
-  .radar-stat strong { font-size: 16px; color: var(--brown); font-family: Consolas, monospace; }
-  .radar-stat span { font-size: 11px; color: var(--ink-soft); }
-  .radar-main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); gap: 12px; align-items: start; margin-top: 8px; }
-  @media (max-width: 1100px) { .radar-main { grid-template-columns: 1fr; } }
-  .radar-canvas { width: 100%; height: 440px; display: block; border-radius: 14px; background: #faf5eb; border: 1px solid #dccbae; cursor: grab; touch-action: none; }
-  .radar-side { background: var(--paper-3); border: 1px solid #dccbae; border-radius: 14px; padding: 10px 12px; min-height: 440px; box-sizing: border-box; }
-  .radar-detail-title { font-size: 15px; font-weight: 800; color: var(--brown); margin-bottom: 4px; }
-  .radar-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #e5d6bd; }
-  .radar-kv span { color: var(--ink-soft); flex: none; }
-  .radar-kv strong { font-weight: 600; text-align: right; word-break: break-all; }
-  .radar-list-head { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12.5px; color: var(--ink-soft); }
-  .radar-list { max-height: 280px; overflow-y: auto; margin-top: 6px; border: 1px solid #e3d3b8; border-radius: 10px; background: #fffdf6; }
-  .radar-row { display: grid; grid-template-columns: 4px 44px minmax(110px, 1.4fr) 44px minmax(110px, 1.2fr) 62px 56px; align-items: center; gap: 6px; padding: 5px 8px 5px 0; font-size: 12px; border-bottom: 1px solid #f2e8d5; cursor: pointer; }
-  .radar-row:last-child { border-bottom: none; }
-  .radar-row:hover { background: #f9f1e3; }
-  .radar-row.sel { background: #fbead3; }
-  .radar-row .bar { align-self: stretch; border-radius: 2px; margin: 2px 0 2px 4px; }
-  .top-refresh { margin-left: auto; flex: 0 1 390px; min-width: 290px; background: var(--paper-2); border: 2px solid var(--brown); border-radius: 18px; padding: 8px 12px 9px; box-shadow: 4px 4px 0 var(--shadow); }
+  .topbar { align-items: stretch; }
+  .top-refresh { margin-left: auto; flex: 1 1 480px; max-width: 860px; min-width: 300px; box-sizing: border-box; background: var(--paper-2); border: 2px solid var(--brown); border-radius: 18px; padding: 8px 14px 9px; box-shadow: 4px 4px 0 var(--shadow); display: flex; flex-direction: column; justify-content: center; }
   main.radar-wide { grid-template-columns: 148px minmax(0, 1fr); }
   @media (max-width: 980px) { main.radar-wide { grid-template-columns: 1fr; } .top-refresh { flex: 1 1 100%; margin-left: 0; } }
-  .radar-row { grid-template-columns: 4px 44px minmax(100px, 1.4fr) 44px minmax(96px, 1.1fr) 58px 48px 48px; }
+  .radar-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .radar-chip { padding: 3px 10px; border: 1px solid #d4c19c; border-radius: 999px; background: #fffdf6; color: #6b5a45; font: inherit; font-size: 12px; cursor: pointer; }
+  .radar-chip.on { background: #c86a2a; border-color: #c86a2a; color: #fff; font-weight: 700; }
+  .radar-stats { display: flex; align-items: center; gap: 8px; margin: 6px 0; flex-wrap: wrap; }
+  .radar-stat { flex: 0 0 auto; background: var(--paper-3); border: 1px solid #dccbae; border-radius: 999px; padding: 3px 10px; display: flex; flex-direction: row; align-items: baseline; gap: 6px; cursor: default; user-select: none; }
+  .radar-stat strong { font-size: 13px; color: var(--brown); font-family: Consolas, monospace; }
+  .radar-stat span { font-size: 11px; color: var(--ink-soft); }
+  .radar-sel-wrap { background: var(--paper-3); border: 1px solid #dccbae; border-radius: 10px; padding: 5px 10px; margin: 6px 0; }
+  .radar-detail-body { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .radar-detail-title { font-size: 13px; font-weight: 800; color: var(--brown); }
+  .radar-inline-kv { font-size: 11.5px; white-space: nowrap; }
+  .radar-inline-kv span { color: var(--ink-soft); margin-right: 3px; }
+  .radar-canvas { width: 100%; height: 560px; display: block; border-radius: 14px; background: #faf5eb; border: 1px solid #dccbae; cursor: grab; touch-action: none; }
+  .radar-list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--ink-soft); }
+  .radar-table-wrap { margin-top: 5px; border: 1px solid #e3d3b8; border-radius: 10px; overflow: auto; max-height: 300px; background: #fffdf6; }
+  .radar-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+  .radar-table th { position: sticky; top: 0; background: #f5ecdc; color: var(--ink-soft); font-weight: 600; text-align: left; padding: 5px 8px; border-bottom: 1px solid #e3d3b8; font-size: 11.5px; z-index: 1; }
+  .radar-table td { padding: 4px 8px; border-bottom: 1px solid #f2e8d5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; height: 26px; box-sizing: border-box; vertical-align: middle; }
+  .radar-table th.num, .radar-table td.num { text-align: right; font-family: Consolas, monospace; }
+  .radar-table tbody tr:hover { background: #f9f1e3; }
+  .radar-table tbody tr.sel { background: #fbead3; }
+  .radar-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; vertical-align: 1px; }
+  .radar-foot { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 11.5px; color: var(--ink-soft); margin-top: 6px; min-height: 16px; }
 </style>
 <body>
 <header class='topbar'>
@@ -1138,13 +1139,13 @@ const PAGE = `<!doctype html>
     </div>
     <div class='page-panel' id='page-esp' data-page='esp'>
       <section class='card'>
-        <div class='card-head'>
+        <div class='card-head' style='margin-bottom:6px'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>生物雷达</h2>
           <span class='sub' id='radarLiveBadge'>平面雷达</span>
         </div>
-        <div class='row' style='flex-wrap:wrap;gap:8px;align-items:center'>
-          <input type='search' id='radarSearch' placeholder='搜索生物名称 / ID（ESC 清空）' style='flex:1;min-width:180px;padding:6px 10px;border:2px solid #d4c19c;border-radius:8px;font:inherit;background:#fffdf6;color:var(--ink)'>
+        <div class='row' style='flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:4px'>
+          <input type='search' id='radarSearch' placeholder='⌕ 搜索生物名称 / ID（ESC 清空）' style='flex:1;min-width:160px;padding:5px 10px;border:1px solid #d4c19c;border-radius:8px;font-size:12.5px;background:#fffdf6;color:var(--ink)'>
           <div class='radar-chips' id='radarRankChips'>
             <button type='button' class='radar-chip on' data-rank='all'>全部</button>
             <button type='button' class='radar-chip' data-rank='3'>金</button>
@@ -1153,54 +1154,52 @@ const PAGE = `<!doctype html>
             <button type='button' class='radar-chip' data-rank='shiny'>炫彩</button>
           </div>
         </div>
-        <div class='row' style='flex-wrap:wrap;gap:10px;align-items:center;margin-top:6px'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowFish' checked> <span>显示鱼类</span></label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarFollowPlayer' checked> <span>跟随玩家居中</span></label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarRotate'> <span>随视角旋转</span></label>
-          <label class='field'>区域 <select id='radarRegion'><option value='all'>全部区域</option></select></label>
-          <button type='button' class='btn' id='radarHomeBtn'>回到玩家</button>
-          <span class='sub' id='radarScaleText' style='font-size:11px'>平面 1:1 坐标投影 · 滚轮缩放</span>
+        <div class='row' style='flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:6px'>
+          <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowFish' checked> <span>显示鱼类</span></label>
+          <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarFollowPlayer' checked> <span>跟随玩家居中</span></label>
+          <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarRotate'> <span>随视角旋转</span></label>
+          <label class='field' style='font-size:12px'>区域 <select id='radarRegion' style='padding:3px 6px;font-size:12px'><option value='all'>全部区域</option></select></label>
+          <button type='button' class='btn row-btn' id='radarHomeBtn'>回到玩家</button>
+          <span class='sub' id='radarScaleText' style='margin-left:auto;font-size:11px'>平面 1:1 坐标投影</span>
         </div>
         <div class='radar-stats'>
           <div class='radar-stat' title='在场生物总数'><strong id='radarStatTotal'>0</strong><span>在场生物</span></div>
           <div class='radar-stat' title='不同物种数量'><strong id='radarStatSpecies'>0</strong><span>物种数</span></div>
-          <div class='radar-stat' id='radarSortBox' title='点击切换列表排序（稀有度/数量/名称）'><strong id='radarStatShown'>0</strong><span id='radarSortLabel'>显示中 · 排序：稀有度</span></div>
+          <div class='radar-stat' id='radarSortBox' title='点击切换列表排序（稀有度/数量/名称）' style='cursor:pointer'><strong id='radarStatShown'>0</strong><span id='radarSortLabel'>显示中 · 稀有度</span></div>
         </div>
-        <div class='radar-main'>
-          <div>
-            <canvas id='radarMapCanvas' class='radar-canvas'></canvas>
-            <div class='sub' style='margin-top:4px;font-size:11.5px'>平面地图（x 右 / z 方向按视角设置）· 拖拽平移 · 滚轮缩放 · 双击或「回到玩家」复位 · 单击点选</div>
-          </div>
-          <div class='radar-side'>
-            <div class='sub' id='radarDetailEmpty'>在平面图或下方列表点击一只生物查看坐标与详情；传送需显式点击「传送到位置」按钮。</div>
-            <div id='radarDetailBody' style='display:none'>
-              <div class='radar-detail-title' id='radarDName'>-</div>
-              <div class='sub' id='radarDMeta'>-</div>
-              <div class='radar-kv'><span>世界坐标 (x, y, z)</span><strong id='radarDW'>-</strong></div>
-              <div class='radar-kv'><span>相对玩家偏移 Δx / Δz</span><strong id='radarDOff'>-</strong></div>
-              <div class='radar-kv'><span>方位角（正北0°顺时针）</span><strong id='radarDBearing'>-</strong></div>
-              <div class='radar-kv'><span>距玩家水平距离</span><strong id='radarDDist'>-</strong></div>
-              <div class='row' style='gap:8px;flex-wrap:wrap;margin-top:8px'>
-                <label class='field'>站距 <select id='radarTpMode'><option value='1.6'>旁站 1.6m</option><option value='0'>落点 0m</option><option value='2.5'>旁站 2.5m</option></select></label>
-                <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarSnapGround' checked> <span>贴地修正</span></label>
-              </div>
-              <div class='row' style='gap:6px;flex-wrap:wrap;margin-top:8px'>
-                <button type='button' class='btn primary' id='radarTpBtn'>传送到位置</button>
-                <button type='button' class='btn' id='radarCapBtn'>手动捕捉</button>
-                <button type='button' class='btn' id='radarBackBtn'>返回原位</button>
-                <button type='button' class='btn' id='radarFocusBtn'>聚焦目标</button>
-                <button type='button' class='btn' id='radarClearSelBtn'>取消选择</button>
-              </div>
-            </div>
-            <div class='sub' id='radarTpStatus' style='margin-top:6px'>传送通过 cmd 150 位置上报直达目标旁，不占用官方传送点。</div>
+        <div class='radar-sel-wrap'>
+          <div class='sub' id='radarDetailEmpty' style='font-size:12px'>在平面图或下方列表单击选中生物（查看坐标/手动捕捉/传送需点显式按钮）</div>
+          <div id='radarDetailBody' class='radar-detail-body' style='display:none'>
+            <span class='radar-detail-title' id='radarDName'>-</span>
+            <span class='sub' id='radarDMeta' style='font-size:11px'>-</span>
+            <span class='radar-inline-kv'><span>坐标</span><strong id='radarDW'>-</strong></span>
+            <span class='radar-inline-kv'><span>偏移</span><strong id='radarDOff'>-</strong></span>
+            <span class='radar-inline-kv'><span>方位</span><strong id='radarDBearing'>-</strong></span>
+            <span class='radar-inline-kv'><span>距离</span><strong id='radarDDist'>-</strong></span>
+            <label class='field' style='font-size:11.5px;flex-direction:row;align-items:center;gap:3px'>站距 <select id='radarTpMode' style='padding:2px 4px;font-size:11.5px'><option value='1.6'>1.6m</option><option value='0'>0m</option><option value='2.5'>2.5m</option></select></label>
+            <label style='font-size:11.5px;display:inline-flex;align-items:center;gap:3px'><input type='checkbox' id='radarSnapGround' checked>贴地</label>
+            <button type='button' class='btn row-btn primary' id='radarTpBtn'>传送到位置</button>
+            <button type='button' class='btn row-btn' id='radarBackBtn'>返回原位</button>
+            <button type='button' class='btn row-btn' id='radarCapBtn'>手动捕捉</button>
+            <button type='button' class='btn row-btn' id='radarFocusBtn'>聚焦</button>
+            <button type='button' class='btn row-btn' id='radarClearSelBtn'>取消</button>
           </div>
         </div>
+        <canvas id='radarMapCanvas' class='radar-canvas'></canvas>
         <div class='radar-list-head'>
-          <span>生物列表（单击选中并在平面图上聚焦；排序切到「数量」时按同名合并）</span>
-          <button type='button' class='btn' id='radarSortBtn'>列表排序：稀有度</button>
+          <span>生物列表（单击选中聚焦；「数量」排序下按同名合并）</span>
+          <button type='button' class='btn row-btn' id='radarSortBtn'>列表排序：稀有度</button>
         </div>
-        <div class='sub' id='radarCapStatus' style='margin-top:4px;min-height:16px'></div>
-        <div class='radar-list' id='radarList'></div>
+        <div class='radar-table-wrap'>
+          <table class='radar-table'>
+            <thead><tr><th style='width:8%'>品质</th><th style='width:22%'>名称</th><th style='width:7%'>体型</th><th style='width:8%' class='num'>数量</th><th style='width:21%'>坐标 (x, z)</th><th style='width:10%' class='num'>距离</th><th style='width:24%'>操作</th></tr></thead>
+            <tbody id='radarListBody'></tbody>
+          </table>
+        </div>
+        <div class='radar-foot'>
+          <span id='radarCapStatus'></span>
+          <span id='radarTpStatus'>传送走 cmd 150 位置上报直达目标旁 · 拖拽平移 / 滚轮缩放 / 双击回玩家</span>
+        </div>
       </section>
     </div>
     <div class='page-panel' id='page-camera' data-page='camera'>
@@ -3741,47 +3740,45 @@ function renderRadarPanel(st) {
   const sigParts = [radarUi.sortMode, radarUi.selectedGuid || '', rows.length];
   for (const row of rows.slice(0, 200)) sigParts.push(row.guid + ':' + row.name + ':' + row.count + ':' + (row.dist !== null ? row.dist.toFixed(1) : '-'));
   const key = sigParts.join('|');
-  const box = $('radarList');
+  const box = $('radarListBody');
   if (box && key !== radarUi.listKey) {
     radarUi.listKey = key;
     box.innerHTML = '';
     if (!rows.length) {
-      const emp = document.createElement('div');
-      emp.className = 'sub'; emp.style.padding = '10px'; emp.textContent = '暂无符合筛选条件的生物';
-      box.appendChild(emp);
+      const tr0 = document.createElement('tr');
+      const td0 = document.createElement('td');
+      td0.colSpan = 7; td0.textContent = '暂无符合筛选条件的生物';
+      tr0.appendChild(td0); box.appendChild(tr0);
     }
     for (const row of rows.slice(0, 200)) {
-      const div = document.createElement('div');
-      div.className = 'radar-row';
-      if (row.guid === radarUi.selectedGuid) radarSetClass(div, 'sel', true);
-      const bar = document.createElement('div');
-      bar.className = 'bar'; bar.style.background = row.colorId > 0 ? '#be185d' : (RADAR_RANK_COLORS[Number(row.rarity)] || '#94a3b8');
-      div.appendChild(bar);
-      const rk = document.createElement('span');
-      rk.textContent = row.colorId > 0 ? '炫彩' : (row.rarity === 3 ? '金' : (row.rarity === 2 ? '紫' : '普通'));
-      rk.style.color = row.colorId > 0 ? '#be185d' : (RADAR_RANK_COLORS[Number(row.rarity)] || '#64748b');
-      div.appendChild(rk);
-      const nm = document.createElement('span');
-      nm.textContent = row.name + (row.count > 1 ? ' ×' + row.count : '');
-      div.appendChild(nm);
-      const st = document.createElement('span'); st.textContent = row.sizeStar ? row.sizeStar + '★' : '-'; div.appendChild(st);
-      const ll = document.createElement('span'); ll.textContent = row.wx.toFixed(1) + ', ' + row.wz.toFixed(1); ll.title = '平面世界坐标 x, z (m)'; div.appendChild(ll);
-      const dd = document.createElement('span'); dd.textContent = row.dist !== null ? row.dist.toFixed(1) + 'm' : '-'; div.appendChild(dd);
-      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn'; btn.textContent = '定位';
-      btn.addEventListener('click', (ev) => {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
-        selectRadarTarget(row.guid, true);
-      });
-      div.appendChild(btn);
-      const capB = document.createElement('button'); capB.type = 'button'; capB.className = 'btn primary'; capB.textContent = '捕捉';
-      capB.title = '手动捕捉该生物（guid ' + row.guid + '）';
-      capB.addEventListener('click', (ev) => {
-        if (ev && ev.stopPropagation) ev.stopPropagation();
-        radarCaptureGuid(row.guid, row.name, capB);
-      });
-      div.appendChild(capB);
-      div.addEventListener('click', () => selectRadarTarget(row.guid, true));
-      box.appendChild(div);
+      const tr = document.createElement('tr');
+      if (row.guid === radarUi.selectedGuid) radarSetClass(tr, 'sel', true);
+      const mkTd = (txt, cls) => { const td = document.createElement('td'); if (cls) td.className = cls; td.textContent = txt; return td; };
+      const rarTxt = row.colorId > 0 ? '炫彩' : (row.rarity === 3 ? '金' : (row.rarity === 2 ? '紫' : '普通'));
+      const rkTd = mkTd('', '');
+      const dot = document.createElement('span');
+      dot.className = 'radar-dot';
+      dot.style.background = row.colorId > 0 ? '#be185d' : (RADAR_RANK_COLORS[Number(row.rarity)] || '#94a3b8');
+      rkTd.appendChild(dot);
+      const rkTxt = document.createElement('span'); rkTxt.textContent = rarTxt; rkTd.appendChild(rkTxt);
+      tr.appendChild(rkTd);
+      tr.appendChild(mkTd(row.name + (row.count > 1 ? ' ×' + row.count : ''), ''));
+      tr.appendChild(mkTd(row.sizeStar ? row.sizeStar + '★' : '-', ''));
+      tr.appendChild(mkTd(row.count > 1 ? String(row.count) : '-', 'num'));
+      const cTd = mkTd(row.wx.toFixed(1) + ', ' + row.wz.toFixed(1), ''); cTd.title = '平面世界坐标 x, z (m)'; tr.appendChild(cTd);
+      tr.appendChild(mkTd(row.dist !== null ? row.dist.toFixed(1) + 'm' : '-', 'num'));
+      const actTd = document.createElement('td');
+      const locB = document.createElement('button'); locB.type = 'button'; locB.className = 'btn row-btn'; locB.textContent = '定位';
+      locB.addEventListener('click', (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); selectRadarTarget(row.guid, true); });
+      actTd.appendChild(locB);
+      const spGap = document.createElement('span'); spGap.textContent = ' '; actTd.appendChild(spGap);
+      const capB = document.createElement('button'); capB.type = 'button'; capB.className = 'btn row-btn primary'; capB.textContent = '捕捉';
+      capB.title = '手动捕捉（guid ' + row.guid + '）';
+      capB.addEventListener('click', (ev) => { if (ev && ev.stopPropagation) ev.stopPropagation(); radarCaptureGuid(row.guid, row.name, capB); });
+      actTd.appendChild(capB);
+      tr.appendChild(actTd);
+      tr.addEventListener('click', () => selectRadarTarget(row.guid, true));
+      box.appendChild(tr);
     }
   }
   drawRadarCanvas();

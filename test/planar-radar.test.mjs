@@ -183,11 +183,12 @@ test('生物雷达 tab hides focus column and widens main; other tabs restore; c
 
   const mk = (guid, name) => ({ guid: String(guid), id: String(guid), configId: 41001, creature: true, kind: 'insect', nameZh: name, rarity: 2, sizeStar: 2, colorId: 0, x: 1, y: 0, z: 2 });
   api.renderRadarPanel({ radar: { player: { x: 0, y: 0, z: 0 }, points: [mk(201, '甲'), mk(202, '乙')], teleport: { canReturn: false } } });
-  const rows = byId.get('radarList').children.filter((el) => String(el.className).includes('radar-row'));
+  const rows = byId.get('radarListBody').children.filter((el) => el.tagName === 'TR' && el.children.length >= 7);
   assert.ok(rows.length >= 1);
   const firstRow = rows[0];
-  const capRowBtn = firstRow.children[firstRow.children.length - 1];
-  assert.equal(capRowBtn.textContent, '捕捉', 'last button on radar list row is 捕捉');
+  const actTd = firstRow.children[firstRow.children.length - 1];
+  const capRowBtn = actTd.children.find((b) => b.textContent === '捕捉');
+  assert.ok(capRowBtn, 'action cell on radar table row contains 捕捉 button');
   (capRowBtn.listeners.click || [])[0]({ stopPropagation() {} });
   await new Promise((r) => setTimeout(r, 30));
   // Detail manual capture too
