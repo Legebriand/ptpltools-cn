@@ -4,6 +4,8 @@ import { buildTransportNotify904, buildMapPlayMoveRsp129, buildS2cWireFrame, swa
 import { xorKeystream } from '../server/src/decoder.js';
 import { parseSegments, CMD_PUSH, SEG_HEADER_SIZE } from '../server/src/kcp.js';
 import { parseDeep, pfield, numOf } from '../server/src/deep.js';
+import { createHarness } from './helpers.mjs';
+import { pbVarint as pv, pbMessage as pm } from '../server/src/proto-build.js';
 
 const key = Buffer.alloc(4096);
 for (let i = 0; i < key.length; i++) key[i] = (i * 7 + 13) & 0xff;
@@ -76,4 +78,24 @@ test('swapOneS2cSegment replaces only one safe single-fragment push, keeps sn an
   const noMatch = Buffer.concat([sAck, sKeep]);
   const r2 = swapOneS2cSegment(noMatch, wire, peek);
   assert.equal(r2.swapped, false); assert.equal(r2.payload, noMatch, 'returns exact original buffer when nothing safe to swap');
+});
+
+test('teleportToPosition with Route B s2c hook sends via hook (not c2s 150) and returnRadarOrigin uses hook too', (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const h = createHarness(t, {});
+  h.c2s(150, pm(6, [pv(1, 5), pv(3, 9), pv(4, 90000)]));
+  const calls = [];
+  h.dec.setS2cTeleportHook((pos) => { calls.push({ ...pos }); return { ok: true }; });
+  const r1 = h.dec.teleportToPosition({ x: 20, y: 1, z: 30, standoffM: 0, snapGround: false });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(calls.length, 1);
+  assert.ok(Math.abs(calls[0].x - 20) < 1e-6 && Math.abs(calls[0].z - 30) < 1e-6, 'hook target x/z exact');
+  assert.ok(Math.abs(calls[0].y - 1.55) < 1e-6, 'hook target y = snap ground offset (1.3) + 0.25 lift');
+  assert.equal(h.injected.filter((f) => f && f.cmdId === 150).length, 0, 'no legacy c2s 150 injected when hook active');
+  assert.equal(h.dec.getRadar().teleport.canReturn, true, 'origin saved for return button');
+  t.mock.timers.tick(1000);
+  const rb = h.dec.returnRadarOrigin();
+  assert.equal(rb.ok, true, JSON.stringify(rb));
+  assert.equal(calls.length, 2);
+  assert.ok(Math.abs(calls[1].x - 5) < 1e-6 && Math.abs(calls[1].z - 9) < 1e-6, 'return origin x/z matches pre-teleport player position');
 });
