@@ -9,7 +9,7 @@ async function startPage(t) {
   return 'http://127.0.0.1:' + page.port;
 }
 
-test('dashboard left column follows Photon 4 groups / 12 pages exactly', async (t) => {
+test('dashboard navigation keeps Photon taxonomy, adds debug under system, and pins focus cards', async (t) => {
   const base = await startPage(t);
   const html = await (await fetch(base + '/')).text();
   const navMatch = html.match(/<nav class='page-nav'[\s\S]*?<\/nav>/);
@@ -23,9 +23,9 @@ test('dashboard left column follows Photon 4 groups / 12 pages exactly', async (
     'G:自动化', 'collect:采集', 'routes:路线', 'cook:烹饪', 'bag:背包与礼物', 'daily:NPC与每日',
     'G:角色', 'move:移动与传送', 'outfit:换装', 'qol:便捷工具',
     'G:世界', 'esp:透视 ESP', 'camera:镜头与世界', 'building:建造',
-    'G:系统', 'settings:系统设置',
+    'G:系统', 'settings:系统设置', 'debug:调试模式',
   ]);
-  const pageIds = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings'];
+  const pageIds = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings', 'debug'];
   for (const id of pageIds) assert.ok(html.includes("id='page-" + id + "'"), 'page panel exists: ' + id);
   assert.ok(html.includes("<div class='page-panel active' id='page-collect'"), 'collect is active by default');
   assert.equal((html.match(/class='page-panel active'/g) || []).length, 1, 'exactly one active page panel');
@@ -35,14 +35,24 @@ test('dashboard left column follows Photon 4 groups / 12 pages exactly', async (
     assert.ok(i >= 0 && j > i, 'markers found: ' + a);
     return html.slice(i, j);
   };
+  // Collect page: exactly five cards = 4 quadrants (teleport x stamina) + seasonal events
   const collect = sliceBetween("id='page-collect'", "id='page-routes'");
-  for (const id of ['autoCapture', 'chopStartBtn', 'mineStartBtn', 'starCatchFlying', 'shellGatherEnabled', 'mushroomEnabled', 'lootEnabled', 'autoEat']) {
-    assert.ok(collect.includes("id='" + id + "'"), 'collect page contains ' + id);
-  }
-  assert.equal(collect.includes("id='autoCook'"), false, 'cook switch moved out of collect page');
+  const collectCards = collect.split("      <section class='card'>").slice(1);
+  assert.equal(collectCards.length, 5, 'collect page has exactly 5 cards');
+  const expectedTitles = ['无需瞬移 · 不消耗体力', '无需瞬移 · 消耗体力', '需要瞬移 · 消耗体力', '需要瞬移 · 不消耗体力', '季节活动采集'];
+  collectCards.forEach((card, i) => assert.ok(card.includes('<h2>' + expectedTitles[i] + '</h2>'), 'card ' + i + ' title: ' + expectedTitles[i]));
+  assert.ok(collectCards[0].includes("id='autoEat'"), 'card 1 owns autoEat');
+  assert.equal(collectCards[0].includes("id='autoCapture'"), false, 'autoEat card does not include autoCapture');
+  assert.ok(collectCards[1].includes("id='autoCapture'"), 'card 2 owns autoCapture');
+  assert.equal(collectCards[1].includes("id='autoEat'"), false, 'autoCapture card does not include autoEat');
+  assert.ok(collectCards[2].includes("id='chopStartBtn'") && collectCards[2].includes("id='mineStartBtn'"), 'teleport + stamina card owns chop & mining');
+  assert.ok(collectCards[3].includes("id='shellGatherEnabled'") && collectCards[3].includes("id='mushroomEnabled'") && collectCards[3].includes("id='lootEnabled'"), 'teleport + no-stamina card owns shell/mushroom/loot pickup');
+  assert.ok(collectCards[4].includes("id='starCatchFlying'") && collectCards[4].includes("id='starPickDrifting'"), 'seasonal card owns star events');
+  assert.ok(collect.indexOf("id='autoEat'") < collect.indexOf("id='autoCapture'"), 'autoEat appears above autoCapture for live monitoring');
+  assert.equal(collect.includes("id='autoRefresh'"), false, 'hidden refresh tool moved out of collect');
   const cook = sliceBetween("id='page-cook'", "id='page-bag'");
   assert.ok(cook.includes("id='autoCook'") && cook.includes("id='cookOfficialRecipe'"), 'cooking page owns autoCook & recipe planner');
-  assert.equal(cook.includes("id='autoEat'"), false, 'autoEat moved to collect page like Photon');
+  assert.equal(cook.includes("id='autoEat'"), false, 'autoEat is on collect page');
   const bag = sliceBetween("id='page-bag'", "id='page-daily'");
   assert.ok(bag.includes("id='autoSellAllBtn'") && bag.includes("id='lockByCfgBtn'"), 'bag page owns sell & lock');
   const daily = sliceBetween("id='page-daily'", "id='page-move'");
@@ -51,10 +61,17 @@ test('dashboard left column follows Photon 4 groups / 12 pages exactly', async (
   assert.ok(move.includes("id='fastTravel'"), 'move page owns fast travel');
   const qol = sliceBetween("id='page-qol'", "id='page-esp'");
   assert.ok(qol.includes("id='dailyStatToday'"), 'qol page owns daily stats');
-  const settings = sliceBetween("id='page-settings'", "<div class='col radar-col'>");
+  const settings = sliceBetween("id='page-settings'", "id='page-debug'");
   assert.ok(settings.includes("id='keyReloadBtn'"), 'settings page owns session/key card');
-  const radar = html.slice(html.indexOf("<div class='col radar-col'>"));
-  assert.ok(radar.includes("id='creatures'") && radar.includes("id='captureLog'") && radar.includes("id='debugMode'"), 'right radar column stays outside tabs');
+  assert.ok(settings.includes("id='autoRefresh'") && settings.includes("id='rapidSync'"), 'hidden scene-sync tools stay inside settings page');
+  const debug = sliceBetween("id='page-debug'", "id='focusCol'");
+  assert.ok(debug.includes("id='debugMode'") && debug.includes("id='debugTrace'") && debug.includes("id='debugLogs'"), 'debug mode card is its own system page');
+  // Focus cards: realtime creatures + capture log stay outside tabs and always visible
+  const focus = html.slice(html.indexOf("<div class='col focus-col' id='focusCol'"));
+  assert.ok(focus.includes("id='creatures'") && focus.includes("id='captureLog'"), 'focus column owns creatures & capture log');
+  assert.equal(focus.includes("id='debugMode'"), false, 'debug mode moved out of the focus column');
+  assert.equal((html.match(/<section class='card focus-card'>/g) || []).length, 2, 'exactly two focus cards');
+  assert.equal((html.match(/class='page-panel[^']*'/g) || []).length, 13, '13 tab panels total');
 });
 
 class FakeEl {
@@ -83,6 +100,7 @@ class FakeEl {
   set innerHTML(v) { this._html = String(v); }
   get innerHTML() { return this._html; }
   get firstChild() { return this.children[0] || null; }
+  get lastChild() { return this.children[this.children.length - 1] || null; }
   appendChild(c) { this.children.push(c); return c; }
   addEventListener(type, fn) { (this.listeners[type] || (this.listeners[type] = [])).push(fn); }
 }
@@ -119,7 +137,7 @@ test('tab switching toggles photon pages without a reload and persists the choic
   const m = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(m, 'page inline script exists');
   const run = runPageScript(m[1], null);
-  assert.ok(run.tabs.TAB_PAGE_IDS.includes('collect') && run.tabs.TAB_PAGE_IDS.length === 12);
+  assert.ok(run.tabs.TAB_PAGE_IDS.includes('collect') && run.tabs.TAB_PAGE_IDS.length === 13, '13 page ids including debug');
   assert.ok(run.byId.get('page-collect').className.includes('active'), 'collect active on fresh load');
   assert.ok(run.byId.get('nav-collect').className.includes('active'), 'collect nav active on fresh load');
   assert.equal(run.byId.get('page-cook').className.includes('active'), false);
@@ -129,8 +147,9 @@ test('tab switching toggles photon pages without a reload and persists the choic
   assert.equal(run.byId.get('page-collect').className.includes('active'), false, 'collect panel hidden after switch');
   assert.equal(run.byId.get('nav-collect').className.includes('active'), false, 'collect nav deselected');
   assert.equal(run.store.pp_tab_page, 'cook', 'selected page persisted in localStorage');
-  run.byId.get('nav-daily').listeners.click[0]();
-  assert.ok(run.byId.get('page-daily').className.includes('active'), 'daily page active after click');
+  run.byId.get('nav-debug').listeners.click[0]();
+  assert.ok(run.byId.get('page-debug').className.includes('active'), 'debug page active after click');
+  assert.ok(run.byId.get('nav-debug').className.includes('active'), 'debug nav active after click');
   const restored = runPageScript(m[1], 'qol');
   assert.ok(restored.byId.get('page-qol').className.includes('active'), 'saved page restored on reload');
   assert.equal(restored.byId.get('page-collect').className.includes('active'), false, 'fresh default replaced by saved page');

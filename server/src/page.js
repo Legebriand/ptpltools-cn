@@ -492,11 +492,11 @@ const PAGE = `<!doctype html>
 .btn.row-btn { padding: 3px 8px; font-size: 12px; border-radius: 7px; width: auto; }
   @media (max-width: 1180px) {
     main { grid-template-columns: 148px minmax(0, 1fr); }
-    .radar-col { grid-column: 1 / -1; }
+    .focus-col { grid-column: 1 / -1; }
   }
   @media (max-width: 980px) {
     main { grid-template-columns: 1fr; }
-    .radar-col { grid-column: auto; }
+    .focus-col { grid-column: auto; }
     .page-nav { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; }
     .nav-group + .nav-group { margin-top: 0; padding-top: 0; border-top: 0; }
     .postcard { display: none; }
@@ -576,14 +576,41 @@ const PAGE = `<!doctype html>
     <div class='nav-group'>
       <div class='nav-group-title'>系统</div>
       <button class='nav-item' id='nav-settings' type='button'>系统设置</button>
+      <button class='nav-item' id='nav-debug' type='button'>调试模式</button>
     </div>
   </nav>
   <div class='col page-panels' id='pagePanels'>
     <div class='page-panel active' id='page-collect' data-page='collect'>
       <section class='card'>
         <div class='card-head'>
-          <img src='/ui/app-automation.png' alt=''>
-          <h2>采集</h2>
+          <img src='/ui/app-cook.webp' alt=''>
+          <h2>无需瞬移 · 不消耗体力</h2>
+          <span class='sub'>自动进食 · 随时监视</span>
+        </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-cook.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动进食</strong>
+            <span>自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>力气 ≤
+            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
+          </label>
+          <span class='sub' style='margin:0'>时进食</span>
+        </div>
+        <div class='sub' id='autoEatState'>已关闭</div>
+      </div>
+      </div>
+      </section>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-creature.webp' alt=''>
+          <h2>无需瞬移 · 消耗体力</h2>
+          <span class='sub'>自动捕捉</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -628,6 +655,13 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='soundAlertState'>提示音默认关闭（首次快照只登记不响）</div>
       </div>
+      </section>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <h2>需要瞬移 · 消耗体力</h2>
+          <span class='sub'>自动砍树 / 自动挖矿</span>
+        </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
@@ -689,30 +723,13 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
-      <div class='tool'>
-        <div class='tool-head'>
-          <img src='/ui/app-automation.png' alt=''>
-          <div class='tool-title'>
-            <strong>流星事件</strong>
-            <span>飞流星 = 捕虫网捕捉（网 236） · 漂流星 = 地面拾取（0x03af）</span>
-          </div>
+      </section>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <h2>需要瞬移 · 不消耗体力</h2>
+          <span class='sub'>贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落</span>
         </div>
-        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starPickDrifting'> <span>拾取漂流星</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starPickTeleport' checked> <span>漂流星自动瞬移（远目标自动靠近拾取）</span>
-          </label>
-          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500)
-            <input type='number' id='starRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
-          </label>
-        </div>
-        <div class='sub' id='starEventsStateText'>已关闭</div>
-      </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
@@ -808,66 +825,36 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
+      </section>
+      <section class='card'>
+        <div class='card-head'>
+          <img src='/ui/app-season.webp' alt=''>
+          <h2>季节活动采集</h2>
+          <span class='sub'>飞流星 / 漂流星</span>
+        </div>
       <div class='tool'>
         <div class='tool-head'>
-          <img src='/ui/app-cook.webp' alt=''>
+          <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>自动进食</strong>
-            <span>自动进食优先用 0–2 号便携餐格（或背包食物），带力气恢复确认与熔断保护</span>
+            <strong>流星事件</strong>
+            <span>飞流星 = 捕虫网捕捉（网 236） · 漂流星 = 地面拾取（0x03af）</span>
           </div>
-          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
         </div>
-        <div class='row'>
-          <label class='field'>力气 ≤
-            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
+        <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
           </label>
-          <span class='sub' style='margin:0'>时进食</span>
-        </div>
-        <div class='sub' id='autoEatState'>已关闭</div>
-      </div>
-      </div>
-      <div class='tool' style='display:none'>
-        <div class='tool-head'>
-          <img src='/ui/app-season.webp' alt=''>
-          <div class='tool-title'>
-            <strong>自动刷新场景</strong>
-            <span>通过 cmd 5026 原地重载当前场景数据（无加载界面），或往返 10030 辅助场景</span>
-          </div>
-          <label class='switch'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>模式
-            <select id='refreshMode'>
-              <option value='resync'>原地重同步同一场景</option>
-              <option value='switch'>10030 场景往返</option>
-            </select>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starPickDrifting'> <span>拾取漂流星</span>
           </label>
-          <label class='field'>空场延迟 (ms)
-            <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starPickTeleport' checked> <span>漂流星自动瞬移（远目标自动靠近拾取）</span>
+          </label>
+          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500)
+            <input type='number' id='starRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
           </label>
         </div>
-        <div class='row'>
-          <button class='btn' id='refreshNow'>立即刷新场景</button>
-          <button class='btn coral' id='resyncNow'>立即重同步</button>
-        </div>
-        <div class='sub' id='autoRefreshState'>已关闭</div>
-      </div>
-      <div class='tool' style='display:none'>
-        <div class='tool-head'>
-          <img src='/ui/app-island.webp' alt=''>
-          <div class='tool-title'>
-            <strong>快速 5001 同步</strong>
-            <span>在当前场景通过 cmd 5026 重触发 5001 并对游戏隐藏加载包；生物生成或列表到达时立即抓取</span>
-          </div>
-          <label class='switch'><input type='checkbox' id='rapidSync'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>间隔 (ms)
-            <input type='number' id='rapidInterval' min='0' max='5000' step='10' value='0'>
-          </label>
-          <button class='btn coral' id='rapidNow'>立即触发 5001</button>
-        </div>
-        <div class='sub' id='rapidSyncState'>已关闭</div>
+        <div class='sub' id='starEventsStateText'>已关闭</div>
       </div>
       </section>
     </div>
@@ -1095,10 +1082,76 @@ const PAGE = `<!doctype html>
       </div>
       <div class='sub' id='keyReloadState'>支持 .bin 原始字节 / hex / base64 / read-key JSON；导入即生效并自动开启手动锁定（锁定期间自动推导 K0 与代理推送不会覆盖它）。</div>
     </section>
+      <div style='display:none'>
+      <div class='tool' style='display:none'>
+        <div class='tool-head'>
+          <img src='/ui/app-season.webp' alt=''>
+          <div class='tool-title'>
+            <strong>自动刷新场景</strong>
+            <span>通过 cmd 5026 原地重载当前场景数据（无加载界面），或往返 10030 辅助场景</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>模式
+            <select id='refreshMode'>
+              <option value='resync'>原地重同步同一场景</option>
+              <option value='switch'>10030 场景往返</option>
+            </select>
+          </label>
+          <label class='field'>空场延迟 (ms)
+            <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
+          </label>
+        </div>
+        <div class='row'>
+          <button class='btn' id='refreshNow'>立即刷新场景</button>
+          <button class='btn coral' id='resyncNow'>立即重同步</button>
+        </div>
+        <div class='sub' id='autoRefreshState'>已关闭</div>
+      </div>
+      <div class='tool' style='display:none'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <strong>快速 5001 同步</strong>
+            <span>在当前场景通过 cmd 5026 重触发 5001 并对游戏隐藏加载包；生物生成或列表到达时立即抓取</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='rapidSync'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='rapidInterval' min='0' max='5000' step='10' value='0'>
+          </label>
+          <button class='btn coral' id='rapidNow'>立即触发 5001</button>
+        </div>
+        <div class='sub' id='rapidSyncState'>已关闭</div>
+      </div>
+      </section>
+      </div>
+    </div>
+    <div class='page-panel' id='page-debug' data-page='debug'>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-debug.png' alt=''>
+        <h2>调试模式</h2>
+        <label class='switch' style='margin-left:auto'><input type='checkbox' id='debugMode'><span class='slider'></span></label>
+      </div>
+      <div class='sub' style='margin-bottom:10px'>详细记录同步/刷新决策、场景握手、封包注入与隐藏以及诊断日志</div>
+      <div class='row'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>
+          <input type='checkbox' id='debugTrace'> <span>记录所有数据包</span>
+        </label>
+        <button class='btn' id='debugCopy'>复制调试日志</button>
+        <button class='btn' id='debugClear'>清空日志</button>
+      </div>
+      <div class='sub' id='debugState'>已关闭</div>
+      <div class='sub' id='debugDiagnostics'></div>
+      <div class='scroll short'><table><thead><tr><th>时间</th><th>分类</th><th>内容</th></tr></thead><tbody id='debugLogs'></tbody></table></div>
+    </section>
     </div>
   </div>
-  <div class='col radar-col'>
-    <section class='card'>
+  <div class='col focus-col' id='focusCol' aria-label='聚焦卡片'>
+    <section class='card focus-card'>
       <div class='card-head'>
         <img src='/ui/app-creature.webp' alt=''>
         <h2>实时生物</h2>
@@ -1144,7 +1197,7 @@ const PAGE = `<!doctype html>
         </table>
       </div>
     </section>
-    <section class='card'>
+    <section class='card focus-card'>
       <div class='card-head'>
         <img src='/ui/app-island.webp' alt=''>
         <h2>捕捉记录</h2>
@@ -1157,29 +1210,11 @@ const PAGE = `<!doctype html>
         </table>
       </div>
     </section>
-    <section class='card'>
-      <div class='card-head'>
-        <img src='/ui/app-debug.png' alt=''>
-        <h2>调试模式</h2>
-        <label class='switch' style='margin-left:auto'><input type='checkbox' id='debugMode'><span class='slider'></span></label>
-      </div>
-      <div class='sub' style='margin-bottom:10px'>详细记录同步/刷新决策、场景握手、封包注入与隐藏以及诊断日志</div>
-      <div class='row'>
-        <label class='field' style='flex-direction:row;align-items:center;gap:8px'>
-          <input type='checkbox' id='debugTrace'> <span>记录所有数据包</span>
-        </label>
-        <button class='btn' id='debugCopy'>复制调试日志</button>
-        <button class='btn' id='debugClear'>清空日志</button>
-      </div>
-      <div class='sub' id='debugState'>已关闭</div>
-      <div class='sub' id='debugDiagnostics'></div>
-      <div class='scroll short'><table><thead><tr><th>时间</th><th>分类</th><th>内容</th></tr></thead><tbody id='debugLogs'></tbody></table></div>
-    </section>
   </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const TAB_PAGE_IDS = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings'];
+const TAB_PAGE_IDS = ['collect', 'routes', 'cook', 'bag', 'daily', 'move', 'outfit', 'qol', 'esp', 'camera', 'building', 'settings', 'debug'];
 function switchTabPage(id) {
   if (!TAB_PAGE_IDS.includes(id)) return;
   for (const p of TAB_PAGE_IDS) {
