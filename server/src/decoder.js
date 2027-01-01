@@ -12163,12 +12163,18 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       let pz = playerPos ? playerPos.z : null;
       let pyaw = playerPos && playerPos.yaw !== undefined && playerPos.yaw !== null ? Number(playerPos.yaw) : null;
       if (pyaw !== null && !Number.isFinite(pyaw)) pyaw = null;
+      // Honor live cmd 150 client movement reports (playerPos) over sparse entity-table snapshots:
+      // only fall back to entities[playerEntityId] coordinates when no move report arrived in 15s
+      // (same freshness rule used by applyTransform/upsertEntity for playerPos itself).
+      const playerMoveFresh = playerPos !== null && (Date.now() - lastMoveReportAt <= 15000);
       if (playerEntityId !== null) {
         const pe = entities.get(String(playerEntityId));
         if (pe) {
-          if (typeof pe.x === 'number') px = pe.x;
-          if (typeof pe.y === 'number') py = pe.y;
-          if (typeof pe.z === 'number') pz = pe.z;
+          if (!playerMoveFresh) {
+            if (typeof pe.x === 'number') px = pe.x;
+            if (typeof pe.z === 'number') pz = pe.z;
+          }
+          if (py === null && typeof pe.y === 'number') py = pe.y;
           if (pyaw === null && pe.yaw !== undefined && pe.yaw !== null && Number.isFinite(Number(pe.yaw))) pyaw = Number(pe.yaw);
         }
       }
