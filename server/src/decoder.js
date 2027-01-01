@@ -3735,8 +3735,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       // UseItemRsp: 1 retcode (0 omitted) 2 echo of request. A watering-can
       // request is identified by detail field 101 inside the echoed request.
       const root = parseDeep(frame.body);
-      const retRaw = numOf(pfield(root, 1));
-      const ret = (retRaw === null || retRaw === undefined) ? 0 : retRaw;
+        const retB = varintBigOf(pfield(root, 1));
+        const ret = retB === null ? 0 : Number(BigInt.asIntN(64, retB));
       const reqE = pfield(root, 2);
       const looksLikeWater = reqE && reqE.m && pfield(reqE.m, 101);
       if (looksLikeWater || (autoWater.pending && (!reqE || !reqE.m))) {
@@ -6826,6 +6826,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const shakeCd = new Map();        // tree guid -> cooldown-until (10s like Photon shake_cd)
   const treeStateObs = new Map();    // passive obs of non-zero EntityData.state/gadget_state on trees
   const shakePendPick = new Map();  // drop guid -> { at } pending 943 ack (944)
+  const shakeDropFailUntil = new Map(); // rejected drop guid -> cooldown-until (avoid cross-session retry storms)
   let shakeSession = null;          // per-tree shake session state machine
   const waterPickFailUntil = new Map();      // guid -> until (rejected/timeout flower backoff)
   const waterPickPending = new Map();        // guid -> { at } auto-initiated flowers awaiting 987 confirmation
@@ -7110,7 +7111,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (!shakePendPick.has(key)) return false;
     shakePendPick.delete(key);
     if (Number(ret) === 0) { shakeTree.picked += 1; shakeTree.lastError = null; shakeTree.lastRet = 0; }
-    else shakeTree.failed += 1;
+    else { shakeTree.failed += 1; shakeDropFailUntil.set(key, Date.now() + 60000); shakeTree.lastRet = Number(ret); shakeTree.lastError = '摇树掉落拾取被拒 retcode=' + Number(ret) + '（该掉落退避60秒）'; }
     shakeTree.nextAt = Math.min(shakeTree.nextAt || Date.now(), Date.now() + 80);
     stateDirty = true;
     return true;
@@ -7119,8 +7120,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const out = [];
     const pushIfDrop = (g) => {
       const node = gatherNodes.get(String(g));
-      if (!node || node.category !== 'drop' || node.droppedByPlayer) return;
+      if (!node || node.category !== 'drop' || node.droppedByPlayer || Number(node.type) === 83) return;
       const k = String(g);
+      if ((shakeDropFailUntil.get(k) || 0) > Date.now()) return;
       if (!out.includes(k)) out.push(k);
     };
     for (const g of s.drops || []) pushIfDrop(g);
