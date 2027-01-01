@@ -27,6 +27,7 @@ function spawnDrops(h, specs) {
     const parts = entityParts({ guid: s.guid, configId: s.itemCfg || 30104, type: 101, x: s.x, z: s.z });
     parts.push(pbMessage(44, [pbVarint(1, s.itemCfg || 30104), pbVarint(2, 1)]));
     if (s.droppedByPlayer) parts.push(pbVarint(45, 1));
+    if (s.droppedPlayerUid) parts.push(pbVarint(48, s.droppedPlayerUid));
     return pbMessage(1, parts);
   });
   h.s2c(5018, Buffer.concat(wraps));
@@ -145,4 +146,18 @@ test('while toolJob chop runs, lootPickup picks nearby drops in place without co
   // lootPickup should still have sent 943 for the drop near toolJob.serverPos
   assert.ok(listOf(framesAt, 943).some((x) => numOf(pfield(parseDeep(x.frame.body), 1)) === 88402), 'lootPickup 943 collects nearby wood during chop');
   h.dec.stopChopJob();
+});
+
+test('furniture decoration with f48 dropped_player_uid (no f45) counts as player-dropped and skips when ignoreDropped=true', (t) => {
+  const { h, framesAt } = setup(t);
+  spawnDrops(h, [{ guid: 88201, itemCfg: 120054, x: 1, z: 0, droppedPlayerUid: 106724257 }]);
+  h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: true, rangeM: 120, gatherRangeM: 6.5 });
+  for (let i = 0; i < 50; i++) t.mock.timers.tick(10);
+  assert.equal(listOf(framesAt, 943).length, 0, 'player-placed decoration skipped when ignoreDropped=true');
+  assert.equal(h.dec.lootPickupState.dropsLive, 1, 'decoration still tracked as drop node');
+  h.dec.setLootPickup({ enabled: false });
+  h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: false });
+  assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000), 'included again when ignoreDropped=false');
+  const root = parseDeep(listOf(framesAt, 943)[0].frame.body);
+  assert.equal(numOf(pfield(root, 1)), 88201);
 });
