@@ -4378,6 +4378,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
             if (p) {
               if (ok) {
                 if (!p.confirmed) { p.confirmed = true; p.at = nowB; mushroomCreditConfirmed(p); }
+                mushroomGather.pend.delete(guid);
+                gatherNodes.delete(guid);
                 mushroomGather.backOff.set(guid, { n: 1, until: nowB + 3000 });
               } else {
                 mushroomGather.pend.delete(guid);
@@ -10974,6 +10976,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (!r) return false;
     for (const key of slice) {
       const p = mushroomGather.pend.get(key) || { stage: '943', confirmed: false };
+      if (p.configId === undefined || p.configId === null) { const gn = gatherNodes.get(String(key)); if (gn) p.configId = gn.configId; }
       p.stage = '943'; p.at = now; p.confirmed = false;
       mushroomGather.pend.set(key, p);
       batch990Owners.set(key, 'mushroom');
