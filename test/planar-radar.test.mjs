@@ -43,7 +43,7 @@ function makeVmPage(t) {
     const m = html.match(/<script>([\s\S]*?)<\/script>/);
     vm.runInContext(m[1], ctx);
     const api = vm.runInContext('globalThis.__radarMapTest', ctx);
-    return { api, byId, posts, html };
+    return { api, byId, posts, html, ctx };
   });
 }
 
@@ -146,7 +146,7 @@ test('HTTP /api/radar-teleport and /api/radar-return boundaries and forwarding',
 });
 
 test('planar radar UI: filters, canvas projection list, selection shows planar coords and NEVER teleports until explicit send', async (t) => {
-  const { api, byId, posts } = await makeVmPage(t);
+  const { api, byId, posts, ctx } = await makeVmPage(t);
   const mk = (guid, rarity, x, z, extra = {}) => Object.assign({ guid: String(guid), id: String(guid), configId: 41000 + Number(guid) % 10, creature: true, kind: 'insect', nameZh: '生物' + guid, rarity, sizeStar: 2, colorId: 0, x, y: 0, z }, extra);
   const r = { player: { x: 0, y: 0, z: 0, yaw: 0 }, points: [mk(101, 1, 3, 4, { kind: 'fish' }), mk(102, 3, 5, 5), mk(103, 2, -4, 2, { colorId: 7 }), { guid: '900', creature: false, x: 1, z: 1 }], teleport: { canReturn: false } };
   const state = { radar: r };
@@ -169,4 +169,32 @@ test('planar radar UI: filters, canvas projection list, selection shows planar c
   await api.send(false);
   const tpPosts = posts.filter((p) => p.url === '/api/radar-teleport');
   assert.equal(tpPosts.length, 1); assert.equal(tpPosts[0].body.guid, '101');
+});
+
+test('生物雷达 tab hides focus column and widens main; other tabs restore; capture buttons POST /api/capture only', async (t) => {
+  const { api, byId, posts, ctx } = await makeVmPage(t);
+  assert.notEqual(byId.get('focusCol').style.display, 'none', 'focus visible on default non-radar tab');
+  vm.runInContext("switchTabPage('esp')", ctx);
+  assert.equal(byId.get('focusCol').style.display, 'none', 'focus hidden in 生物雷达 tab');
+  assert.ok(byId.get('mainLayout').className.split(/\s+/).includes('radar-wide'), 'main switches to 2-col radar-wide layout');
+  vm.runInContext("switchTabPage('collect')", ctx);
+  assert.equal(byId.get('focusCol').style.display, '', 'focus restored after leaving 生物雷达');
+  assert.ok(!byId.get('mainLayout').className.split(/\s+/).includes('radar-wide'));
+
+  const mk = (guid, name) => ({ guid: String(guid), id: String(guid), configId: 41001, creature: true, kind: 'insect', nameZh: name, rarity: 2, sizeStar: 2, colorId: 0, x: 1, y: 0, z: 2 });
+  api.renderRadarPanel({ radar: { player: { x: 0, y: 0, z: 0 }, points: [mk(201, '甲'), mk(202, '乙')], teleport: { canReturn: false } } });
+  const rows = byId.get('radarList').children.filter((el) => String(el.className).includes('radar-row'));
+  assert.ok(rows.length >= 1);
+  const firstRow = rows[0];
+  const capRowBtn = firstRow.children[firstRow.children.length - 1];
+  assert.equal(capRowBtn.textContent, '捕捉', 'last button on radar list row is 捕捉');
+  (capRowBtn.listeners.click || [])[0]({ stopPropagation() {} });
+  await new Promise((r) => setTimeout(r, 30));
+  // Detail manual capture too
+  api.selectRadarTarget('202', false);
+  await api.cap('202', '乙');
+  const capPosts = posts.filter((p) => p.url === '/api/capture');
+  assert.equal(capPosts.length, 2, 'row 捕捉 and detail capture each issue one /api/capture');
+  assert.equal(posts.filter((p) => p.url === '/api/radar-teleport').length, 0, 'capture buttons never trigger teleport');
+  assert.ok(String(byId.get('radarCapStatus').textContent).includes('已发送捕捉请求'));
 });

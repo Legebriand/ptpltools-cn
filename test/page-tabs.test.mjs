@@ -95,16 +95,18 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   assert.ok(settings.includes("id='rapidSync'") && !settings.includes("id='autoRefresh'"), 'autoRefresh moved to focus column; rapidSync stays hidden in settings');
   const debug = sliceBetween("id='page-debug'", "id='focusCol'");
   assert.ok(debug.includes("id='debugMode'") && debug.includes("id='debugTrace'") && debug.includes("id='debugLogs'"), 'debug mode card is its own system page');
-  // Focus cards: realtime creatures + capture log stay outside tabs and always visible
+  // Focus cards: 3 cards (autoEat, realtime creatures, capture log); autoRefresh moved into topbar
   const focus = html.slice(html.indexOf("<div class='col focus-col' id='focusCol'"));
   assert.ok(focus.includes("id='creatures'") && focus.includes("id='captureLog'"), 'focus column owns creatures & capture log');
-  assert.equal(focus.includes("id='debugMode'"), false, 'debug mode moved out of the focus column');
-  assert.equal((html.match(/<section class='card focus-card'>/g) || []).length, 4, 'exactly four focus cards');
-  assert.ok(focus.indexOf('<h2>自动刷新场景</h2>') < focus.indexOf('<h2>自动进食</h2>') && focus.indexOf('<h2>自动进食</h2>') < focus.indexOf('<h2>实时生物</h2>'), 'autoEat focus card sits between autoRefresh and realtime creatures');
+  assert.equal(focus.includes("id='debugMode'"), false);
+  assert.equal((html.match(/<section class='card focus-card'>/g) || []).length, 3, 'exactly three focus cards after autoRefresh moved to topbar');
+  assert.ok(focus.indexOf('<h2>自动进食</h2>') < focus.indexOf('<h2>实时生物</h2>'), 'autoEat sits above realtime creatures in focus');
   assert.ok(focus.includes("id='autoEat'") && focus.includes("id='autoEatLive'") && focus.includes("id='autoEatFixedDish'"), 'focus autoEat card owns its controls');
-  assert.ok(focus.indexOf('<h2>自动刷新场景</h2>') >= 0 && focus.indexOf('<h2>自动刷新场景</h2>') < focus.indexOf('<h2>实时生物</h2>'), 'autoRefresh card sits directly above realtime creatures card');
-  const refreshFocusCard = focus.split("<section class='card focus-card'>")[1];
-  assert.ok(refreshFocusCard.includes("id='autoRefresh'") && refreshFocusCard.includes("id='refreshMode'") && !refreshFocusCard.includes('display:none'), 'focus refresh card is visible with its controls');
+  const topbarHtml = sliceBetween("<header class='topbar'>", "</header>");
+  assert.ok(topbarHtml.includes('自动刷新场景</h2>') && topbarHtml.includes("id='autoRefresh'") && topbarHtml.includes("id='refreshMode'") && topbarHtml.includes("id='refreshNow'"), 'autoRefresh card placed inside topbar at right end');
+  assert.equal(focus.includes("id='autoRefresh'"), false, 'autoRefresh removed from focus column');
+  assert.equal((html.match(/id='autoRefresh'/g) || []).length, 1, 'autoRefresh switch appears exactly once on page');
+  assert.ok(html.includes("<main id='mainLayout'>"), 'main element has id for radar wide layout toggle');
   assert.equal((html.match(/class='page-panel[^']*'/g) || []).length, 13, '13 tab panels total');
 });
 

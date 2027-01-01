@@ -553,6 +553,10 @@ const PAGE = `<!doctype html>
   .radar-row:hover { background: #f9f1e3; }
   .radar-row.sel { background: #fbead3; }
   .radar-row .bar { align-self: stretch; border-radius: 2px; margin: 2px 0 2px 4px; }
+  .top-refresh { margin-left: auto; flex: 0 1 390px; min-width: 290px; background: var(--paper-2); border: 2px solid var(--brown); border-radius: 18px; padding: 8px 12px 9px; box-shadow: 4px 4px 0 var(--shadow); }
+  main.radar-wide { grid-template-columns: 148px minmax(0, 1fr); }
+  @media (max-width: 980px) { main.radar-wide { grid-template-columns: 1fr; } .top-refresh { flex: 1 1 100%; margin-left: 0; } }
+  .radar-row { grid-template-columns: 4px 44px minmax(100px, 1.4fr) 44px minmax(96px, 1.1fr) 58px 48px 48px; }
 </style>
 <body>
 <header class='topbar'>
@@ -567,6 +571,26 @@ const PAGE = `<!doctype html>
     <span class='pill' id='conn'><span class='dot'></span><span id='connText'>连接中...</span></span>
     <span class='pill uid' id='uid'>UID -</span>
     <img class='postcard' src='/ui/x-starry.webp' alt=''>
+  </div>
+  <div class='top-refresh' aria-label='自动刷新场景'>
+    <div class='card-head' style='margin-bottom:6px'>
+      <img src='/ui/app-season.webp' alt='' style='width:28px;height:28px'>
+      <h2 style='font-size:14px'>自动刷新场景</h2>
+      <label class='switch' style='margin-left:auto'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
+    </div>
+    <div class='row' style='gap:8px;flex-wrap:wrap;align-items:center'>
+      <label class='field' style='font-size:12px'>模式
+        <select id='refreshMode' style='padding:4px 6px;font-size:12px;max-width:158px'><option value='resync'>原地重同步同一场景</option><option value='switch'>10030 场景往返</option></select>
+      </label>
+      <label class='field' style='font-size:12px'>空场
+        <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000' style='width:66px;padding:4px 5px;font-size:12px'> ms
+      </label>
+    </div>
+    <div class='row' style='gap:6px;flex-wrap:wrap;margin-top:6px'>
+      <button class='btn row-btn' id='refreshNow' type='button'>立即刷新场景</button>
+      <button class='btn coral row-btn' id='resyncNow' type='button'>立即重同步</button>
+    </div>
+    <div class='sub' id='autoRefreshState' style='margin-top:5px;font-size:11.5px'>已关闭</div>
   </div>
 </header>
 <div id='multiGuardBanner' style='display:none;margin:10px 16px 0;padding:14px 18px;border-radius:10px;border:2px solid #e5484d;background:rgba(229,72,77,0.12)'>
@@ -596,7 +620,7 @@ const PAGE = `<!doctype html>
     </div>
   </div>
 </div>
-<main>
+<main id='mainLayout'>
   <nav class='page-nav' id='pageNav' aria-label='功能页签'>
     <div class='nav-group'>
       <div class='nav-group-title'>自动化</div>
@@ -1162,6 +1186,7 @@ const PAGE = `<!doctype html>
               </div>
               <div class='row' style='gap:6px;flex-wrap:wrap;margin-top:8px'>
                 <button type='button' class='btn primary' id='radarTpBtn'>传送到位置</button>
+                <button type='button' class='btn' id='radarCapBtn'>手动捕捉</button>
                 <button type='button' class='btn' id='radarBackBtn'>返回原位</button>
                 <button type='button' class='btn' id='radarFocusBtn'>聚焦目标</button>
                 <button type='button' class='btn' id='radarClearSelBtn'>取消选择</button>
@@ -1174,6 +1199,7 @@ const PAGE = `<!doctype html>
           <span>生物列表（单击选中并在平面图上聚焦；排序切到「数量」时按同名合并）</span>
           <button type='button' class='btn' id='radarSortBtn'>列表排序：稀有度</button>
         </div>
+        <div class='sub' id='radarCapStatus' style='margin-top:4px;min-height:16px'></div>
         <div class='radar-list' id='radarList'></div>
       </section>
     </div>
@@ -1257,30 +1283,6 @@ const PAGE = `<!doctype html>
     </div>
   </div>
   <div class='col focus-col' id='focusCol' aria-label='聚焦卡片'>
-    <section class='card focus-card'>
-      <div class='card-head'>
-        <img src='/ui/app-season.webp' alt=''>
-        <h2>自动刷新场景</h2>
-        <label class='switch' style='margin-left:auto'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
-      </div>
-      <div class='sub' style='margin-bottom:8px'>抓空后重载场景触发刷怪：cmd 5026 原地重载（无加载界面），或往返 10030 辅助场景</div>
-      <div class='row'>
-        <label class='field'>模式
-          <select id='refreshMode'>
-            <option value='resync'>原地重同步同一场景</option>
-            <option value='switch'>10030 场景往返</option>
-          </select>
-        </label>
-        <label class='field'>空场延迟 (ms)
-          <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
-        </label>
-      </div>
-      <div class='row'>
-        <button class='btn' id='refreshNow'>立即刷新场景</button>
-        <button class='btn coral' id='resyncNow'>立即重同步</button>
-      </div>
-      <div class='sub' id='autoRefreshState'>已关闭</div>
-    </section>
     <section class='card focus-card'>
       <div class='card-head'>
         <img src='/ui/app-cook.webp' alt=''>
@@ -1385,6 +1387,14 @@ function switchTabPage(id) {
       if (isOn) btn.classList.add('active');
       else btn.classList.remove('active');
     }
+  }
+  const isRadarTab = id === 'esp';
+  const fcEl = $('focusCol');
+  if (fcEl && fcEl.style) fcEl.style.display = isRadarTab ? 'none' : '';
+  const mainEl = $('mainLayout');
+  if (mainEl && mainEl.classList) {
+    if (isRadarTab) mainEl.classList.add('radar-wide');
+    else mainEl.classList.remove('radar-wide');
   }
   try { localStorage.setItem('pp_tab_page', id); } catch { /* ignore */ }
 }
@@ -3724,6 +3734,8 @@ function renderRadarPanel(st) {
   const backBtn = $('radarBackBtn'); if (backBtn) backBtn.disabled = !tpState.canReturn;
   const tpBtn = $('radarTpBtn');
   if (tpBtn) tpBtn.disabled = !sel || Date.now() < radarUi.tpBusyUntil;
+  const capBtnTop = $('radarCapBtn');
+  if (capBtnTop) capBtnTop.disabled = !sel || sel.gone;
 
   const rows = radarRowsForList(r, filtered, r.player);
   const sigParts = [radarUi.sortMode, radarUi.selectedGuid || '', rows.length];
@@ -3761,11 +3773,38 @@ function renderRadarPanel(st) {
         selectRadarTarget(row.guid, true);
       });
       div.appendChild(btn);
+      const capB = document.createElement('button'); capB.type = 'button'; capB.className = 'btn primary'; capB.textContent = '捕捉';
+      capB.title = '手动捕捉该生物（guid ' + row.guid + '）';
+      capB.addEventListener('click', (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        radarCaptureGuid(row.guid, row.name, capB);
+      });
+      div.appendChild(capB);
       div.addEventListener('click', () => selectRadarTarget(row.guid, true));
       box.appendChild(div);
     }
   }
   drawRadarCanvas();
+}
+
+async function radarCaptureGuid(guid, label, btn) {
+  if (!guid) return { ok: false };
+  if (btn && btn.disabled) return { ok: false };
+  if (btn) btn.disabled = true;
+  const stEl = $('radarCapStatus');
+  if (stEl) { stEl.textContent = '正在捕捉 ' + (label || ('#' + guid)) + '...'; stEl.style.color = ''; }
+  try {
+    const data = await post('/api/capture', { guid: String(guid) });
+    const cap = data && data.capture ? data.capture : {};
+    const nm = (label && String(label)) || cap.name || ('#' + guid);
+    if (stEl) stEl.textContent = '已发送捕捉请求：' + nm + (cap.rpcId !== null && cap.rpcId !== undefined ? '（rpc ' + cap.rpcId + '）' : '');
+    return { ok: true, data };
+  } catch (e) {
+    if (stEl) { stEl.textContent = '捕捉失败：' + zhMsg((e && e.message) || String(e)); stEl.style.color = '#b91c1c'; }
+    return { ok: false, error: (e && e.message) || String(e) };
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function radarSendTeleport(useOrigin) {
@@ -3845,6 +3884,7 @@ function initSphereRadar() {
   const sbx = $('radarSortBox'); if (sbx && sbx.addEventListener) sbx.addEventListener('click', sortCycle);
   const homeBtn = $('radarHomeBtn'); if (homeBtn && homeBtn.addEventListener) homeBtn.addEventListener('click', radarHomeToPlayer);
   const tpB = $('radarTpBtn'); if (tpB && tpB.addEventListener) tpB.addEventListener('click', () => radarSendTeleport(false));
+  const capB = $('radarCapBtn'); if (capB && capB.addEventListener) capB.addEventListener('click', () => { const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null); const sel = st && st.radar ? radarSelectedPoint(st.radar) : null; if (sel) radarCaptureGuid(String(sel.item.guid || sel.item.id), radarPointName(sel.item), capB); });
   const backB = $('radarBackBtn'); if (backB && backB.addEventListener) backB.addEventListener('click', () => radarSendTeleport(true));
   const focusB = $('radarFocusBtn'); if (focusB && focusB.addEventListener) focusB.addEventListener('click', () => {
     if (!radarUi.selectedGuid) return;
@@ -3906,7 +3946,7 @@ function initSphereRadar() {
   }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
 }
-globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
+globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
 
 bindNewFeatureEvents();
 bindLockProtectionEvents();
