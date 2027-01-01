@@ -976,8 +976,7 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
-            <strong>自动烹饪</strong>
-            <span>扫描服务器下发的已学会菜谱并在其中选择，自动直连批量烹饪（3935）；下方也可按官方配方单锅下锅</span>
+            <strong>自动烹饪</strong><span class='tool-help' title='扫描服务器下发的已学会菜谱并在其中选择，自动直连批量烹饪（3935）；下方也可按官方配方单锅下锅'>?</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoCook'><span class='slider'></span></label>
         </div>
@@ -1020,10 +1019,9 @@ const PAGE = `<!doctype html>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-island.webp' alt=''>
-        <h2>自动出售</h2>
+        <h2>自动出售</h2><span class='tool-help group-help' title='出售背包中所有可出售的生物（鱼类/赶海与贝类/昆虫），每批最多 99 只；保留作物、料理与工具；包含焕彩个体'>?</span>
         <span class='sub' id='autoSellState'>就绪</span>
       </div>
-      <div class='sub'>出售背包中所有可出售的生物（鱼类/赶海与贝类/昆虫），每批最多 99 只；保留作物、料理与工具；包含焕彩个体</div>
       <div class='row'>
         <button class='btn coral' id='autoSellAllBtn'>一键出售生物（每批 99）</button>
       </div>
@@ -1041,10 +1039,8 @@ const PAGE = `<!doctype html>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-island.webp' alt=''>
-        <h2>锁定保护（防误吃/误煮/误卖）</h2>
-        <span class='sub'>本地清单持久保存</span>
+        <h2>锁定保护（防误吃/误煮/误卖）</h2><span class='tool-help group-help' title='本地清单持久保存。游戏内的背包锁定只存在客户端内存中、不随网络背包包下发（已在官方协议 1,949 命令/3,839 消息中核实无对应字段），因此这里使用本工具的本地独立锁定清单：锁定的物品 ID 或具体堆叠 GUID 不会被自动吃、自动煮、自动出售。清单保存在本地缓存，重启不丢。'>?</span>
       </div>
-      <div class='sub'>游戏内的背包锁定只存在客户端内存中、不随网络背包包下发（已在官方协议 1,949 命令/3,839 消息中核实无对应字段），因此这里使用本工具的本地独立锁定清单：锁定的物品 ID 或具体堆叠 GUID 不会被自动吃、自动煮、自动出售。清单保存在本地缓存，重启不丢。</div>
       <div class='row' style='margin-top:8px;flex-wrap:wrap;gap:8px;align-items:center'>
         <label class='field' style='flex:1;min-width:220px'>当前背包物品
           <select id='lockBagSelect'></select>
@@ -1067,10 +1063,9 @@ const PAGE = `<!doctype html>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-season.webp' alt=''>
-        <h2>每日领奖</h2>
+        <h2>每日领奖</h2><span class='tool-help group-help' title='参考 Photon 的 12 个来源每日领奖：全部为直接命令实现，只发真实可构包，逐条核对回包，间隔 0.35s、模块间 1.2s；默认勾选全部模块。'>?</span>
         <span class='sub' id='dailyStateText'>就绪</span>
       </div>
-      <div class='sub'>参考 Photon 的 12 个来源每日领奖：全部为直接命令实现，只发真实可构包，逐条核对回包，间隔 0.35s、模块间 1.2s；默认勾选全部模块。</div>
       <div class='grid' style='margin-top:8px'>
           <div><label class='chk'><input type='checkbox' id='dly_act' checked> <span>活动中心</span></label><div class='sub' id='dly_hint_act'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_lomi' checked> <span>络米足迹</span></label><div class='sub' id='dly_hint_lomi'></div></div>
@@ -1096,10 +1091,8 @@ const PAGE = `<!doctype html>
     <section class='card' id='realTpCard' style='margin-bottom:12px'>
       <div class='card-head'>
         <img src='/ui/app-travel.png' alt=''>
-        <h2>真实传送</h2>
-        <span class='sub'>复刻 Photon 指定点传送</span>
+        <h2>真实传送</h2><span class='tool-help group-help' title='复刻 Photon 指定点传送。通过 s2c 位移通知让游戏客户端自己真实瞬移并用原生移动包汇报坐标（不依赖传送石）。每次传送会自动记录原位，可在「生物雷达」页点「返回原位」回跳。'>?</span>
       </div>
-      <div class='sub'>通过 s2c 位移通知让游戏客户端自己真实瞬移并用原生移动包汇报坐标（不依赖传送石）。每次传送会自动记录原位，可在「生物雷达」页点「返回原位」回跳。</div>
       <div class='row' style='flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px'>
         <button type='button' class='btn primary' id='tpQuestBtn'>传送至任务</button>
         <input type='text' id='tpSaveName' placeholder='点位名称（留空自动命名）' style='flex:1;min-width:130px;max-width:250px;padding:5px 10px;border:1px solid #d4c19c;border-radius:8px;font-size:12.5px;background:#fffdf6;color:var(--ink)'>
@@ -1121,10 +1114,9 @@ const PAGE = `<!doctype html>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-travel.png' alt=''>
-        <h2>官方传送石旅行</h2>
+        <h2>官方传送石旅行</h2><span class='tool-help group-help' title='重放官方 902 传送包（非自由坐标瞬移）：在游戏内地图点击已解锁传送石传送一次会自动学习，重命名后可一键重放（同一点位有冷却）。'>?</span>
         <span class='sub' id='fastTravelCount'></span>
       </div>
-      <div class='sub'>重放官方 902 传送包（非自由坐标瞬移）：在游戏内地图点击已解锁传送石传送一次会自动学习，重命名后可一键重放（同一点位有冷却）。</div>
       <div class='ft-list'>
         <table><thead><tr><th>名称</th><th class='num'>点位</th><th class='num'>场景</th><th class='num'>次数</th><th></th></tr></thead><tbody id='fastTravel'></tbody></table>
       </div>
@@ -1144,10 +1136,9 @@ const PAGE = `<!doctype html>
     <section class='card'>
       <div class='card-head'>
         <img src='/ui/app-creature.webp' alt=''>
-        <h2>每日捕获统计</h2>
+        <h2>每日捕获统计</h2><span class='tool-help group-help' title='记录雷达确认的捕获与 125 攻击次数，跨重启按天保留（存于本地 server/daily-stats.json，不上传）。'>?</span>
         <span class='sub' id='dailyStatDateText'>本地持久保存</span>
       </div>
-      <div class='sub'>记录雷达确认的捕获与 125 攻击次数，跨重启按天保留（存于本地 server/daily-stats.json，不上传）。</div>
       <div class='sub' id='dailyStatToday' style='margin-top:8px'>今日：加载中…</div>
       <div class='sub' id='dailyStatTotal' style='margin-top:4px'>累计：-</div>
       <div class='row' style='gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap'>
