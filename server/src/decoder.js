@@ -1714,6 +1714,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       if (!wrap.m) continue;
       if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
       trackRadarDewEntity(wrap.m);
+      trackMeteoritePitEntity(wrap.m);
       noteCookStove(wrap.m);
       noteStallEntity(wrap.m);
       notePlanetTreeEntity(wrap.m);
@@ -1751,6 +1752,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         cookStoves.delete(guid);
         dailyStallCache.delete(guid);
         radarDewNodes.delete(guid);
+        meteoritePits.delete(guid);
         if (gatherNodes.delete(guid)) {
           stateDirty = true;
           const pg = autoGather.pending;
@@ -1839,6 +1841,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       attempted.clear();       // guids are all new after a full scene rebuild
       ghostStrikes.clear();
       gatherNodes.clear();     // scene resources are rebuilt too
+      meteoritePits.clear();
       radarDewNodes.clear();
       radarNpcNodes.clear();
       trackSceneNpcs(f);
@@ -1877,6 +1880,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
           if (rec) creatures.set(rec.guid, rec);
           trackGatherNode(gatherNodeFromEntityData(m));
           trackRadarDewEntity(m);
+          trackMeteoritePitEntity(m);
           noteCookStove(m);
           noteStallEntity(m);
           notePlanetTreeEntity(m);
@@ -3459,6 +3463,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
           if (!wrap.m) continue;
           if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
       trackRadarDewEntity(wrap.m);
+      trackMeteoritePitEntity(wrap.m);
         }
       } catch { /* malformed 5016 */ }
       return;
@@ -6975,7 +6980,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if ((shakeCd.get(String(n.guid)) || 0) > now) return false;
     if ((shakeEmptyUntil.get(String(n.guid)) || 0) > now) return false;
     if (shakeSession && String(shakeSession.guid) === String(n.guid)) return false;
-    if (typeof n.shakeDropCount === 'number' && n.shakeDropCount <= 0) return false;
+    if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) return false;
     return true;
   };
   const shakeNear = (center, radius, now) => {
@@ -8868,10 +8873,25 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   //   914 { scene_id=2, target_guid=61645, location=LocationData{plane(101){x,z,layer}}, from_guid=playerGuid }
   // -> 915 empty (retcode 0), 5017 removes the ore, 5018 creates 10201 Pit, 1631 gives 2x 30136 Meteorite Ore.
   // This is separate from ordinary pickaxe/axe mining (39000-39008/39010) and does not consume stamina.
-  const meteoriteStats = () => ({ ores: 0, digs: 0, teleports: 0, skippedFar: 0, refused: 0, timeouts: 0 });
+  const meteoriteStats = () => ({ ores: 0, digs: 0, teleports: 0, skippedFar: 0, refused: 0, timeouts: 0, pitsFilled: 0, fillFailed: 0 });
+  const meteoritePits = new Map();    // guid(str) -> 10201 土坑 entity { guid, x, y, z }
+  const meteoriteFillCd = new Map();  // pit guid -> cooldown-until (avoid re-fill loop)
+  const trackMeteoritePitEntity = (m) => {
+    if (!m) return;
+    if (numOf(pfield(m, 3), 0) !== 10201) return;
+    const g = varintBigOf(pfield(m, 1));
+    if (g === null) return;
+    const key = String(g);
+    const prev = meteoritePits.get(key);
+    const pos = readLocation(pfield(m, 4));
+    let x = pos ? pos.x : null, y = pos ? pos.y : 0, z = pos ? pos.z : null;
+    if ((x === null || x === undefined) && prev) x = prev.x;
+    if ((z === null || z === undefined) && prev) z = prev.z;
+    meteoritePits.set(key, { guid: key, x, y, z });
+  };
   const meteoriteDig = {
     active: false, phase: 'idle', targets: [], doneGuids: new Set(), target: null,
-    rangeM: 120, gatherRangeM: 6.5, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0,
+    rangeM: 120, gatherRangeM: 6.5, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0, fillPit: false,
     stats: meteoriteStats(), realPos: null, serverPos: null, pend: null,
     nextAt: 0, startedAt: 0, lastRun: null, lastError: null, lastRet: null,
   };
@@ -8960,6 +8980,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       standoffM: active ? meteoriteDig.standoffM : 1.8,
       settleMs: active ? meteoriteDig.settleMs : 350,
       teleport: active ? meteoriteDig.teleport : true,
+      fillPit: meteoriteDig.fillPit === true,
+      pitsFilled: stats.pitsFilled || 0,
+      fillFailed: stats.fillFailed || 0,
       target,
       targetsTotal: active ? meteoriteDig.targets.length : (last ? last.planned : 0),
       planned: active ? meteoriteDig.targets.length : (last ? last.planned : 0),
@@ -9001,6 +9024,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     meteoriteDig.standoffM = standoffM;
     meteoriteDig.settleMs = settleMs;
     meteoriteDig.teleport = teleport;
+    if (typeof opts.fillPit === 'boolean') meteoriteDig.fillPit = opts.fillPit;
     meteoriteDig.maxTargets = maxTargets;
     meteoriteDig.stats = meteoriteStats();
     meteoriteDig.active = true;
@@ -9043,6 +9067,29 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
     } catch { /* malformed 5017 */ }
   }
+  const meteoriteTryStartFillNear = (cx, cz, maxDist, now) => {
+    if (!meteoriteDig.fillPit || !Number.isFinite(Number(cx)) || !Number.isFinite(Number(cz))) return false;
+    let best = null, bd = Infinity;
+    for (const p of meteoritePits.values()) {
+      if (p.x === null || p.z === null || p.x === undefined || p.z === undefined) continue;
+      const cd = meteoriteFillCd.get(String(p.guid)) || 0;
+      if (cd > now) continue;
+      const dist = Math.hypot(Number(p.x) - Number(cx), Number(p.z) - Number(cz));
+      if (dist <= maxDist && dist < bd) { bd = dist; best = p; }
+    }
+    if (!best) return false;
+    const body = meteoriteBuildDigBody(best.guid, best.x, best.z);
+    if (!body) return false;
+    const r = injectCommand(914, body);
+    if (!r) return false;
+    meteoriteDig.pend = { guid: String(best.guid), at: now, rpcId: r.rpcId === undefined ? null : r.rpcId, ret: null, ackAt: 0, gone: false };
+    meteoriteDig.phase = 'fill';
+    meteoriteDig.nextAt = now;
+    dlog('gather', 'meteorite fill-pit 914 pitGuid=' + best.guid + ' near=(' + cx.toFixed(2) + ', ' + cz.toFixed(2) + ')');
+    stateDirty = true;
+    return true;
+  };
+
   const meteoriteTick = () => {
     if (!meteoriteDig.active) return;
     const now = Date.now();
@@ -9164,9 +9211,38 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         meteoriteDig.lastError = gotAck ? ('挖陨星矿被拒（retcode ' + p.ret + '）') : '挖陨星矿超时（未收到 915/5017）';
         dlog('gather', 'meteorite dig failed guid=' + p.guid + ' ret=' + (gotAck ? String(p.ret) : 'timeout'));
       }
+      if (ok && meteoriteDig.fillPit && meteoriteDig.target && meteoriteTryStartFillNear(Number(meteoriteDig.target.x), Number(meteoriteDig.target.z), 5, now)) {
+        return;
+      }
       meteoriteDig.target = null;
       meteoriteDig.phase = 'next';
       meteoriteDig.nextAt = now + 160;
+      stateDirty = true;
+    }
+    if (meteoriteDig.phase === 'fill') {
+      const p = meteoriteDig.pend;
+      if (!p) { meteoriteDig.phase = 'next'; meteoriteDig.nextAt = now + 80; return; }
+      const elapsed = now - p.at;
+      const gotAck = p.ret !== null && p.ret !== undefined;
+      if (!gotAck && !(p.gone && elapsed >= 350) && elapsed < 1800) return;
+      let ok = false;
+      if (gotAck) ok = p.ret === 0;
+      else if (p.gone) ok = true;
+      meteoriteDig.pend = null;
+      const cdMs = ok ? 300000 : 60000;
+      meteoriteFillCd.set(String(p.guid), now + cdMs);
+      if (ok) {
+        meteoriteDig.stats.pitsFilled = (meteoriteDig.stats.pitsFilled || 0) + 1;
+        meteoriteDig.lastRet = 0;
+        dlog('gather', 'meteorite fill-pit success pitGuid=' + p.guid + ' filled=' + meteoriteDig.stats.pitsFilled);
+      } else {
+        meteoriteDig.stats.fillFailed = (meteoriteDig.stats.fillFailed || 0) + 1;
+        meteoriteDig.lastRet = gotAck ? p.ret : null;
+        dlog('gather', 'meteorite fill-pit rejected/timeout pitGuid=' + p.guid + ' ret=' + (gotAck ? String(p.ret) : 'timeout'), undefined, 'warn');
+      }
+      meteoriteDig.target = null;
+      meteoriteDig.phase = 'next';
+      meteoriteDig.nextAt = now + 140;
       stateDirty = true;
     }
   };
@@ -12524,6 +12600,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     startMiningJob: (opts) => startToolJob('mine', opts || {}),
     stopMiningJob: () => stopToolJob('mine'),
     startMeteoriteDig: (opts) => startMeteoriteDig(opts || {}),
+    setMeteoriteFillPit(v) { meteoriteDig.fillPit = v === true; stateDirty = true; return meteoriteState(); },
     stopMeteoriteDig: () => stopMeteoriteDig(),
     get autoChopState() { return toolJobState('chop'); },
     get autoMiningState() { return toolJobState('mine'); },
