@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { X509Certificate } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseIpPacket, buildIpPacket } from '../shared/ip-udp.js';
+import { attachStdinErrorGuard, safeStdinWrite } from './pipe-safe.js';
 
 const execFileAsync = promisify(execFile);
 const HEREDIR = path.dirname(fileURLToPath(import.meta.url));
@@ -508,6 +509,9 @@ async function main() {
     helperPacketCount = 0;
     const started = spawnHelper(args.helper, filter);
     helper = started.child;
+    attachStdinErrorGuard(helper, (err) => {
+      process.stderr.write(`[proxy] WinDivert helper stdin error (ignored safely): ${err.message}\n`);
+    });
     helperErrReader = started.errReader;
     helper.once('exit', () => {
       if (closed || generation !== helperGeneration) return;
@@ -608,7 +612,8 @@ async function main() {
   let pollTimer = null;
   try {
     const handleIncoming = (message) => {
-      if (!helper || !helperReady) return;
+      const target = helper;
+      if (!target || !helperReady) return;
       try {
         const payload = Buffer.from(message.data || '', 'base64');
         if (!payload.length || !message.src || !message.dst) return;
@@ -621,7 +626,8 @@ async function main() {
         const packet = buildIpPacket({
           src: message.src, dst: message.dst, sport: message.sport, dport: message.dport, payload,
         });
-        helper.stdin.write(encodeHelperFrame(packet, meta.ifIdx, meta.subIfIdx));
+        // Async EPIPE on a dying helper pipe is guarded by safeStdinWrite and never crashes the proxy process.
+        safeStdinWrite(target, encodeHelperFrame(packet, meta.ifIdx, meta.subIfIdx));
       } catch (error) {
         process.stderr.write(`[proxy] 回注失败: ${error.message}\n`);
       }
