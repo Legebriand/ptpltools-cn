@@ -895,12 +895,13 @@ export function createDecoder(options = {}) {
   let suppressServerPacket = false;
   let liveInWorld = false; // client has actually entered the world this session
   let clientSceneIntentAt = 0; // real client asked for a scene enter/transport
-// StellarSea travel/scene-transition requests and in-mode activity packets (cmd-names.json StellarSea*).
-// Rapid resync (5026 + stealthHide) and auto scene refresh must never fire during StellarSea travel/lobby: it otherwise
-// treats creature-less StellarSea scenes as an 'empty scene' and loops 5026 every 7s, swallowing scene loads and cancelling departure.
+// StellarSea travel/scene-transition requests vs passive StellarSea notifies (cmd-names.json StellarSea*).
+// Only explicit client departure/portal/star-enter/leave requests start a short 30s anti-interrupt window (long enough for
+// departure loading), so normal 星屿 / Snow-Island scenes keep full rapidSync resync capability.
+// Passive server notifies only clear leftover stealthHide so in-flight hidden resyncs never swallow travel scene loads.
 const STELLAR_TRAVEL_CMDS = new Set([9913, 9917, 9921, 9925, 9927, 9945]);
-const STELLAR_ACTIVITY_CMDS = new Set([9912, 9913, 9917, 9918, 9919, 9920, 9921, 9922, 9925, 9926, 9927, 9928, 9931, 9938, 9939, 9940, 9941, 9944, 9945, 9946, 9947, 9948]);
-const STELLAR_RESYNC_HOLD_MS = 60000;
+const STELLAR_ACTIVITY_CMDS = new Set([9912, 9947].concat(Array.from(STELLAR_TRAVEL_CMDS)));
+const STELLAR_RESYNC_HOLD_MS = 30000;
 let lastStellarSeaAt = 0;
   let allowInjectDuringSceneLoad = false;
   const CLIENT_SCENE_INTENT_MS = 12000;
@@ -3100,15 +3101,17 @@ let lastStellarSeaAt = 0;
   const applySemantic = (direction, frame) => {
     const cmd = frame.cmdId;
     if (STELLAR_ACTIVITY_CMDS.has(cmd)) {
-      lastStellarSeaAt = Date.now();
+      if (STELLAR_TRAVEL_CMDS.has(cmd)) lastStellarSeaAt = Date.now();
       if (stealthHide || sceneSyncPendingAt || suppressServerPacket) {
-        clearStealth('stellar sea activity cmd ' + cmd);
+        clearStealth('stellar sea packet cmd ' + cmd);
         sceneSyncPendingAt = 0;
         suppressServerPacket = false;
       }
-      rapidSync.waitingSeq = 0;
-      rapidSync.waitingAt = 0;
-      rapidSync.emptySince = 0;
+      if (STELLAR_TRAVEL_CMDS.has(cmd)) {
+        rapidSync.waitingSeq = 0;
+        rapidSync.waitingAt = 0;
+        rapidSync.emptySince = 0;
+      }
     }
     let stealthAck = false;
     if (direction === 's2c') {
@@ -5621,7 +5624,7 @@ let lastStellarSeaAt = 0;
       rapidSync.waitingSeq = 0;
       rapidSync.waitingAt = 0;
       rapidSync.emptySince = 0;
-      ddecision('rapidSync', 'stellar sea travel guard');
+      ddecision('rapidSync', 'stellar departure transition guard');
       return;
     }
     if (autoRefresh.phase !== 'idle') {
@@ -5693,7 +5696,7 @@ let lastStellarSeaAt = 0;
   const autoRefreshTick = () => {
     const now = Date.now();
     if (lastStellarSeaAt && now - lastStellarSeaAt < STELLAR_RESYNC_HOLD_MS) {
-      ddecision('autoRefresh', 'stellar sea travel guard');
+      ddecision('autoRefresh', 'stellar departure transition guard');
       return;
     }
     if (now < sceneRequestBackoffUntil) {

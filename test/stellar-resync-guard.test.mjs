@@ -36,15 +36,22 @@ test('StellarSea departure cmd 9917 clears any active stealthHide and blocks rap
   h.c2s(9917, Buffer.alloc(0)); // StellarSeaStartReq
   assert.equal(h.dec.isStealthHideNow(), false, '9917 immediately clears stealthHide');
   assert.equal(h.dec.consumeSuppressServerFrame(), false, 'no server frame suppressed after 9917');
-  t.mock.timers.tick(30000);
+  t.mock.timers.tick(20000); // strictly inside the 30s departure protection window
   assert.equal(h.dec.rapidSyncState.sent, sentBefore, 'zero additional rapidSync 5026 sent during StellarSea hold');
 });
 
-test('StellarSea server notify 9912 (InGameDataNotify) also blocks rapidSync and autoRefresh resync injection', (t) => {
+test('Star-islet 星屿 requirement: passive 9912 clears leftover stealthHide and NEVER blocks star-islet rapidSync resync', (t) => {
   const h = setupWorldHarness(t, 1001);
   h.dec.setRapidSync({ enabled: true, intervalMs: 0 });
-  h.s2c(9912, Buffer.alloc(0));
-  t.mock.timers.tick(30000);
-  assert.equal(h.dec.rapidSyncState.sent, 0, 'zero 5026 sent for 30s after StellarSea activity packet 9912');
-  assert.equal(h.dec.isStealthHideNow(), false);
+  h.s2c(9912, Buffer.alloc(0)); // passive StellarSea notify before any hold, must NOT start departure hold
+  // Pump simulated time while answering each new 5026 resync with fresh server 5001 + 5015 like the real game server does.
+  for (let step = 0; step < 40; step += 1) {
+    t.mock.timers.tick(400);
+    const sceneAll = pbMessage(1, [pbVarint(1, 1001), pbVarint(3, 1001)]);
+    h.s2c(5001, pbMessage(1, [sceneAll]));
+    h.s2c(5015, Buffer.alloc(0));
+    h.c2s(150, pbMessage(6, [pbVarint(1, 1)]));
+    t.mock.timers.tick(1700); // settle window so next round can fire cleanly
+  }
+  assert.ok(h.dec.rapidSyncState.sent > 0 && h.injected.some((f) => f && f.cmdId === 5026), 'star-islet rapidSync 5026 resync still fires normally after 9912');
 });
