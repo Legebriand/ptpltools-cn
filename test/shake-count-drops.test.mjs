@@ -91,3 +91,16 @@ test('fruit_slot_list visible fruits prioritized over nearer empty tree and stop
   assert.ok(swingsOn9602 < 3, 'stopped early after visible fruit slots cleared, swings=' + swingsOn9602);
   h.dec.setShakeTree({ enabled: false });
 });
+
+test('is_dig_cost_ecology_value f58 marks eco island trees (ecoTreeCount) and survives partial 5016', (t) => {
+  const h = mkH(t);
+  const posB = pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])]);
+  const tiB = pbMessage(40, [pbVarint(4, 900)]);
+  const e1 = Buffer.concat([pbVarint(1, 9701), pbVarint(2, 1), pbVarint(3, 50295), posB, pbVarint(58, 1), tiB]);
+  const e2 = Buffer.concat([pbVarint(1, 9702), pbVarint(2, 1), pbVarint(3, 50135), posB, pbMessage(40, [pbVarint(4, 995)])]);
+  h.s2c(5018, Buffer.concat([pbMessage(1, [e1]), pbMessage(1, [e2])]));
+  assert.equal(h.dec.shakeTreeState.ecoTreeCount, 1, 'only f58=1 tree counted as eco island tree');
+  assert.equal(h.dec.shakeTreeState.candidates, 2);
+  h.s2c(5016, pbMessage(1, [Buffer.concat([pbVarint(1, 9701), pbMessage(40, [pbVarint(4, 899)])])]));
+  assert.equal(h.dec.shakeTreeState.ecoTreeCount, 1, 'partial 5016 without f58 preserves known eco-tree flag');
+});
