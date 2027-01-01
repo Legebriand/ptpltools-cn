@@ -570,6 +570,7 @@ export function createDecoder(options = {}) {
 
   // ---- debug mode ----------------------------------------------------
   let packetCaptureSizeBytes = -1;
+  const pitCaptureLog = [];          // bounded ring of real client c2s 125/914/912 raw bodies (independent of debug toggle)
   const debugInfo = {
     enabled: false,
     tracePackets: false,
@@ -6227,6 +6228,10 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       maybeLearnTrafficKey(direction, frame);
       counters.gameFrames += 1;
       const cmd = String(frame.cmdId);
+      if (direction === 'c2s' && (frame.cmdId === 125 || frame.cmdId === 914 || frame.cmdId === 912 || frame.cmdId === 913)) {
+        pitCaptureLog.push({ at: Date.now(), cmdId: frame.cmdId, hex: frame.body.toString('hex') });
+        if (pitCaptureLog.length > 40) pitCaptureLog.shift();
+      }
       counters.commands[cmd] = (counters.commands[cmd] || 0) + 1;
       try { observeCookPacket(direction, frame); } catch (error) {
         if (debugInfo.enabled) dlog('cook', `observe failed: ${error.message}`, undefined, 'warn');
@@ -6263,13 +6268,14 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
           } catch { /* capture is best-effort */ }
         }
         const traceFields = decodeMessage(frame.body) || [];
+          const pitFullC2s = direction === 'c2s' && (frame.cmdId === 125 || frame.cmdId === 914 || frame.cmdId === 912);
         const cookTraceCmd = frame.cmdId === 3935 || frame.cmdId === 3936
           || (frame.cmdId >= 3931 && frame.cmdId <= 3936)
           || frame.cmdId === 3902 || frame.cmdId === 1631 || frame.cmdId === 1619 || frame.cmdId === 1620;
         dlog('frame', `${direction} cmd=${cmd}${traceMsg ? ' [' + shortMessageName(traceMsg) + ']' : ''} body=${frame.bodyLen}B head=${frame.headLen}B ${schemaText || summarize(traceFields, 10)}`, {
           dir: direction, cmdId: frame.cmdId, bodyLen: frame.bodyLen, message: traceMsg,
           schema: schemaText || undefined,
-          body: frame.bodyLen <= (cookTraceCmd ? 512 : 64) ? frame.body.toString('hex') : undefined,
+          body: frame.bodyLen <= ((cookTraceCmd || pitFullC2s) ? 512 : 64) ? frame.body.toString('hex') : undefined,
         });
       }
       // Note: some bodies are not plain protobuf (e.g. cmd 5001 is a "ZSTD"
@@ -12579,6 +12585,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         tracePackets: debugInfo.tracePackets,
         seq: debugInfo.seq,
         logs: debugInfo.logs,
+        pitCapture: pitCaptureLog.slice(),
         dropped: debugInfo.dropped,
         maxLogs: debugInfo.maxLogs,
         decisions: debugInfo.decisions,
