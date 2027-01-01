@@ -944,6 +944,8 @@ let lastStellarSeaAt = 0;
     sent: 0,
     completed: 0,
     failures: 0,
+    rejectStreak: 0,
+    lastRetcode: null,
     waitingSeq: 0,
     waitingAt: 0,
     emptySince: 0,
@@ -3148,6 +3150,42 @@ let lastStellarSeaAt = 0;
         rapidSync.waitingAt = 0;
         rapidSync.emptySince = 0;
       }
+    }
+    if (cmd === 5027 && direction === 's2c') {
+      // SceneEnterCurSceneRsp: proto int32 retcode=1 (non-zero means server refused the 5026 resync, no 5001 follows).
+      let ret = 0;
+      try {
+        const body = parseDeep(frame.body);
+        const big = varintBigOf(pfield(body, 1));
+        if (big !== null && big !== undefined) ret = Number(BigInt.asIntN(32, BigInt(big)));
+      } catch { /* empty body => retcode 0 */ }
+      rapidSync.lastRetcode = ret;
+      if (ret !== 0) {
+        const tNow = Date.now();
+        clearStealth('5027 rejected retcode ' + ret);
+        sceneSyncPendingAt = 0;
+        suppressServerPacket = false;
+        rapidSync.rejectStreak = (rapidSync.rejectStreak || 0) + 1;
+        if (rapidSync.waitingAt) {
+          rapidSync.waitingAt = 0;
+          rapidSync.waitingSeq = 0;
+          rapidSync.failures += 1;
+        }
+        if (autoRefresh.phase === 'waiting_resync') {
+          autoRefresh.phase = 'idle';
+          autoRefresh.failures += 1;
+          autoRefresh.resyncFailedAt = tNow;
+          autoRefresh.lastError = '5027 retcode ' + ret;
+        }
+        const shiftExp = Math.min(4, Math.max(0, rapidSync.rejectStreak - 1));
+        const backoffMs = 5000 * Math.pow(2, shiftExp); // 5s -> 10s -> 20s -> 40s -> 60s cap, stops penalty-window hammering
+        rapidSync.nextAt = tNow + backoffMs;
+        rapidSync.lastError = '服务器拒绝重同步（5027 retcode ' + ret + '），' + Math.round(backoffMs / 1000) + ' 秒后重试';
+        stateDirty = true;
+        dlog('sync', rapidSync.lastError, { retcode: ret, backoffMs, rejectStreak: rapidSync.rejectStreak });
+        pushEvent('sync', rapidSync.lastError);
+      }
+      return;
     }
     let stealthAck = false;
     if (direction === 's2c') {
@@ -5648,7 +5686,6 @@ let lastStellarSeaAt = 0;
     rapidSync.waitingSeq = sceneLoadSeq;
     rapidSync.waitingAt = now;
     rapidSync.nextAt = now + Math.max(0, Number(rapidSync.intervalMs) || 0);
-    rapidSync.lastError = null;
     dlog('sync', `rapid trigger scene=${scene} sent=${rapidSync.sent} waitSeq=${rapidSync.waitingSeq}`, { scene, sent: rapidSync.sent, waitSeq: rapidSync.waitingSeq });
     return true;
   };
@@ -5657,9 +5694,35 @@ let lastStellarSeaAt = 0;
   // then immediately capture every available creature before replaying 902
   // again. This is the fastest safe cadence the client handshake supports.
   const rapidSyncTick = () => {
+    const now = Date.now();
+    // In-flight tracking runs even when auto rapidSync toggle is OFF so manual triggers finish or time out cleanly.
+    if (rapidSync.waitingAt) {
+      if (sceneLoadSeq > rapidSync.waitingSeq) {
+        rapidSync.completed += 1;
+        rapidSync.waitingSeq = 0;
+        rapidSync.waitingAt = 0;
+        rapidSync.lastError = null;
+        rapidSync.lastRetcode = 0;
+        rapidSync.rejectStreak = 0;
+        dlog('sync', `rapid round completed (seq=${sceneLoadSeq})`, { completed: rapidSync.completed });
+      } else if (now - rapidSync.waitingAt > 3500) {
+        rapidSync.failures += 1;
+        rapidSync.waitingSeq = 0;
+        rapidSync.waitingAt = 0;
+        rapidSync.lastError = 'no fresh 5001 within 3500ms';
+        rapidSync.nextAt = now + 1000;
+        clearStealth('rapid sync timeout');
+        dlog('sync', rapidSync.lastError, { seq: sceneLoadSeq, sent: rapidSync.sent, failures: rapidSync.failures });
+        pushEvent('sync', rapidSync.lastError);
+        ddecision('rapidSync', 'waiting for 5001 timed out');
+        return;
+      } else {
+        ddecision('rapidSync', 'waiting for fresh 5001', `waitSeq=${rapidSync.waitingSeq} curSeq=${sceneLoadSeq} age=${now - rapidSync.waitingAt}ms`);
+        return;
+      }
+    }
     if (!rapidSync.enabled) { ddecision('rapidSync', 'disabled'); return; }
     if (typeof onInject !== 'function') { rapidSync.lastError = 'no injector'; ddecision('rapidSync', 'no injector'); return; }
-    const now = Date.now();
     if (lastStellarSeaAt && now - lastStellarSeaAt < STELLAR_RESYNC_HOLD_MS) {
       rapidSync.waitingSeq = 0;
       rapidSync.waitingAt = 0;
@@ -5681,28 +5744,6 @@ let lastStellarSeaAt = 0;
     if (clientSceneIntentAt && now - clientSceneIntentAt < CLIENT_SCENE_INTENT_MS) {
       ddecision('rapidSync', 'client scene change pending');
       return;
-    }
-    if (rapidSync.waitingAt) {
-      if (sceneLoadSeq > rapidSync.waitingSeq) {
-        rapidSync.completed += 1;
-        rapidSync.waitingSeq = 0;
-        rapidSync.waitingAt = 0;
-        dlog('sync', `rapid round completed (seq=${sceneLoadSeq})`, { completed: rapidSync.completed });
-      } else if (now - rapidSync.waitingAt > 3500) {
-        rapidSync.failures += 1;
-        rapidSync.waitingSeq = 0;
-        rapidSync.waitingAt = 0;
-        rapidSync.lastError = 'no fresh 5001 within 3500ms';
-        rapidSync.nextAt = now + 1000;
-        clearStealth('rapid sync timeout');
-        dlog('sync', rapidSync.lastError, { seq: sceneLoadSeq, sent: rapidSync.sent, failures: rapidSync.failures });
-        pushEvent('sync', rapidSync.lastError);
-        ddecision('rapidSync', 'waiting for 5001 timed out');
-        return;
-      } else {
-        ddecision('rapidSync', 'waiting for fresh 5001', `waitSeq=${rapidSync.waitingSeq} curSeq=${sceneLoadSeq} age=${now - rapidSync.waitingAt}ms`);
-        return;
-      }
     }
     if (now < rapidSync.nextAt) { ddecision('rapidSync', 'gap wait', `${rapidSync.nextAt - now}ms left`); return; }
     if (autoCapture.enabled) {
@@ -11619,6 +11660,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         sent: rapidSync.sent,
         completed: rapidSync.completed,
         failures: rapidSync.failures,
+        lastRetcode: rapidSync.lastRetcode !== undefined ? rapidSync.lastRetcode : null,
         waiting: !!rapidSync.waitingAt,
         lastAt: rapidSync.lastAt,
         lastError: rapidSync.lastError,

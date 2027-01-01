@@ -2530,8 +2530,8 @@ function renderAuto(st) {
   if (rs.sceneId !== null && rs.sceneId !== undefined) q += ' · 场景 ' + rs.sceneId;
   if (rs.hasSameScene === false) q += ' · 等待当前场景';
   if (rs.syncCmd) q += ' · 同步 cmd ' + rs.syncCmd;
-  if (rs.lastError) q += ' · ' + zhMsg(rs.lastError);
-  $('rapidSyncState').textContent = q;
+  if (rs.lastError) q += ' · ' + escHtml(rs.lastError);
+  setHtmlIfChanged($('rapidSyncState'), q);
   const dbg = st.debug || {};
   if (!busyDebug) {
     $('debugMode').checked = dbg.enabled === true;
@@ -2997,6 +2997,7 @@ $('rapidNow').addEventListener('click', async () => {
       trigger: true,
     });
     if (lastState && data && data.rapidSync) lastState.rapidSync = data.rapidSync;
+    if (data && data.rapidSync && data.rapidSync.error) $('rapidSyncState').textContent = '立即重同步未发出：' + data.rapidSync.error;
   } catch (e) { $('rapidSyncState').textContent = '错误：' + e.message; }
   busyRapid = false;
 });
