@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHarness, waitFor, fieldNum } from './helpers.mjs';
 import { createPage } from '../server/src/page.js';
 import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
+import { parseDeep } from '../server/src/deep.js';
 
 const mkH = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shake-fill-test-'));
@@ -50,7 +51,12 @@ test('verified auto fill-pit uses shovel 125 (AttackType=1) on 10201 pit and cre
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 77001), 3000);
   const f125 = h.injected.find((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 77001);
   assert.equal(fieldNum(f125.body, 11), 1, 'AttackType=1 like manual real packet');
-  assert.equal(fieldNum(f125.body, 2), 5628, 'shovel tool config TOOL_SHOVEL 5628');
+  assert.equal(fieldNum(f125.body, 2), null, 'exact real packet has NO f2 HandEquipGUID');
+  assert.equal(fieldNum(f125.body, 4), null, 'no extra f4/f5/f6/f7 fields');
+  const p125 = parseDeep(f125.body);
+  assert.deepEqual(p125.filter(e => e.w === 0).map(e => e.f), [1, 3, 11], 'scalar fields strictly f1, f3, f11 in order');
+  assert.equal(p125.filter(e => e.f === 14).length, 8, 'exact 8 PosInList f14 cells like manual sample');
+  assert.equal(p125.filter(e => e.f === 15).length, 14, 'exact 14 PosOutList f15 cells like manual sample');
   assert.equal(h.injected.some((f) => f && f.cmdId === 912), false, 'never uses item-consuming bury 912');
   rm5017(h, 77001);
   h.s2c(124, Buffer.alloc(0));

@@ -9226,6 +9226,20 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
     } catch { /* malformed 5017 */ }
   }
+  // Exact 22-cell shovel footprint decoded from live manual 125 packet (236B) that flattened pit guid=71029:
+  // only fields f1=playerGuid, f3=ObjGUID, f11=AttackType(1) plus f14/f15 Pos lists (no f2/f4..f7/f16).
+  const SHOVEL_FILL_F14_OFFSETS = [[0,0,1],[2,0,1],[0,2,1],[4,0,1],[0,4,1],[4,2,1],[2,4,1],[4,4,1]];
+  const SHOVEL_FILL_F15_OFFSETS = [[-2,-2,1],[0,-2,1],[-2,0,1],[2,-2,1],[2,2,1],[-2,4,1],[-2,6,1],[6,0,1],[0,6,1],[6,2,1],[2,6,1],[6,4,1],[4,6,1],[6,6,1]];
+  const buildShovelFillBody = (targetGuid, x, z) => {
+    if (!playerGuid) return null;
+    const cell = cellForLanding(Number(x), Number(z));
+    const gx = Number(cell[0]) || 0, gz = Number(cell[1]) || 0;
+    const parts = [pbVarint(1, playerGuid), pbVarint(3, BigInt(targetGuid)), pbVarint(11, 1)];
+    for (const off of SHOVEL_FILL_F14_OFFSETS) parts.push(pbMessage(14, [pbVarint(1, gx + off[0]), pbVarint(2, gz + off[1]), pbVarint(3, off[2] || 1)]));
+    for (const off of SHOVEL_FILL_F15_OFFSETS) parts.push(pbMessage(15, [pbVarint(1, gx + off[0]), pbVarint(2, gz + off[1]), pbVarint(3, off[2] || 1)]));
+    return Buffer.concat(parts);
+  };
+
   const meteoriteTryStartFillNear = (cx, cz, maxDist, now) => {
     if (!meteoriteDig.fillPit || !Number.isFinite(Number(cx)) || !Number.isFinite(Number(cz))) return false;
     let best = null, bd = Infinity;
@@ -9236,14 +9250,14 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (dist <= maxDist && dist < bd) { bd = dist; best = p; }
     }
     if (!best) return false;
-    const cell = cellForLanding(Number(best.x), Number(best.z));
-    const body = jobAttackBody({ guid: BigInt(best.guid) }, [cell], TOOL_SHOVEL, 'extended');
+    const body = buildShovelFillBody(best.guid, best.x, best.z);
+    if (!body) return false;
     const r = injectCommand(125, body);
     if (!r) return false;
     meteoriteDig.pend = { guid: String(best.guid), at: now, rpcId: r.rpcId === undefined ? null : r.rpcId, ret: null, ackAt: 0, gone: false, fillX: Number(best.x), fillZ: Number(best.z), respawned: false };
     meteoriteDig.phase = 'fill';
     meteoriteDig.nextAt = now;
-    dlog('gather', 'meteorite fill-pit shovel 125 pitGuid=' + best.guid + ' near=(' + cx.toFixed(2) + ', ' + cz.toFixed(2) + ')');
+    dlog('gather', 'meteorite fill-pit exact 125 shovel footprint pitGuid=' + best.guid + ' near=(' + cx.toFixed(2) + ', ' + cz.toFixed(2) + ')');
     stateDirty = true;
     return true;
   };
