@@ -8,7 +8,7 @@ import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
 
 const ent = (guid, cfg, type, x, z, shakeOrNull) => {
   const parts = [pbVarint(1, guid), pbVarint(2, type), pbVarint(3, cfg), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])])];
-  if (shakeOrNull !== null) parts.push(pbMessage(40, [pbMessage(2, [Buffer.from('0000', 'hex')]), pbVarint(4, shakeOrNull)]));
+  if (shakeOrNull !== null) parts.push(pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, shakeOrNull)]));
   return Buffer.concat(parts);
 };
 const drop909 = (srcGuid, dropGuid, cfg, x) => Buffer.concat([
@@ -95,9 +95,9 @@ test('fruit_slot_list visible fruits prioritized over nearer empty tree and stop
 test('is_dig_cost_ecology_value f58 marks eco island trees (ecoTreeCount) and survives partial 5016', (t) => {
   const h = mkH(t);
   const posB = pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])]);
-  const tiB = pbMessage(40, [pbMessage(2, [Buffer.from('0000', 'hex')]), pbVarint(4, 900)]);
+  const tiB = pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, 900)]);
   const e1 = Buffer.concat([pbVarint(1, 9701), pbVarint(2, 1), pbVarint(3, 50295), posB, pbVarint(58, 1), tiB]);
-  const e2 = Buffer.concat([pbVarint(1, 9702), pbVarint(2, 1), pbVarint(3, 50135), posB, pbMessage(40, [pbMessage(2, [Buffer.from('0000', 'hex')]), pbVarint(4, 995)])]);
+  const e2 = Buffer.concat([pbVarint(1, 9702), pbVarint(2, 1), pbVarint(3, 50135), posB, pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, 995)])]);
   h.s2c(5018, Buffer.concat([pbMessage(1, [e1]), pbMessage(1, [e2])]));
   assert.equal(h.dec.shakeTreeState.ecoTreeCount, 1, 'only f58=1 tree counted as eco island tree');
   assert.equal(h.dec.shakeTreeState.candidates, 2);
@@ -165,4 +165,21 @@ test('player-placed dish decorations (sourceType=2) and task props (sourceType=1
   h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: false, batch990: false, rangeM: 20 });
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 943 && fieldNum(f.body, 1) === 99101), 3000);
   assert.ok(true, 'bag-drop retrievable when ignoreDropped explicitly turned off');
+});
+
+test('curated default skips empty-slot trees (0 picked fruit slots) and optional includeEmpty enables them', async (t) => {
+  const h = mkH(t);
+  const slotTree = (guid, x, hex, cnt) => Buffer.concat([
+    pbVarint(1, guid), pbVarint(2, 1), pbVarint(3, 50295), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, 0)])])]),
+    pbMessage(40, [pbMessage(2, [Buffer.from(hex, 'hex')]), pbVarint(4, cnt)]),
+  ]);
+  h.s2c(5018, Buffer.concat([pbMessage(1, [slotTree(99501, 2, '0000', 500)]), pbMessage(1, [slotTree(99502, 3, '0100', 50)])]));
+  assert.equal(h.dec.shakeTreeState.slotTrees, 2, 'both have 2-slot tree_info');
+  assert.equal(h.dec.shakeTreeState.candidates, 1, 'default candidates only counts tree with visible fruit slot');
+  assert.equal(h.dec.shakeTreeState.fruitBearing, 1);
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 1, intervalMs: 250, pickDrops: false });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 992), 3000);
+  assert.equal(fieldNum(h.injected.find((f) => f && f.cmdId === 992).body, 1), 99502, 'targets only visible-fruit tree 99502');
+  h.dec.setShakeTree({ includeEmpty: true, enabled: false });
+  assert.equal(h.dec.shakeTreeState.candidates, 2, 'includeEmpty opt-in adds empty-slot tree into candidates');
 });

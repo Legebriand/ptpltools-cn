@@ -848,6 +848,7 @@ const PAGE = `<!doctype html>
         </div>
         <div class='row' style='gap:12px;flex-wrap:wrap'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='shakeTreePickDrops' checked> <span>摇完顺手用 943 捡起掉落果实</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px' title='默认只摇树模型上还有可见果子的树（必掉、掉光即停）；勾选后才额外去摇槽位已空的树碰低概率掉落'><input type='checkbox' id='shakeTreeIncludeEmpty'> <span>连空槽树也摇（碰运气）</span></label>
         </div>
         <div class='sub' id='shakeTreeStateText'>已关闭</div>
       </div>
@@ -3276,6 +3277,7 @@ function renderFlowerPickShake(st) {
   if (!busyShake) {
     if ($('shakeTreeEnabled')) $('shakeTreeEnabled').checked = sk.enabled === true;
     if ($('shakeTreePickDrops')) $('shakeTreePickDrops').checked = sk.pickDrops !== false;
+  if ($('shakeTreeIncludeEmpty')) $('shakeTreeIncludeEmpty').checked = sk.includeEmpty === true;
         if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
   }
   if ($('shakeTreeLive')) $('shakeTreeLive').textContent = '可摇果树 ' + (sk.candidates || 0) + ' · 已摇 ' + (sk.rounds || 0) + ' 轮';
@@ -3309,6 +3311,7 @@ async function saveShakeTree() {
     const body = {
       enabled: $('shakeTreeEnabled').checked === true,
       pickDrops: $('shakeTreePickDrops') ? $('shakeTreePickDrops').checked !== false : true,
+      includeEmpty: $('shakeTreeIncludeEmpty') ? $('shakeTreeIncludeEmpty').checked === true : false,
       swings: Math.max(1, Math.min(10, Number($('shakeTreeSwings').value) || 5)),
     };
     const data = await post('/api/shake-tree', body);
@@ -3422,6 +3425,7 @@ if ($('flowerPickEnabled')) $('flowerPickEnabled').addEventListener('change', sa
 if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').addEventListener('change', saveFlowerPick);
 if ($('shakeTreeEnabled')) $('shakeTreeEnabled').addEventListener('change', saveShakeTree);
 if ($('shakeTreePickDrops')) $('shakeTreePickDrops').addEventListener('change', saveShakeTree);
+if ($('shakeTreeIncludeEmpty')) $('shakeTreeIncludeEmpty').addEventListener('change', saveShakeTree);
 if ($('shakeTreeSwings')) $('shakeTreeSwings').addEventListener('change', saveShakeTree);
 let lastAutoCookOptSig = '';
 function syncAutoCookRecipeSelect(ak) {
@@ -5038,6 +5042,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') throw badRequest('enabled 必须是布尔值');
       if (body && body.teleport !== undefined && typeof body.teleport !== 'boolean') throw badRequest('teleport 必须是布尔值');
       if (body && body.pickDrops !== undefined && typeof body.pickDrops !== 'boolean') throw badRequest('pickDrops 必须是布尔值');
+      if (body && body.includeEmpty !== undefined && typeof body.includeEmpty !== 'boolean') throw badRequest('includeEmpty 必须是布尔值');
       const state = relay.setShakeTree ? relay.setShakeTree(body) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { shakeTree: state });

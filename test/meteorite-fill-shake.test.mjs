@@ -16,7 +16,7 @@ const mkH = (t) => {
 };
 const treeE = (guid, x, z, shakeCountOrNull) => {
   const parts = [pbVarint(1, guid), pbVarint(2, 1), pbVarint(3, 50295), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])])];
-  if (shakeCountOrNull !== null) parts.push(pbMessage(40, [pbMessage(2, [Buffer.from('0000', 'hex')]), pbVarint(4, shakeCountOrNull)]));
+  if (shakeCountOrNull !== null) parts.push(pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, shakeCountOrNull)]));
   return Buffer.concat(parts);
 };
 
