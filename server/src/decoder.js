@@ -743,8 +743,8 @@ export function createDecoder(options = {}) {
   let trackingSeq = 0;
   let lastQuestTp = null;
   const collectGroups = {
-    stamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
-    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true, teleport: true },
+    stamina: { rangeM: 120, gatherRangeM: 4, batch990: true, teleport: true },
+    noStamina: { rangeM: 120, gatherRangeM: 4, batch990: true, teleport: true },
   };
   let chopFilterIds = [];
   let waterFilterIds = [];
@@ -1072,7 +1072,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     teleport: true,
     ignoreDropped: true,
     rangeM: 120,
-    gatherRangeM: 6.5,
+    gatherRangeM: 4,
     standoffM: 1.4,
     settleMs: 350,
     idleRestoreMs: 4000,
@@ -6794,7 +6794,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const FLOWER_PICK_CHECK = 6148914691236517205n;
   // Standalone auto flower-pick (split out of autoWater; does not require autoWater.enabled and consumes no stamina).
   const flowerPick = {
-    enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 6.5, standoffM: 0, intervalMs: 350,
+    enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 4, standoffM: 0, intervalMs: 350,
     nextAt: 0, picked: 0, attempts: 0, teleports: 0, failed: 0, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -6803,7 +6803,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const SHAKE_POS14_OFFSETS = [[-2, 2], [0, 2], [2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]];
   const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
   const shakeTree = {
-    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 6.5, standoffM: 0, swings: 3, intervalMs: 380,
+    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 4, standoffM: 0, swings: 3, intervalMs: 380,
     nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, refused: 0, lastRet: null, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -7751,7 +7751,7 @@ const saveState = () => {
           const src = data.collectGroups[gk];
           if (!src || typeof src !== 'object') continue;
           if (Number.isFinite(Number(src.rangeM))) collectGroups[gk].rangeM = Number(src.rangeM);
-          if (Number.isFinite(Number(src.gatherRangeM))) collectGroups[gk].gatherRangeM = Number(src.gatherRangeM);
+          if (Number.isFinite(Number(src.gatherRangeM))) { let gv = Number(src.gatherRangeM); if (gv === 6.5) gv = 4; collectGroups[gk].gatherRangeM = gv; }
           if (typeof src.batch990 === 'boolean') collectGroups[gk].batch990 = src.batch990;
           if (typeof src.teleport === 'boolean') collectGroups[gk].teleport = src.teleport;
         }
@@ -8412,7 +8412,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   const toolLastRuns = { chop: null, mine: null };
   const toolJob = {
     active: false, kind: null, phase: 'idle', targets: [], index: 0, target: null,
-    rangeM: 120, gatherRangeM: 6.5, standoffM: 2.0, settleMs: 350, teleport: true, stands: [], standIndex: 0, stand: null,
+    rangeM: 120, gatherRangeM: 4, standoffM: 2.0, settleMs: 350, teleport: true, stands: [], standIndex: 0, stand: null,
     maxHits: 4, hitsThisTarget: 0, swing: null, pick: null, lastPickAt: 0, onlyMeteorite: false,
     batch990: true, batch990Sent: 0, batchPend: new Map(),
     knownDrops: new Set(), countedDrops: new Set(), cooldowns: new Map(),
@@ -8531,7 +8531,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (meteoriteDig.active) return { ok: false, error: '自动挖陨星矿任务正在运行' };
     if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
     const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : (Number(collectGroups.stamina.rangeM) || 120); // seek_radius (group default)
-    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : (Number(collectGroups.stamina.gatherRangeM) || 6.5); // gather_range (group default)
+    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : (Number(collectGroups.stamina.gatherRangeM) || 4); // gather_range (group default)
     const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350; // seek_settle_ms
     const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 2.0; // standoff
     let teleport = collectGroups.stamina.teleport !== false;
@@ -8895,7 +8895,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     let rangeM = 120;
     if (active) rangeM = toolJob.rangeM;
     else if (last && last.rangeM) rangeM = last.rangeM;
-    let gatherRangeM = 6.5;
+    let gatherRangeM = 4;
     if (active && Number.isFinite(Number(toolJob.gatherRangeM))) gatherRangeM = toolJob.gatherRangeM;
     let teleportOn = toolJob.teleport !== false;
     if (active) teleportOn = toolJob.teleport;
@@ -8988,7 +8988,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
   const meteoriteDig = {
     active: false, phase: 'idle', targets: [], doneGuids: new Set(), target: null,
-    rangeM: 120, gatherRangeM: 6.5, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0, fillPit: false,
+    rangeM: 120, gatherRangeM: 4, standoffM: 1.8, settleMs: 350, teleport: true, maxTargets: 0, fillPit: false,
     stats: meteoriteStats(), realPos: null, serverPos: null, pend: null,
     nextAt: 0, startedAt: 0, lastRun: null, lastError: null, lastRet: null,
   };
@@ -9059,7 +9059,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     let rangeM = 120;
     if (active) rangeM = meteoriteDig.rangeM;
     else if (last && last.rangeM) rangeM = last.rangeM;
-    let gatherRangeM = 6.5;
+    let gatherRangeM = 4;
     if (active) gatherRangeM = meteoriteDig.gatherRangeM;
     const inSeek = live.filter((n) => Math.hypot(Number(n.x) - px, Number(n.z) - pz) <= rangeM).length;
     const inGather = live.filter((n) => Math.hypot(Number(n.x) - px, Number(n.z) - pz) <= gatherRangeM).length;
@@ -9098,7 +9098,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (toolJob.active) return { ok: false, error: '已有砍树/挖矿任务正在运行' };
     if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
     const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : 120;
-    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 6.5;
+    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 4;
     const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 1.8;
     const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350;
     const teleport = opts.teleport !== false;

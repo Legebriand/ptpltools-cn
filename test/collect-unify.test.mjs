@@ -27,10 +27,10 @@ const mkH = (t) => {
 test('group defaults follow Photon (120m / 6.5m, batch990 on) and propagate atomically to sub modules; shake default swings=3; autoCapture initial governorMs=0', (t) => {
   const { h, stateFile } = mkH(t);
   const cg = h.dec.collectGroupsState;
-  assert.equal(cg.stamina.rangeM, 120); assert.equal(cg.stamina.gatherRangeM, 6.5); assert.equal(cg.stamina.batch990, true);
-  assert.equal(cg.noStamina.rangeM, 120); assert.equal(cg.noStamina.gatherRangeM, 6.5);
-  assert.equal(h.dec.autoWaterState.gatherRangeM, 6.5, 'water near radius synced to Photon 6.5');
-  assert.equal(h.dec.shakeTreeState.gatherRangeM, 6.5);
+  assert.equal(cg.stamina.rangeM, 120); assert.equal(cg.stamina.gatherRangeM, 4); assert.equal(cg.stamina.batch990, true);
+  assert.equal(cg.noStamina.rangeM, 120); assert.equal(cg.noStamina.gatherRangeM, 4);
+  assert.equal(h.dec.autoWaterState.gatherRangeM, 4, 'water near radius default 4m (Photon silent range)');
+  assert.equal(h.dec.shakeTreeState.gatherRangeM, 4);
   assert.equal(h.dec.shakeTreeState.swings, 3, 'shakeTree default swings is 3');
   assert.equal(h.dec.autoCaptureState.governorMs, 0, 'autoCapture initial interval governorMs is 0');
   assert.equal(h.dec.setAutoCapture({ governorMs: 0 }).governorMs, 0, 'user can set interval 0 explicitly');
