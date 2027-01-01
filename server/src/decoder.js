@@ -6492,7 +6492,7 @@ export function createDecoder(options = {}) {
   function waterStartPick(nearList, now) {
     if (!nearList.length || !playerGuid) return false;
     const anchor = nearList[0];
-    // Batch is terrain-limited: only cluster flowers close to the anchor (<=4.5m, dy<=2m), max 9 per 990.
+    // Batch is terrain-limited: only cluster flowers close to the anchor (<=4.5m, dy<=2m), up to 9 per 990.
     const cluster = nearList.filter((n) => {
       if (waterDist2d(n, anchor) > 4.5) return false;
       if (n.y !== null && n.y !== undefined && anchor.y !== null && anchor.y !== undefined && Number.isFinite(Number(n.y)) && Number.isFinite(Number(anchor.y))) {
@@ -12174,6 +12174,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         },
       };
     },
+    // FIXME: cmd 150 位置上报在现版本不会让游戏内角色实际移动（用户实测确认），返回 ok 仅代表封包已发出；待用服务端认可的传送协议替换。
     teleportToPosition(opts = {}) {
       const now = Date.now();
       const fail = (msg) => { radarTpState.lastError = msg; stateDirty = true; return { ok: false, error: msg }; };

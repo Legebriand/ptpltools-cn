@@ -55,7 +55,7 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   };
   // Collect page: 3 quadrant cards remaining after autoEat moved to focus + seasonal card
   const espPanel = sliceBetween("id='page-esp'", "id='page-camera'");
-  assert.ok(espPanel.includes('<h2>生物雷达</h2>') && espPanel.includes("id='radarMapCanvas'") && espPanel.includes("id='radarTpBtn'") && espPanel.includes("id='radarBackBtn'"), 'ESP panel renamed to 生物雷达 with sphere radar UI');
+  assert.ok(espPanel.includes('<h2>生物雷达</h2>') && espPanel.includes("id='radarMapCanvas'") && espPanel.includes("id='radarTpBtn'") && espPanel.includes("id='radarBackBtn'"), 'ESP panel renamed to 生物雷达 with planar map UI');
   assert.equal(espPanel.includes('本工具不提供游戏内 ESP'), false, 'old ESP placeholder removed');
   const collect = sliceBetween("id='page-collect'", "id='page-routes'");
   const collectCards = collect.split("      <section class='card'>").slice(1);
@@ -163,7 +163,7 @@ function runPageScript(scriptText, savedTab) {
     btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
     atob: (s) => Buffer.from(s, 'base64').toString('binary'),
   });
-  vm.runInContext(scriptText + '\n;globalThis.__tabs = { switchTabPage, TAB_PAGE_IDS };', ctx);
+  vm.runInContext(scriptText + '\n;globalThis.__tabs = { switchTabPage, TAB_PAGE_IDS, HIDDEN_TAB_PAGE_IDS };', ctx);
   return { byId, store, tabs: ctx.__tabs };
 }
 
@@ -189,4 +189,15 @@ test('tab switching toggles photon pages without a reload and persists the choic
   const restored = runPageScript(m[1], 'qol');
   assert.ok(restored.byId.get('page-qol').className.includes('active'), 'saved page restored on reload');
   assert.equal(restored.byId.get('page-collect').className.includes('active'), false, 'fresh default replaced by saved page');
+  for (const hp of ['routes', 'outfit', 'camera', 'building']) {
+    assert.ok(html.includes("id='nav-" + hp + "' type='button' style='display:none'"), 'placeholder nav button hidden in HTML: ' + hp);
+    assert.equal(run.byId.get('nav-' + hp).style.display, 'none', 'placeholder nav button display none in DOM: ' + hp);
+    assert.ok(html.includes("id='page-" + hp + "'"), 'hidden tab panel DOM kept: ' + hp);
+  }
+  run.tabs.switchTabPage('building');
+  assert.ok(run.byId.get('page-debug').className.includes('active') && !run.byId.get('page-building').className.includes('active'), 'switchTabPage ignores hidden placeholder tabs');
+  run.byId.get('nav-camera').listeners.click[0]();
+  assert.ok(run.byId.get('page-debug').className.includes('active') && !run.byId.get('page-camera').className.includes('active'), 'hidden nav click cannot switch to camera');
+  const hiddenSaved = runPageScript(m[1], 'outfit');
+  assert.ok(hiddenSaved.byId.get('page-collect').className.includes('active') && !hiddenSaved.byId.get('page-outfit').className.includes('active'), 'saved hidden tab falls back to default collect');
 });
