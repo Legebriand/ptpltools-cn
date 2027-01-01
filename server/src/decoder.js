@@ -9109,6 +9109,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   };
   const meteoriteState = () => {
     const live = liveMeteoriteNodes();
+    const pitsArr = [];
+    for (const pt of meteoritePits.values()) {
+      if (!pt || pt.x === null || pt.x === undefined || pt.z === null || pt.z === undefined) continue;
+      pitsArr.push({ guid: String(pt.guid), configId: 10201, nameZh: '土坑', x: Number(Number(pt.x).toFixed(2)), y: Number(pt.y) || 0, z: Number(Number(pt.z).toFixed(2)), distance: playerPos ? Math.hypot(Number(pt.x) - Number(playerPos.x), Number(pt.z) - Number(playerPos.z)) : null });
+    }
+    pitsArr.sort((a, b) => (a.distance === null ? 1e9 : a.distance) - (b.distance === null ? 1e9 : b.distance));
     const active = meteoriteDig.active;
     const last = meteoriteDig.lastRun;
     let target = null;
@@ -9133,6 +9139,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     else if (last) lastError = last.lastError || null;
     return {
       active,
+      pitsLive: pitsArr.length,
+      pits: pitsArr,
       phase: active ? meteoriteDig.phase : null,
       rangeM,
       gatherRangeM,
