@@ -22,10 +22,10 @@ import { KcpStream } from './kcp.js';
 import { decodeMessage, summarize } from './proto.js';
 import { parseDeep, pfield, pfields, numOf, readTransform, readVarintBig, varintBigOf } from './deep.js';
 import { buildFrame, buildHead, pbVarint, pbMessage, pbBytes, writeVarint } from './proto-build.js';
-import { creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf } from './catalog.js';
+import { itemInfo, creatureInfo, foodInfo, foodInfoByRecipeId, ingredientInfo, parseIngredientSlots, ingredientMatchesSlot, nameZhOf } from './catalog.js';
 import { detectRegion, getRegion, defaultRegion } from './regions.js';
 import { DailyStats } from './daily-stats.js';
-import { findOfficialCookRecipe, officialRecipeList, planCookByFlow, applianceLabel } from './cook-flow.js';
+import { findOfficialCookRecipe, officialRecipeList, planCookByFlow, applianceLabel, loadCookOfficial } from './cook-flow.js';
 import { createTerrainCache } from './terrain-cache.js';
 import {
   messageForCmd, shortMessageName, summarizeSchema, decodeSchema, validateMessageBody,
@@ -405,6 +405,8 @@ function emptyAutoEat() {
     pendingCur: 0,
     pendingSentAt: 0,
     useTemplateNext: false,
+    useGoldFood: false,
+    useEdibleIngredients: false,
   };
 }
 
@@ -2991,123 +2993,66 @@ export function createDecoder(options = {}) {
     for (const r of rows) if (r && Number(r[1]) === FOOD_ENTITY_TYPE) return true;
     return false;
   };
+  const isGoldFoodConfig = (configId) => {
+    const ii = itemInfo(configId);
+    const fi = foodInfo(configId);
+    return Number(ii && ii.rank) >= 3 || !!(fi && fi.quality === 'Stellar');
+  };
+  const foodStrengthOf = (configId) => {
+    const fi = foodInfo(configId);
+    return fi ? (Number(fi.baseStrength) || 0) : 0;
+  };
+  // Edible raw ingredients: fruit / vegetable / grain crops in official cook item table
+  // (tags any_fruit / any_veg / any_grain; kind crop|forage). Excludes fish/meat/mushroom/flower.
+  const EDIBLE_INGREDIENT_TAGS = ['any_fruit', 'any_veg', 'any_grain'];
+  const isEdibleIngredientConfig = (configId) => {
+    if (foodInfo(configId)) return false;
+    const entry = loadCookOfficial().items[String(configId)];
+    if (!entry || (entry.kind !== 'crop' && entry.kind !== 'forage')) return false;
+    const tags = Array.isArray(entry.tags) ? entry.tags : [];
+    return EDIBLE_INGREDIENT_TAGS.some((t) => tags.includes(t));
+  };
+  // Bag foods sorted by stamina recovery (baseStrength) descending.
+  // Cooked dishes have exact baseStrength in food-catalog; raw edible ingredients
+  // do not carry a stamina value in catalog data, so they rank after cooked dishes.
   const foodsInBag = () => {
     const out = [];
     for (const it of itemBag.values()) {
       if (!it || it.count <= 0) continue;
       if (bagItemIsProtected(it)) continue;
-      if (!isFoodConfig(it.configId)) continue;
+      if (autoEat.useGoldFood !== true && isGoldFoodConfig(it.configId)) continue;
+      const isDish = !!foodInfo(it.configId);
+      const isIng = !isDish && autoEat.useEdibleIngredients === true && isEdibleIngredientConfig(it.configId);
+      if (!isDish && !isIng) continue;
       out.push(it);
     }
-    out.sort((a, b) => (b.at || 0) - (a.at || 0));
+    out.sort((a, b) => foodStrengthOf(b.configId) - foodStrengthOf(a.configId) || (b.at || 0) - (a.at || 0));
     return out;
   };
 
   const pickFoodCandidate = (now) => {
-    const cfg = autoEat.food && autoEat.food.configId !== undefined && autoEat.food.configId !== null
-      ? Number(autoEat.food.configId) : null;
     const isBad = (g) => (badFoodUntil.get(String(g)) || 0) > now;
-    // Photon RealEatFood / Silent Eat iterates quickbar slots 0..2 in order.
+    // 1) Portable meal packs in quickbar slots 0 -> 1 -> 2 in order (Photon Silent Eat).
     for (let slotIdx = 0; slotIdx <= 2; slotIdx += 1) {
       const slot = quickFoodSlots.get(slotIdx);
       if (!slot || !slot.guid) continue;
       const g = String(slot.guid);
       const it = itemBag.get(g);
       if (it && it.count <= 0) continue;
+      if (it && autoEat.useGoldFood !== true && isGoldFoodConfig(it.configId)) continue;
       if (bagItemIsProtected(it)) continue;
       if (isBad(g)) continue;
       return { guid: g, configId: it ? it.configId : undefined, at: slot.at || 0, source: 'slot-' + slotIdx };
     }
-    // Any real food in the bag is fair game; prefer the learned/config'd meal.
+    // 2) Quickbar exhausted: bag food ordered from highest stamina recovery first.
     const foods = foodsInBag().filter((it) => !isBad(it.guid));
     if (foods.length) {
-      if (cfg !== null) {
-        const match = foods.find((it) => Number(it.configId) === cfg);
-        if (match) return { guid: match.guid, configId: match.configId, at: match.at || 0, source: 'bag-preferred' };
-      }
       const best = foods[0];
-      return { guid: best.guid, configId: best.configId, at: best.at || 0, source: 'bag-any' };
-    }
-    if (cfg !== null) {
-      // Strict target: only eat the configured meal (learned from the cook
-      // result). Never silently fall back to a random quickbar/old food.
-      let bestBag = null;
-      for (const it of itemBag.values()) {
-        if (it.configId !== cfg || it.count <= 0) continue;
-        if (bagItemIsProtected(it) || bagProtectedGuids.has(String(it.guid))) continue;
-        if (isBad(it.guid)) continue;
-        if (!bestBag || (it.at || 0) > bestBag.at) {
-          bestBag = { guid: it.guid, at: it.at || 0, source: 'bag' };
-        }
-      }
-      if (bestBag) return bestBag;
-      let bestQuick = null;
-      let activeUnknown = null;
-      for (const [idx, slot] of quickFoodSlots) {
-        if (!slot || !slot.guid) continue;
-        const g = slot.guid;
-        const it = itemBag.get(g);
-        if (bagItemIsProtected(it) || bagProtectedGuids.has(String(g))) continue;
-        if (isBad(g)) continue;
-        if (it) {
-          if (it.configId !== cfg || it.count <= 0) continue;
-          if (!bestQuick || (slot.at || 0) > bestQuick.at) {
-            bestQuick = { guid: g, at: slot.at || 0, source: 'quick' };
-          }
-        } else if (!bagProtectedGuids.has(String(g)) && (!activeUnknown || idx < activeUnknown.idx)) {
-          // Mid-session attach often misses the food stack's 1631 snapshot.
-          // Any food quickbar slot is worth trying: the server validates the
-          // GUID and a 1620/601 rejection blacklists it. Prefer slot 0.
-          activeUnknown = { guid: g, at: slot.at || 0, source: 'quick-active-' + idx, idx };
-        }
-      }
-      if (bestQuick) return bestQuick;
-      if (activeUnknown) return { guid: activeUnknown.guid, at: activeUnknown.at, source: activeUnknown.source };
-      return null;
-    }
-    let bestQuick = null;
-    for (const [idx, slot] of quickFoodSlots.entries()) {
-      if (!slot || !slot.guid) continue;
-      const g = slot.guid;
-      const it = itemBag.get(g);
-      if (it && it.count <= 0) continue;
-      if (bagItemIsProtected(it) || bagProtectedGuids.has(String(g))) continue;
-      if (cfg !== null && it && Number(it.configId) !== cfg) continue;
-      if (isBad(g)) continue;
-      if (!bestQuick || (slot.at || 0) > bestQuick.at) {
-        bestQuick = { guid: g, configId: it ? it.configId : undefined, at: slot.at || 0, source: 'quick-' + idx };
-      }
-    }
-    if (bestQuick) return bestQuick;
-    const lastGuid = autoEat.food && autoEat.food.guid ? String(autoEat.food.guid) : null;
-    if (lastGuid && !isBad(lastGuid) && !bagProtectedGuids.has(lastGuid)) {
-      const it = itemBag.get(lastGuid);
-      if (!bagItemIsProtected(it) && (!it || it.count > 0)) return { guid: lastGuid, at: 0, source: 'last' };
-    }
-    // No learned meal yet: pick the highest-stamina known food in the bag.
-    let bestBag = null;
-    for (const it of itemBag.values()) {
-      if (!it || it.count <= 0 || it.configId === null || it.configId === undefined) continue;
-      if (bagItemIsProtected(it) || bagProtectedGuids.has(String(it.guid))) continue;
-      if (isBad(it.guid)) continue;
-      const info = foodInfo(it.configId);
-      if (!info) continue;
-      const strength = Number(info.baseStrength) || 0;
-      if (!bestBag || strength > bestBag.strength
-          || (strength === bestBag.strength && (it.at || 0) > bestBag.at)) {
-        bestBag = { guid: it.guid, at: it.at || 0, source: 'bag-best', configId: it.configId, strength };
-      }
-    }
-    if (bestBag) {
-      if (!autoEat.food) autoEat.food = {};
-      if (autoEat.food.configId === undefined || autoEat.food.configId === null) {
-        autoEat.food = { ...autoEat.food, configId: bestBag.configId };
-      }
-      return bestBag;
+      const src = foodInfo(best.configId) ? 'bag-best-dish' : 'bag-edible-ing';
+      return { guid: String(best.guid), configId: best.configId, at: best.at || 0, source: src };
     }
     return null;
   };
-
   const applySemantic = (direction, frame) => {
     const cmd = frame.cmdId;
     let stealthAck = false;
@@ -6484,6 +6429,8 @@ export function createDecoder(options = {}) {
         autoCaptureSkipCommon: autoCapture.skipCommon === true,
         autoEatEnabled: autoEat.enabled,
         autoEatThreshold: autoEat.threshold,
+        autoEatUseGoldFood: autoEat.useGoldFood === true,
+        autoEatUseEdibleIngredients: autoEat.useEdibleIngredients === true,
         autoCookEnabled: autoCook.enabled,
         autoCookIntervalMs: autoCook.intervalMs,
         autoCook: {
@@ -6791,6 +6738,8 @@ export function createDecoder(options = {}) {
       }
       if (data.autoEatEnabled === true) autoEat.enabled = true;
       if (Number.isFinite(Number(data.autoEatThreshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(data.autoEatThreshold)));
+      if (typeof data.autoEatUseGoldFood === 'boolean') autoEat.useGoldFood = data.autoEatUseGoldFood;
+      if (typeof data.autoEatUseEdibleIngredients === 'boolean') autoEat.useEdibleIngredients = data.autoEatUseEdibleIngredients;
       if (data.autoCookEnabled === true) autoCook.enabled = true;
       if (Number.isFinite(Number(data.autoCookIntervalMs))) {
         autoCook.intervalMs = Math.max(200, Math.min(15000, Math.round(Number(data.autoCookIntervalMs))));
@@ -10858,6 +10807,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       return {
         enabled: autoEat.enabled,
         threshold: autoEat.threshold,
+        useGoldFood: autoEat.useGoldFood === true,
+        useEdibleIngredients: autoEat.useEdibleIngredients === true,
         failCount: autoEat.failCount || 0,
         offUntil: autoEat.offUntil || 0,
         fed: autoEat.fed,
@@ -11639,8 +11590,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         lastError: autoWater.lastError,
       };
     },
-    setAutoEat({ enabled, threshold } = {}) {
+    setAutoEat({ enabled, threshold, useGoldFood, useEdibleIngredients } = {}) {
       if (Number.isFinite(Number(threshold))) autoEat.threshold = Math.max(0, Math.min(50, Number(threshold)));
+      if (typeof useGoldFood === 'boolean') autoEat.useGoldFood = useGoldFood;
+      if (typeof useEdibleIngredients === 'boolean') autoEat.useEdibleIngredients = useEdibleIngredients;
       if (typeof enabled === 'boolean') autoEat.enabled = enabled;
       if (autoEat.enabled) {
         autoEat.nextAt = 0; autoEat.lastError = null;

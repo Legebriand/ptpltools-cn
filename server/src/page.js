@@ -613,7 +613,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-cook.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动进食</strong><span class='tool-live' id='autoEatLive'>体力 -/- · 食物 0</span></div>
-            <span>静默进食：先消耗 0–2 号便携餐食包，用尽后自动转用背包食物；直接发送 1619，不播进食动画，带力气恢复确认与熔断保护</span>
+            <span>静默进食（直连 1619，无动画）：先用 0–2 号便携餐食包，用尽后按体力恢复从高到低吃背包食物；金色食物与可食素材默认不吃</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
         </div>
@@ -622,6 +622,10 @@ const PAGE = `<!doctype html>
             <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
           </label>
           <span class='sub' style='margin:0'>时进食</span>
+        </div>
+        <div class='row' style='gap:12px'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatGold'> <span>使用金色食物</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatEdible'> <span>使用可食用素材（水果、蔬菜等作物）</span></label>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
       </div>
@@ -2281,7 +2285,12 @@ function renderAuto(st) {
   if (ar.mode === 'resync' && ar.hasResync === false) r += ' · 等待当前场景';
   if (ar.lastError) r += ' · ' + zhMsg(ar.lastError);
   $('autoRefreshState').textContent = r;
-  if (!busyEat) { $('autoEat').checked = ae.enabled === true; if ($('autoEatThreshold') && ae.threshold !== undefined) $('autoEatThreshold').value = String(ae.threshold); }
+  if (!busyEat) {
+    $('autoEat').checked = ae.enabled === true;
+    if ($('autoEatThreshold') && ae.threshold !== undefined) $('autoEatThreshold').value = String(ae.threshold);
+    if ($('autoEatGold')) $('autoEatGold').checked = ae.useGoldFood === true;
+    if ($('autoEatEdible')) $('autoEatEdible').checked = ae.useEdibleIngredients === true;
+  }
   if ($('autoEatLive')) {
     const sp = (ae.staminaPoints === null || ae.staminaPoints === undefined) ? '-' : ae.staminaPoints;
     const sl = ae.staminaLimit === null || ae.staminaLimit === undefined ? '-' : ae.staminaLimit;
@@ -2933,13 +2942,15 @@ async function saveAutoEat() {
   if (busyEat) return;
   busyEat = true;
   try {
-    const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0 });
+    const data = await post('/api/auto-eat', { enabled: $('autoEat').checked, threshold: Number($('autoEatThreshold').value) || 0, useGoldFood: $('autoEatGold') ? $('autoEatGold').checked === true : false, useEdibleIngredients: $('autoEatEdible') ? $('autoEatEdible').checked === true : false });
     if (lastState && data && data.autoEat) lastState.autoEat = data.autoEat;
   } catch (e) { $('autoEatState').textContent = '错误：' + e.message; }
   busyEat = false;
 }
 $('autoEat').addEventListener('change', saveAutoEat);
 $('autoEatThreshold').addEventListener('change', saveAutoEat);
+if ($('autoEatGold')) $('autoEatGold').addEventListener('change', saveAutoEat);
+if ($('autoEatEdible')) $('autoEatEdible').addEventListener('change', saveAutoEat);
 
 async function saveAutoWater() {
   if (busyWater) return;
@@ -3591,6 +3602,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
     if (url.pathname === '/api/auto-eat' && req.method === 'POST') {
       const body = await readJsonBody(req);
       if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') { json(400, { error: 'enabled must be boolean' }); return; }
+      if (body && body.useGoldFood !== undefined && typeof body.useGoldFood !== 'boolean') { json(400, { error: 'useGoldFood must be boolean' }); return; }
+      if (body && body.useEdibleIngredients !== undefined && typeof body.useEdibleIngredients !== 'boolean') { json(400, { error: 'useEdibleIngredients must be boolean' }); return; }
       let eatThreshold;
       if (body.threshold !== undefined) {
         const t = Number(body.threshold);
@@ -3598,7 +3611,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         eatThreshold = t;
       }
       let state = null;
-      if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold });
+      if (relay.setAutoEat) state = relay.setAutoEat({ enabled: body.enabled !== undefined ? body.enabled : undefined, threshold: eatThreshold, useGoldFood: body && typeof body.useGoldFood === 'boolean' ? body.useGoldFood : undefined, useEdibleIngredients: body && typeof body.useEdibleIngredients === 'boolean' ? body.useEdibleIngredients : undefined });
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoEat: state });
       return;
