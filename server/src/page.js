@@ -2294,7 +2294,6 @@ function renderMeteoriteState(j) {
   if (j.teleports) parts.push('传送 ' + j.teleports);
   if ($('meteoriteFillPit') && !busyMeteorite) $('meteoriteFillPit').checked = j.fillPit === true;
   if (j.pitsFilled) parts.push('已填坑 ' + j.pitsFilled);
-  if (j.fillNote) parts.push(j.fillNote);
   if (j.fillFailed) parts.push('填坑失败 ' + j.fillFailed);
   if (j.refused) parts.push('被拒 ' + j.refused);
   if (j.timeouts) parts.push('超时 ' + j.timeouts);

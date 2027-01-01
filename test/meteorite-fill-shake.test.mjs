@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHarness, waitFor, fieldNum } from './helpers.mjs';
 import { createPage } from '../server/src/page.js';
-import { pbVarint, pbMessage } from '../server/src/proto-build.js';
+import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
 
 const mkH = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shake-fill-test-'));
@@ -19,6 +19,9 @@ const treeE = (guid, x, z, shakeCountOrNull) => {
   if (shakeCountOrNull !== null) parts.push(pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, shakeCountOrNull)]));
   return Buffer.concat(parts);
 };
+const moundE = (guid, x, z) => Buffer.concat([pbVarint(1, guid), pbVarint(2, 17), pbVarint(3, 10202), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])])]);
+const pitE = (guid, x, z) => Buffer.concat([pbVarint(1, guid), pbVarint(2, 16), pbVarint(3, 10201), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])])]);
+const rm5017 = (h, guid) => h.s2c(5017, pbBytes(1, pbVarint(1, guid).subarray(1)));
 
 test('shakeTree candidates strictly require tree_info available_shaking_drop_count > 0 (unknown count excluded)', async (t) => {
   const h = mkH(t);
@@ -27,30 +30,50 @@ test('shakeTree candidates strictly require tree_info available_shaking_drop_cou
     pbMessage(1, [treeE(8002, 2, 0, 3)]),
     pbMessage(1, [treeE(8003, 3, 0, 0)]),
   ]));
-  assert.equal(h.dec.shakeTreeState.candidates, 1, 'only tree with explicit tree_info shake count 3 counted');
+  assert.equal(h.dec.shakeTreeState.candidates, 1);
   h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 1 });
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 992 && fieldNum(f.body, 3) === 1017968191), 3000);
   const f992 = h.injected.find((f) => f && f.cmdId === 992 && fieldNum(f.body, 3) === 1017968191);
-  assert.equal(fieldNum(f992.body, 1), 8002, 'shake targets ONLY tree 8002 with confirmed fruits, never 8001 unknown or 8003 empty');
+  assert.equal(fieldNum(f992.body, 1), 8002);
   h.dec.setShakeTree({ enabled: false });
 });
 
-test('meteorite dig defaults to all mounds and auto fill-pit sends 914 for 10201 pit and credits on 915', async (t) => {
+test('verified auto fill-pit uses shovel 125 (AttackType=1) on 10201 pit and credits only when pit removed with NO respawn', async (t) => {
   const h = mkH(t);
-  const mound = Buffer.concat([pbVarint(1, 73001), pbVarint(2, 17), pbVarint(3, 10202), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
-  h.s2c(5018, pbMessage(1, [mound]));
-  const pit = Buffer.concat([pbVarint(1, 77001), pbVarint(2, 16), pbVarint(3, 10201), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
-  h.s2c(5018, pbMessage(1, [pit]));
-  const r = h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true, fillProtocolVerified: true });
+  h.s2c(5018, pbMessage(1, [moundE(73001, 3, 0)]));
+  const r = h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true });
   assert.equal(r.ok, true, JSON.stringify(r));
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 73001), 3000);
-  assert.equal(h.injected.filter((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 77001).length, 0, 'fill 914 only after dig ack/completion');
+  h.s2c(5018, pbMessage(1, [pitE(77001, 3, 0)]));
+  rm5017(h, 73001);
   h.s2c(915, Buffer.alloc(0));
-  await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 77001), 3000);
-  assert.equal(h.injected.some((f) => f && f.cmdId === 912), false, 'NEVER uses item-consuming bury 912 for filling');
-  h.s2c(915, Buffer.alloc(0));
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 77001), 3000);
+  const f125 = h.injected.find((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 77001);
+  assert.equal(fieldNum(f125.body, 11), 1, 'AttackType=1 like manual real packet');
+  assert.equal(fieldNum(f125.body, 2), 5628, 'shovel tool config TOOL_SHOVEL 5628');
+  assert.equal(h.injected.some((f) => f && f.cmdId === 912), false, 'never uses item-consuming bury 912');
+  rm5017(h, 77001);
+  h.s2c(124, Buffer.alloc(0));
   await waitFor(() => (h.dec.autoMeteoriteState.pitsFilled || 0) >= 1, 3000);
-  assert.equal(h.dec.autoMeteoriteState.pitsFilled, 1, 'fill confirmed by 915 increments pitsFilled');
+  assert.equal(h.dec.autoMeteoriteState.pitsFilled, 1);
+  assert.equal(h.dec.autoMeteoriteState.fillFailed || 0, 0);
+});
+
+test('false-fill regression: if server respawns new 10201 at same spot after fill 125, never credit pitsFilled', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, pbMessage(1, [moundE(73101, 3, 0)]));
+  h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 73101), 3000);
+  h.s2c(5018, pbMessage(1, [pitE(77101, 3, 0)]));
+  rm5017(h, 73101);
+  h.s2c(915, Buffer.alloc(0));
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 77101), 3000);
+  rm5017(h, 77101);
+  h.s2c(5018, pbMessage(1, [pitE(77199, 3, 0)]));
+  h.s2c(124, Buffer.alloc(0));
+  await waitFor(() => (h.dec.autoMeteoriteState.fillFailed || 0) >= 1, 3000);
+  assert.equal(h.dec.autoMeteoriteState.pitsFilled || 0, 0, 'rebuilt pit never counted as filled');
+  assert.equal(h.dec.autoMeteoriteState.fillFailed, 1);
 });
 
 test('meteorite card UI drops max-ores input, adds auto fill-pit checkbox, routes default maxTargets=0', async (t) => {
@@ -67,28 +90,10 @@ test('meteorite card UI drops max-ores input, adds auto fill-pit checkbox, route
   t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
   const base = 'http://127.0.0.1:' + page.port;
   const html = await (await fetch(base + '/')).text();
-  assert.equal(html.includes('meteoriteMaxOres'), false, 'meteorite max-ores input removed');
-  assert.ok(html.includes("id='meteoriteFillPit'"), 'auto fill-pit checkbox present');
+  assert.equal(html.includes('meteoriteMaxOres'), false);
+  assert.ok(html.includes("id='meteoriteFillPit'"));
   const resp = await fetch(base + '/api/meteorite/all', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ teleport: true, fillPit: true }) });
   assert.equal(resp.status, 200);
-  assert.equal(receivedOpts.maxTargets, 0, 'omitted max_ores defaults to 0 (dig all)');
+  assert.equal(receivedOpts.maxTargets, 0);
   assert.equal(receivedOpts.fillPit, true);
-  const r2 = await fetch(base + '/api/meteorite/fill-pit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fillPit: false }) });
-  assert.equal((await r2.json()).meteorite.fillPit, false);
-});
-
-test('by default fillPit does NOT fire unverified 914 on 10201 and exposes honest calibration fillNote', async (t) => {
-  const h = mkH(t);
-  const mound = Buffer.concat([pbVarint(1, 74001), pbVarint(2, 17), pbVarint(3, 10202), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
-  const pit = Buffer.concat([pbVarint(1, 78001), pbVarint(2, 16), pbVarint(3, 10201), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 3), pbVarint(3, 0)])])])]);
-  h.s2c(5018, pbMessage(1, [mound]));
-  h.s2c(5018, pbMessage(1, [pit]));
-  h.dec.startMeteoriteDig({ teleport: false, gatherRangeM: 10, fillPit: true });
-  assert.equal(h.dec.autoMeteoriteState.fillPit, true);
-  assert.ok(h.dec.autoMeteoriteState.fillNote.includes('待校准'), 'UI note warns protocol unverified instead of reporting fake fills');
-  await waitFor(() => h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 74001), 3000);
-  h.s2c(915, Buffer.alloc(0));
-  await new Promise((r) => setTimeout(r, 600));
-  assert.equal(h.injected.some((f) => f && f.cmdId === 914 && fieldNum(f.body, 2) === 78001), false, 'no fake 914 sent to 10201 pit while protocol unverified');
-  assert.equal(h.dec.autoMeteoriteState.pitsFilled, 0, 'no fake pitsFilled counted');
 });
