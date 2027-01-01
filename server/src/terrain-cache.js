@@ -284,6 +284,74 @@ function statMtime(file) {
   try { const st = fs.statSync(file); return st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : null; } catch { return null; }
 }
 
+const BASEMAP_LAYER_PAINT_ORDER = ['SeaCatchingArea', 'Fishing', 'OpenArea', 'Farmland', 'RiverBank', 'Beach', 'Cliff'];
+
+function round05(v) { return Math.round(v * 20) / 20; }
+function round2(v) { return Math.round(v * 100) / 100; }
+
+// Convert a scene's parsed BTID layer cells and Navmesh polygons into a compact 2D map payload.
+// Layer rects are row-run merged horizontal strips [x0, z0, w, h] in world meters.
+// Navmesh entries are [minX, minZ, maxX, maxZ, x0, z0, x1, z1, ...] for O(1) bbox culling.
+function buildBasemapPayload(entry) {
+  const map = entry.map;
+  const layers = [];
+  const byName = new Map();
+  const paintAll = BASEMAP_LAYER_PAINT_ORDER.concat(Object.keys(map.layerCells || {}).filter((n) => !BASEMAP_LAYER_PAINT_ORDER.includes(n)));
+  for (const name of paintAll) {
+    const set = map.layerCells ? map.layerCells[name] : null;
+    if (!set || !set.size) continue;
+    const rows = new Map();
+    for (const k of set) {
+      const gx = Math.floor(k / 100000);
+      const gz = k - gx * 100000;
+      let arr = rows.get(gz);
+      if (!arr) { arr = []; rows.set(gz, arr); }
+      arr.push(gx);
+    }
+    const rects = [];
+    const sortedRows = Array.from(rows.keys()).sort((a, b) => a - b);
+    for (const gz of sortedRows) {
+      const gxs = rows.get(gz).sort((a, b) => a - b);
+      let start = gxs[0], prev = gxs[0];
+      for (let i = 1; i <= gxs.length; i += 1) {
+        const cur = gxs[i];
+        if (i < gxs.length && cur === prev + 1) { prev = cur; continue; }
+        const x0 = (start - ORIGIN_GX - 0.5) * METERS_PER_CELL;
+        const z0 = (gz - ORIGIN_GZ - 0.5) * METERS_PER_CELL;
+        rects.push([round2(x0), round2(z0), round2((prev - start + 1) * METERS_PER_CELL), METERS_PER_CELL]);
+        if (i < gxs.length) { start = cur; prev = cur; }
+      }
+    }
+    const item = { name, rects };
+    byName.set(name, item);
+  }
+  for (const name of paintAll) if (byName.has(name)) layers.push(byName.get(name));
+
+  const nav = new Array(map.polygons.length);
+  let minX = Infinity, minZ = Infinity, maxX = -Infinity, maxZ = -Infinity;
+  for (let i = 0; i < map.polygons.length; i += 1) {
+    const p = map.polygons[i];
+    if (p.minX < minX) minX = p.minX;
+    if (p.minZ < minZ) minZ = p.minZ;
+    if (p.maxX > maxX) maxX = p.maxX;
+    if (p.maxZ > maxZ) maxZ = p.maxZ;
+    const flat = [round05(p.minX), round05(p.minZ), round05(p.maxX), round05(p.maxZ)];
+    for (const v of p.vertices) { flat.push(round05(v[0]), round05(v[2])); }
+    nav[i] = flat;
+  }
+  let bounds = null;
+  if (Number.isFinite(minX)) bounds = { minX: round05(minX), minZ: round05(minZ), maxX: round05(maxX), maxZ: round05(maxZ) };
+  else {
+    let a0 = Infinity, b0 = Infinity, a1 = -Infinity, b1 = -Infinity;
+    for (const l of layers) for (const r of l.rects) {
+      if (r[0] < a0) a0 = r[0]; if (r[1] < b0) b0 = r[1];
+      if (r[0] + r[2] > a1) a1 = r[0] + r[2]; if (r[1] + r[3] > b1) b1 = r[1] + r[3];
+    }
+    if (Number.isFinite(a0)) bounds = { minX: round2(a0), minZ: round2(b0), maxX: round2(a1), maxZ: round2(b1) };
+  }
+  return { key: entry.key, scene: map.scene, mapId: map.mapId, bounds, nav, layers };
+}
+
 export function createTerrainCache(options = {}) {
   const root = options.root === null ? null : (options.root || defaultTerrainCacheRoot());
   const getSceneKey = typeof options.getSceneKey === 'function' ? options.getSceneKey : () => ({});
@@ -417,6 +485,17 @@ export function createTerrainCache(options = {}) {
         if (!entry || !entry.map) return null;
         return entry.map.regionAt(Number(x), Number(z));
       } catch { return null; }
+    },
+    basemap() {
+      const empty = { key: null, scene: null, mapId: null, bounds: null, nav: [], layers: [] };
+      if (!root) return empty;
+      try {
+        const k = getSceneKey() || {};
+        const entry = findSetForKey(k.scene ?? null, k.mapId ?? null);
+        if (!entry || !entry.map) return empty;
+        if (!entry.basemapData) entry.basemapData = buildBasemapPayload(entry);
+        return entry.basemapData;
+      } catch { return empty; }
     },
     info() {
       const k = getSceneKey() || {};
