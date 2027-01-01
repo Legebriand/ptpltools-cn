@@ -2244,7 +2244,7 @@ function renderAuto(st) {
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
-  if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.pendingTargets || aw.batch || 0);
+  if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.candidates !== undefined ? aw.candidates : 0) + ' · 已浇 ' + (aw.watered || 0);
   let awTxt = aw.enabled ? '已开启' : '已关闭';
   if (aw.watered) awTxt += ' · 已浇水 ' + aw.watered;
   if (aw.failed) awTxt += ' · 失败 ' + aw.failed;
