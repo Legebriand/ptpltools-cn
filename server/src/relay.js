@@ -27,7 +27,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDecoder } from './decoder.js';
 import { parseSegments, CMD_PUSH, SEG_HEADER_SIZE } from './kcp.js';
-import { buildS2cWireFrame, swapOneS2cSegment } from './s2c-teleport.js';
+import { buildS2cWireFrame, swapOneS2cSegment, buildTransportNotify904 } from './s2c-teleport.js';
 import { createPage } from './page.js';
 
 const HEREDIR = path.dirname(fileURLToPath(import.meta.url));
@@ -394,6 +394,25 @@ export function createRelay(args) {
           } catch { /* ignore */ }
         },
       }));
+
+  const attachS2cTeleportHook = (dec) => {
+    if (!dec || typeof dec.setS2cTeleportHook !== 'function') return;
+    dec.setS2cTeleportHook((pos) => {
+      const st = dec.getRadar ? dec.getRadar() : null;
+      const pl = st && st.player ? st.player : null;
+      const yaw = pl && Number.isFinite(Number(pl.yaw)) ? Number(pl.yaw) : 0;
+      const sceneId = Number(dec.counters && dec.counters.sceneId ? dec.counters.sceneId : 0) || 0;
+      const fromPos = pl ? { x: pl.x, y: pl.y, z: pl.z, angMilli: Math.round(yaw * 1000) } : null;
+      const body = buildTransportNotify904({
+        sceneId,
+        to: { x: pos.x, y: pos.y, z: pos.z, angMilli: Math.round(yaw * 1000) },
+        from: fromPos,
+        reason: 8,
+      });
+      return queueS2cClientPacket(904, body);
+    });
+  };
+  attachS2cTeleportHook(decoder);
 
   let session = null;
   let closed = false;
@@ -869,7 +888,7 @@ export function createRelay(args) {
     total,
     control,
     inject: enqueueInjection,
-    setDecoder(instance) { decoder = instance; },
+    setDecoder(instance) { decoder = instance; attachS2cTeleportHook(decoder); },
     get decoder() { return decoder; },
   };
 }
