@@ -888,7 +888,7 @@ const PAGE = `<!doctype html>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-help' title='5 种蘑菇 + 杂草 · 按客户端真包 992→943 采集，自动瞬移靠近'>?</span><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
+            <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-help' title='5 种蘑菇 + 杂草 · 直接 943 / 合并 990 拾取（无需 992 前缀），自动瞬移靠近'>?</span><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
           </div>
           <label class='switch'><input type='checkbox' id='mushroomEnabled'><span class='slider'></span></label>
         </div>
@@ -896,9 +896,6 @@ const PAGE = `<!doctype html>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomIncMush' checked> <span>采蘑菇</span>
             <input type='checkbox' id='mushroomIncWeed' checked style='margin-left:12px'> <span>采杂草</span>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='mushroomUse992' checked> <span>复刻完整交互（先 992 后 943，取消勾选则只发 943）</span>
           </label>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
@@ -2385,7 +2382,6 @@ function renderMushroom(s) {
     $('mushroomEnabled').checked = s.enabled === true;
     $('mushroomIncMush').checked = s.includeMushrooms !== false;
     $('mushroomIncWeed').checked = s.includeWeeds !== false;
-    $('mushroomUse992').checked = s.use992Prefix !== false;
   }
   if ($('mushroomLive')) $('mushroomLive').textContent = '场上蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0);
   const parts = [];
@@ -3073,14 +3069,13 @@ async function saveMushroom() {
       enabled: $('mushroomEnabled').checked,
       includeMushrooms: $('mushroomIncMush').checked,
       includeWeeds: $('mushroomIncWeed').checked,
-      use992Prefix: $('mushroomUse992').checked,
     });
     if (data && data.cancelled) { $('mushroomEnabled').checked = false; busyMushroom = false; return; }
     if (lastState && data.mushroomGather) { lastState.mushroomGather = data.mushroomGather; renderMushroom(data.mushroomGather); }
   } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
   busyMushroom = false;
 }
-for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992']) {
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed']) {
   $(id).addEventListener('change', saveMushroom);
 }
 async function saveLootPickup() {
@@ -4678,7 +4673,6 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         includeMushrooms: optBoundaryBool(body.includeMushrooms, 'includeMushrooms'),
         includeWeeds: optBoundaryBool(body.includeWeeds, 'includeWeeds'),
         teleport: optBoundaryBool(body.teleport, 'teleport'),
-        use992Prefix: optBoundaryBool(body.use992Prefix, 'use992Prefix'),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 1, 500, false),
         standoffM: optBoundaryNumber(body.standoffM, 'standoffM', 0.8, 4, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 2, 10, false),
