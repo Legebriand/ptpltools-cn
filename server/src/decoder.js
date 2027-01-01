@@ -6805,7 +6805,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const SHAKE_POS14_OFFSETS = [[-2, 2], [0, 2], [2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]];
   const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
   const shakeTree = {
-    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 4, standoffM: 0, swings: 3, intervalMs: 380,
+    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 4, standoffM: 0, swings: 3, intervalMs: 380, includeEmpty: false,
     nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, refused: 0, lastRet: null, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -7013,6 +7013,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (shakeSession && String(shakeSession.guid) === String(n.guid)) return false;
     if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) return false;
     if (!(Number(n.shakeFruitTotal) > 0)) return false;
+    if (!shakeTree.includeEmpty && !(Number(n.shakeFruitRemain) > 0)) return false;
     return true;
   };
   const shakeNear = (center, radius, now) => {
@@ -7254,21 +7255,24 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const now = Date.now();
     const center = shakeTree.seek && shakeTree.seek.originPos ? shakeTree.seek.originPos : playerPos;
     const range = Number(shakeTree.rangeM) || 120;
-    let candidates = 0, readyCount = 0, fruitBearing = 0, ecoTreeCount = 0;
+    let candidates = 0, readyCount = 0, fruitBearing = 0, ecoTreeCount = 0, slotTrees = 0;
     for (const n of gatherNodes.values()) {
       if (!n || n.category !== 'tree' || n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
       if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) continue;
       if (!center || waterDist2d(n, center) > range) continue;
       if (n.digCostEcology === true) ecoTreeCount += 1;
-      if (!(Number(n.shakeFruitTotal) > 0)) continue;
-      candidates += 1;
       if (Number(n.shakeFruitRemain) > 0) fruitBearing += 1;
+      if (!(Number(n.shakeFruitTotal) > 0)) continue;
+      slotTrees += 1;
+      if (shakeTree.includeEmpty || Number(n.shakeFruitRemain) > 0) candidates += 1;
       if (shakeEligible(n, now)) readyCount += 1;
     }
     return {
       enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
+      includeEmpty: shakeTree.includeEmpty === true, slotTrees,
       rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
-      candidates, readyCount, fruitBearing, ecoTreeCount, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
+      candidates, readyCount, fruitBearing, ecoTreeCount, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0,
+      swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
       failed: shakeTree.failed || 0, refused: shakeTree.refused || 0, lastRet: shakeTree.lastRet === undefined ? null : shakeTree.lastRet, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
     };
   };
@@ -12981,6 +12985,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     setShakeTree(opts = {}) {
       if (typeof opts.teleport === 'boolean') shakeTree.teleport = opts.teleport;
       if (typeof opts.pickDrops === 'boolean') shakeTree.pickDrops = opts.pickDrops;
+      if (typeof opts.includeEmpty === 'boolean') shakeTree.includeEmpty = opts.includeEmpty;
       if (typeof opts.enabled === 'boolean') {
         if (shakeTree.enabled && !opts.enabled) {
           if (shakeSession && (shakeSession.stage === 'interact' || shakeSession.stage === 'swing')) sendShakeStop994();
