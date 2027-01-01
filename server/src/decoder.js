@@ -1463,7 +1463,8 @@ export function createDecoder(options = {}) {
     if (!m) return null;
     const pickup = !!pfield(m, 21);
     const dropItem = !!pfield(m, 44);
-    const droppedByPlayer = !!pfield(m, 45);
+    const droppedPlayerUid = numOf(pfield(m, 48), 0) || 0;
+    const droppedByPlayer = !!pfield(m, 45) || droppedPlayerUid > 0;
     const sourceType = numOf(pfield(m, 73), 0);
     const flowerInfo = pfield(m, 64);
     const cfg = resolveEntityCfg(numOf(pfield(m, 3)), type);
@@ -1514,7 +1515,8 @@ export function createDecoder(options = {}) {
       sourceGuid: null,
       pickup: !!pfield(m, 21),
       dropItem: !!pfield(m, 44),
-      droppedByPlayer: !!pfield(m, 45),
+      droppedByPlayer: (!!pfield(m, 45)) || (numOf(pfield(m, 48), 0) || 0) > 0,
+      droppedPlayerUid: numOf(pfield(m, 48), 0) || 0,
       sourceType: numOf(pfield(m, 73), 0),
       flower,
     };
