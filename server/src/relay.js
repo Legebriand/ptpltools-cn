@@ -779,6 +779,7 @@ export function createRelay(args) {
     startMiningJob: (opts) => (decoder?.startMiningJob ? decoder.startMiningJob(opts) : { ok: false, error: 'decoder not ready' }),
     stopMiningJob: () => (decoder?.stopMiningJob ? decoder.stopMiningJob() : { ok: false, error: 'decoder not ready' }),
     startMeteoriteDig: (opts) => (decoder?.startMeteoriteDig ? decoder.startMeteoriteDig(opts) : { ok: false, error: 'decoder not ready' }),
+    setMeteoriteFillPit: (v) => (decoder?.setMeteoriteFillPit ? decoder.setMeteoriteFillPit(v) : null),
     stopMeteoriteDig: () => (decoder?.stopMeteoriteDig ? decoder.stopMeteoriteDig() : { ok: false, error: 'decoder not ready' }),
     get autoChopState() { return decoder?.autoChopState || null; },
     get autoMiningState() { return decoder?.autoMiningState || null; },

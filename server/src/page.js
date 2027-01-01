@@ -860,10 +860,8 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='meteoriteEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>最多矿点 (0=全部)
-            <input type='number' id='meteoriteMaxOres' min='0' max='10000' step='1' value='0'>
-          </label>
         </div>
+        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px' title='挖完土包后，就近对新挖出的 10201 土坑再发铲子协议 cmd 914 填平（协议候选，若被拒会计入填坑失败并显示服务端 retcode，绝不调用消耗物品的 912）'><input type='checkbox' id='meteoriteFillPit'> <span>自动填坑（挖完就近对 10201 土坑发 914 填平）</span></label></div>
         <div class='sub' id='meteoriteState'>空闲</div>
       </div>
       <div class='tool'>
@@ -2293,6 +2291,9 @@ function renderMeteoriteState(j) {
   } else parts.push('空闲');
   parts.push('已挖 ' + (j.ores || 0));
   if (j.teleports) parts.push('传送 ' + j.teleports);
+  if ($('meteoriteFillPit') && !busyMeteorite) $('meteoriteFillPit').checked = j.fillPit === true;
+  if (j.pitsFilled) parts.push('已填坑 ' + j.pitsFilled);
+  if (j.fillFailed) parts.push('填坑失败 ' + j.fillFailed);
   if (j.refused) parts.push('被拒 ' + j.refused);
   if (j.timeouts) parts.push('超时 ' + j.timeouts);
   if (j.lastError) parts.push(zhMsg(j.lastError));
@@ -2962,13 +2963,19 @@ async function saveToolBatch990(sourceEl) {
   const val = sourceEl.checked !== false;
   try { await post('/api/tool-batch990', { batch990: val }); } catch (e) { /* ignore */ }
 }
+if ($('meteoriteFillPit')) $('meteoriteFillPit').addEventListener('change', async (ev) => {
+  try {
+    const r = await post('/api/meteorite/fill-pit', { fillPit: ev.target.checked === true });
+    if (r && r.meteorite) renderMeteoriteState(r.meteorite);
+  } catch { /* ignore transient */ }
+});
 async function saveMeteoriteToggle(ev) {
   if (busyMeteorite) return;
   busyMeteorite = true;
   try {
     if (ev.target.checked) {
       const data = await post('/api/meteorite/all', {
-        max_ores: Number($('meteoriteMaxOres').value) || 0,
+        fillPit: $('meteoriteFillPit') ? $('meteoriteFillPit').checked === true : false,
       });
       if (data && data.cancelled) { $('meteoriteEnabled').checked = false; busyMeteorite = false; return; }
       if (lastState && data.meteorite) { lastState.meteoriteDig = data.meteorite; renderMeteoriteState(data.meteorite); }
@@ -4772,7 +4779,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       let maxOres = body.max_ores;
       if (maxOres === undefined) maxOres = body.maxOres;
       const opts = {
-        maxTargets: optBoundaryNumber(maxOres, 'max_ores', 0, 10000, true),
+        maxTargets: maxOres === undefined || maxOres === null || maxOres === '' ? 0 : optBoundaryNumber(maxOres, 'max_ores', 0, 10000, true),
+        fillPit: optBoundaryBool(body.fillPit, 'fillPit'),
         rangeM: optBoundaryNumber(body.rangeM, 'rangeM', 5, 500, false),
         gatherRangeM: optBoundaryNumber(body.gatherRangeM, 'gatherRangeM', 1, 30, false),
         teleport: typeof body.teleport === 'boolean' ? body.teleport : undefined,
@@ -4781,6 +4789,14 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (relay.startMeteoriteDig) res = relay.startMeteoriteDig(opts);
       if (!res || !res.ok) { json(400, { error: (res && res.error) || 'could not start meteorite dig job', meteorite: relay.autoMeteoriteState || null }); return; }
       json(200, { meteorite: relay.autoMeteoriteState || res.state });
+      return;
+    }
+    if (url.pathname === '/api/meteorite/fill-pit' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const v = optBoundaryBool(body.fillPit, 'fillPit');
+      const st = relay.setMeteoriteFillPit ? relay.setMeteoriteFillPit(v) : null;
+      if (!st) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { meteorite: st });
       return;
     }
     if (url.pathname === '/api/meteorite/stop' && req.method === 'POST') {
