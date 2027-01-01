@@ -1157,7 +1157,6 @@ const PAGE = `<!doctype html>
         <div class='row' style='flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:6px'>
           <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowFish' checked> <span>显示鱼类</span></label>
           <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarFollowPlayer' checked> <span>跟随玩家居中</span></label>
-          <label class='field' style='font-size:12px;flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarRotate'> <span>随视角旋转</span></label>
           <label class='field' style='font-size:12px'>区域 <select id='radarRegion' style='padding:3px 6px;font-size:12px'><option value='all'>全部区域</option></select></label>
           <button type='button' class='btn row-btn' id='radarHomeBtn'>回到玩家</button>
           <span class='sub' id='radarScaleText' style='margin-left:auto;font-size:11px'>平面 1:1 坐标投影</span>
@@ -3379,7 +3378,7 @@ function bindLockProtectionEvents() {
 }
 
 const radarUi = {
-  rank: 'all', search: '', showFish: true, followPlayer: true, rotate: false, region: 'all',
+  rank: 'all', search: '', showFish: true, followPlayer: true, region: 'all',
   viewMode: 'player', viewX: 0, viewZ: 0, zoom: 1, sortMode: 0, selectedGuid: null,
   icons: {}, projected: [], tpBusyUntil: 0, drag: null, listKey: '', regionKey: '', bound: false, lastSelSnap: null,
 };
@@ -3388,21 +3387,101 @@ const RADAR_SORT_NAMES = ['稀有度', '数量', '名称'];
 const RADAR_RANK_COLORS = { 1: '#7c6a55', 2: '#7a5bc7', 3: '#c48a0a' };
 
 // migu pos_axes port: screen right (ex, ez) and screen down (ux, uz) world unit vectors.
-function radarAxes(rotateOn, playerYawDeg) {
-  if (rotateOn && Number.isFinite(Number(playerYawDeg))) {
-    const rad = Number(playerYawDeg) * Math.PI / 180;
-    const fx = Math.sin(rad), fz = Math.cos(rad);
-    const l = Math.hypot(fx, fz) || 1;
-    return { ex: fz / l, ez: -fx / l, ux: -fx / l, uz: -fz / l };
-  }
-  return { ex: 1, ez: 0, ux: 0, uz: 1 };
-}
+// Fixed planar axes: world +x right, world +z down (view rotation feature removed).
+const RADAR_FIXED_AXES = { ex: 1, ez: 0, ux: 0, uz: 1 };
+function radarAxes() { return RADAR_FIXED_AXES; }
 function radarOffsetToScreen(dx, dz, scale, axes) {
-  return { ox: (dx * axes.ex + dz * axes.ez) * scale, oy: (dx * axes.ux + dz * axes.uz) * scale };
+  const ax = axes || RADAR_FIXED_AXES;
+  return { ox: (dx * ax.ex + dz * ax.ez) * scale, oy: (dx * ax.ux + dz * ax.uz) * scale };
 }
 function radarScreenToOffset(ox, oy, scale, axes) {
+  const ax = axes || RADAR_FIXED_AXES;
   const s = scale || 1;
-  return { dx: (ox * axes.ex + oy * axes.ux) / s, dz: (ox * axes.ez + oy * axes.uz) / s };
+  return { dx: (ox * ax.ex + oy * ax.ux) / s, dz: (ox * ax.ez + oy * ax.uz) / s };
+}
+
+// Terrain basemap from BlockTerrainInfo (layer rects) + Navmesh (mesh polygons), cached client-side.
+const radarBaseMap = { data: null, off: null, offBounds: null, loading: false, lastTryAt: 0 };
+const RADAR_LAYER_COLORS = {
+  OpenArea: '#d2e4c4', SeaCatchingArea: '#acd2e6', Fishing: '#bfe1ee',
+  Farmland: '#e3d3a1', RiverBank: '#ded1b2', Beach: '#f1e4bf', Cliff: '#c5c0b7',
+};
+const RADAR_LAYER_FALLBACK_COLORS = ['#dde6d0', '#d5e2d8', '#e4dbc4'];
+function radarLayerColor(name, idx) {
+  if (RADAR_LAYER_COLORS[name]) return RADAR_LAYER_COLORS[name];
+  return RADAR_LAYER_FALLBACK_COLORS[idx % RADAR_LAYER_FALLBACK_COLORS.length];
+}
+function drawRadarBaseLayers(ctx, data, toScreen, visBox) {
+  if (!ctx || !data) return;
+  const layers = Array.isArray(data.layers) ? data.layers : [];
+  for (let li = 0; li < layers.length; li += 1) {
+    const l = layers[li];
+    if (!l || !Array.isArray(l.rects) || !l.rects.length) continue;
+    ctx.beginPath();
+    let any = false;
+    for (const r of l.rects) {
+      if (r[0] + r[2] < visBox.minX || r[0] > visBox.maxX || r[1] + r[3] < visBox.minZ || r[1] > visBox.maxZ) continue;
+      const a = toScreen(r[0], r[1]), b = toScreen(r[0] + r[2], r[1] + r[3]);
+      ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, a.y); ctx.lineTo(b.x, b.y); ctx.lineTo(a.x, b.y); ctx.closePath();
+      any = true;
+    }
+    if (any) { ctx.fillStyle = radarLayerColor(l.name, li); ctx.fill(); }
+  }
+  const nav = Array.isArray(data.nav) ? data.nav : [];
+  if (!nav.length) return;
+  ctx.beginPath();
+  let nAny = false;
+  for (const poly of nav) {
+    if (!poly || poly.length < 7) continue;
+    if (poly[2] < visBox.minX || poly[0] > visBox.maxX || poly[3] < visBox.minZ || poly[1] > visBox.maxZ) continue;
+    const p0 = toScreen(poly[4], poly[5]);
+    ctx.moveTo(p0.x, p0.y);
+    for (let i = 6; i + 1 < poly.length; i += 2) {
+      const pt = toScreen(poly[i], poly[i + 1]);
+      ctx.lineTo(pt.x, pt.y);
+    }
+    ctx.closePath();
+    nAny = true;
+  }
+  if (nAny) {
+    ctx.fillStyle = 'rgba(255, 253, 246, 0.16)'; ctx.fill();
+    ctx.strokeStyle = 'rgba(84, 116, 92, 0.30)'; ctx.lineWidth = visBox.lineWidth || 0.9; ctx.stroke();
+  }
+}
+function radarEnsureBasemap() {
+  if (typeof fetch !== 'function' || radarBaseMap.loading) return;
+  const now = Date.now();
+  if (radarBaseMap.data && now - radarBaseMap.lastTryAt < 10000) return;
+  if (!radarBaseMap.data && now - radarBaseMap.lastTryAt < 3000) return;
+  radarBaseMap.loading = true;
+  radarBaseMap.lastTryAt = now;
+  Promise.resolve(fetch('/api/radar-basemap', { cache: 'no-store' })).then((res) => {
+    if (!res || typeof res.json !== 'function') throw new Error('bad response');
+    return res.json();
+  }).then((data) => {
+    radarBaseMap.loading = false;
+    if (!data || !data.key || !Array.isArray(data.layers)) return;
+    if (radarBaseMap.data && radarBaseMap.data.key === data.key) return;
+    radarBaseMap.data = data;
+    radarBaseMap.off = null;
+    // Pre-bake static terrain + navmesh grid to an offscreen bitmap for 60fps pan/zoom.
+    if (data.bounds && typeof document !== 'undefined' && document.createElement) {
+      try {
+        const margin = 4, bakeScale = 16;
+        const x0 = data.bounds.minX - margin, z0 = data.bounds.minZ - margin;
+        const x1 = data.bounds.maxX + margin, z1 = data.bounds.maxZ + margin;
+        const off = document.createElement('canvas');
+        off.width = Math.max(1, Math.ceil((x1 - x0) * bakeScale));
+        off.height = Math.max(1, Math.ceil((z1 - z0) * bakeScale));
+        const octx = off.getContext && off.getContext('2d');
+        if (octx) {
+          drawRadarBaseLayers(octx, data, (wx, wz) => ({ x: (wx - x0) * bakeScale, y: (wz - z0) * bakeScale }), { minX: x0 - 1, minZ: z0 - 1, maxX: x1 + 1, maxZ: z1 + 1, lineWidth: 1.6 });
+          radarBaseMap.off = off;
+          radarBaseMap.offBounds = { minX: x0, minZ: z0, maxX: x1, maxZ: z1 };
+        }
+      } catch { radarBaseMap.off = null; }
+    }
+  }).catch(() => { radarBaseMap.loading = false; });
 }
 function radarPointColor(c) {
   if (Number(c.colorId) > 0) return '#be185d';
@@ -3542,7 +3621,7 @@ function drawRadarCanvas() {
   const player = r.player || null;
   const cx = w / 2, cy = h / 2;
   const baseScale = (Math.min(w, h) / 2 / 48) * radarUi.zoom; // pixels per meter (migu 48m half-view base)
-  const axes = radarAxes(radarUi.rotate, player ? player.yaw : null);
+  const axes = radarAxes();
 
   // Resolve view center world coords and player screen position (migu _pos_center / update_pos)
   let vcx = player && player.x !== null && player.x !== undefined ? Number(player.x) : 0;
@@ -3560,21 +3639,29 @@ function drawRadarCanvas() {
     psx = cx + po.ox; psy = cy + po.oy;
   }
 
-  // Range rings around player (migu: 16m, 32m + dynamic outer ring)
-  if (psx >= -5000 && psx <= w + 5000 && psy >= -5000 && psy <= h + 5000 && typeof ctx.arc === 'function') {
-    ctx.strokeStyle = 'rgba(155, 124, 86, 0.25)'; ctx.lineWidth = 1;
-    for (const rm of [16, 32, 64, 128]) {
-      const rp = rm * baseScale;
-      if (rp < 18 || rp > Math.max(w, h) * 1.5) continue;
-      ctx.beginPath(); ctx.arc(psx, psy, rp, 0, Math.PI * 2); ctx.stroke();
-      if (ctx.fillText) { ctx.fillStyle = '#8c7b65'; ctx.font = '10px Consolas, monospace'; ctx.fillText(rm + 'm', psx + rp - 24, psy - 5); }
+  // Real terrain & navmesh grid basemap (no artificial range rings / crosshair).
+  radarEnsureBasemap();
+  const visBox = { minX: vcx - (cx / baseScale) - 2, maxX: vcx + ((w - cx) / baseScale) + 2, minZ: vcz - (cy / baseScale) - 2, maxZ: vcz + ((h - cy) / baseScale) + 2, lineWidth: Math.max(0.6, baseScale * 0.12) };
+  if (radarBaseMap.data) {
+    if (radarBaseMap.off && radarBaseMap.offBounds && typeof ctx.drawImage === 'function') {
+      const ob = radarBaseMap.offBounds;
+      const dx0 = cx + (ob.minX - vcx) * baseScale, dy0 = cy + (ob.minZ - vcz) * baseScale;
+      ctx.drawImage(radarBaseMap.off, dx0, dy0, (ob.maxX - ob.minX) * baseScale, (ob.maxZ - ob.minZ) * baseScale);
+    } else {
+      drawRadarBaseLayers(ctx, radarBaseMap.data, (wx, wz) => ({ x: cx + (wx - vcx) * baseScale, y: cy + (wz - vcz) * baseScale }), visBox);
     }
+  } else if (ctx.beginPath) {
+    // Subtle 8m reference grid while terrain caches load (straight lines only).
+    const step = 8;
+    ctx.beginPath();
+    for (let gx = Math.floor(visBox.minX / step) * step; gx <= visBox.maxX; gx += step) {
+      const sx = cx + (gx - vcx) * baseScale; ctx.moveTo(sx, 0); ctx.lineTo(sx, h);
+    }
+    for (let gz = Math.floor(visBox.minZ / step) * step; gz <= visBox.maxZ; gz += step) {
+      const sy = cy + (gz - vcz) * baseScale; ctx.moveTo(0, sy); ctx.lineTo(w, sy);
+    }
+    ctx.strokeStyle = 'rgba(155, 124, 86, 0.12)'; ctx.lineWidth = 1; ctx.stroke();
   }
-  // Crosshair lines
-  ctx.strokeStyle = 'rgba(155, 124, 86, 0.2)';
-  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([2, 4]);
-  ctx.beginPath(); ctx.moveTo(psx, 0); ctx.lineTo(psx, h); ctx.moveTo(0, psy); ctx.lineTo(w, psy); ctx.stroke();
-  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
 
   // Creature points
   const items = radarFilteredList(r).map((c) => {
@@ -3666,7 +3753,7 @@ function drawRadarCanvas() {
     }
   }
   const sc = $('radarScaleText');
-  if (sc) sc.textContent = '平面 1:1 坐标投影 · 1px ≈ ' + (1 / baseScale).toFixed(2) + ' m';
+  if (sc) sc.textContent = (radarBaseMap.data ? 'BTID 地形 + Navmesh 网格' : '地形底图加载中') + ' · +x 向右 / +z 向下 · 1px ≈ ' + (1 / baseScale).toFixed(2) + ' m';
 }
 
 function renderRadarRegionOptions(list) {
@@ -3871,7 +3958,6 @@ function initSphereRadar() {
     el.addEventListener('change', () => { radarUi[key] = el.checked === true; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
   };
   bindCheck('radarShowFish', 'showFish');
-  bindCheck('radarRotate', 'rotate');
   const fCb = $('radarFollowPlayer');
   if (fCb && fCb.addEventListener) fCb.addEventListener('change', () => { setRadarFollow(fCb.checked === true); });
   const regEl = $('radarRegion');
@@ -3908,9 +3994,8 @@ function initSphereRadar() {
       if (Math.abs(mx) + Math.abs(my) > 4) d.moved = true;
       if (d.moved) {
         const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
-        const pl = st && st.radar ? st.radar.player : null;
         const scale = (Math.min(Number(cv.clientWidth) || 640, Number(cv.clientHeight) || 440) / 2 / 48) * radarUi.zoom;
-        const axes = radarAxes(radarUi.rotate, pl ? pl.yaw : null);
+        const axes = radarAxes();
         const shift = radarScreenToOffset(mx, my, scale, axes);
         radarUi.viewMode = 'free';
         setRadarFollow(false);
@@ -3943,7 +4028,7 @@ function initSphereRadar() {
   }
   if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
 }
-globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
+globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxes, drawRadarBaseLayers, baseMap: radarBaseMap, renderRadarPanel, drawRadarCanvas, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, cap: radarCaptureGuid, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
 
 bindNewFeatureEvents();
 bindLockProtectionEvents();
@@ -4032,6 +4117,11 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
         res.end('{}');
       }
+      return;
+    }
+    if (url.pathname === '/api/radar-basemap' && req.method === 'GET') {
+      if (decoder && decoder.getRadarBasemap) json(200, decoder.getRadarBasemap());
+      else json(200, { key: null, scene: null, mapId: null, bounds: null, nav: [], layers: [] });
       return;
     }
     if (url.pathname === '/api/state') {

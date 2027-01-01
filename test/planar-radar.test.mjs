@@ -47,26 +47,25 @@ function makeVmPage(t) {
   });
 }
 
-test('planar projection offset math & migu rotated camera axes (forward points up on screen)', async (t) => {
+test('planar projection uses fixed axes (view rotation feature deleted) and no range rings', async (t) => {
   const { api, html } = await makeVmPage(t);
-  const ax0 = api.radarAxes(false, 123);
-  const o = api.radarOffsetToScreen(10, 5, 2, ax0);
-  assert.deepEqual({ x: o.ox, y: o.oy }, { x: 20, y: 10 });
-  const inv = api.radarScreenToOffset(o.ox, o.oy, 2, ax0);
-  assert.ok(Math.abs(inv.dx - 10) < 1e-9 && Math.abs(inv.dz - 5) < 1e-9, 'screen<->world offset inverse exact');
+  assert.deepEqual({ ...api.radarAxes() }, { ex: 1, ez: 0, ux: 0, uz: 1 });
   for (const yaw of [0, 90, 180, 270, 280.4]) {
     const ax = api.radarAxes(true, yaw);
-    const rad = yaw * Math.PI / 180;
-    const fw = api.radarOffsetToScreen(Math.sin(rad) * 10, Math.cos(rad) * 10, 1, ax);
-    assert.ok(fw.oy < -9.9, 'camera forward projects straight UP (negative screen oy) at yaw=' + yaw + ': oy=' + fw.oy);
-    assert.ok(Math.abs(fw.ox) < 1e-9, 'forward has zero horizontal screen offset');
-    // round trip under rotation too
-    const rt = api.radarScreenToOffset(fw.ox, fw.oy, 1, ax);
-    assert.ok(Math.abs(rt.dx - Math.sin(rad) * 10) < 1e-8 && Math.abs(rt.dz - Math.cos(rad) * 10) < 1e-8);
+    assert.deepEqual({ ...ax }, { ex: 1, ez: 0, ux: 0, uz: 1 }, 'radarAxes ignores rotation args; fixed world axes');
+    const fw = api.radarOffsetToScreen(0, -10, 1, ax);
+    assert.ok(fw.oy < 0 && fw.ox === 0);
   }
+  const o = api.radarOffsetToScreen(10, 5, 2);
+  assert.deepEqual({ x: o.ox, y: o.oy }, { x: 20, y: 10 });
+  const inv = api.radarScreenToOffset(o.ox, o.oy, 2);
+  assert.ok(Math.abs(inv.dx - 10) < 1e-9 && Math.abs(inv.dz - 5) < 1e-9, 'screen<->world offset inverse exact with default fixed axes');
   const i0 = html.indexOf("id='page-esp'"), i1 = html.indexOf("id='page-camera'");
   const espHtml = html.slice(i0, i1);
   assert.ok(!espHtml.includes('球面') && espHtml.includes('平面'), 'radar panel copy uses planar terms and no sphere labels');
+  assert.ok(!espHtml.includes('radarRotate') && !espHtml.includes('随视角旋转'), 'rotate checkbox removed from HTML');
+  assert.ok(!html.includes("bindCheck('radarRotate'") && !html.includes('radarUi.rotate'), 'rotate state & binding removed from JS');
+  assert.ok(!html.includes('[16, 32, 64, 128]'), 'concentric distance ring array removed');
 });
 function harnessWithPlayer(t, withPlayer = true) {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
@@ -198,4 +197,43 @@ test('生物雷达 tab hides focus column and widens main; other tabs restore; c
   assert.equal(capPosts.length, 2, 'row 捕捉 and detail capture each issue one /api/capture');
   assert.equal(posts.filter((p) => p.url === '/api/radar-teleport').length, 0, 'capture buttons never trigger teleport');
   assert.ok(String(byId.get('radarCapStatus').textContent).includes('已发送捕捉请求'));
+});
+
+test('terrain & navmesh basemap draws polygons/rects without distance ring labels and /api/radar-basemap serves payload', async (t) => {
+  const { api, byId } = await makeVmPage(t);
+  const calls = { arc: 0, texts: [], fills: 0, strokes: 0 };
+  const noop = () => {};
+  const cv = byId.get('radarMapCanvas');
+  cv.getContext = () => ({
+    clearRect: noop, beginPath: noop, moveTo: noop, lineTo: noop, closePath: noop,
+    fillRect: noop, setTransform: noop, setLineDash: noop,
+    arc: () => { calls.arc += 1; },
+    fill: () => { calls.fills += 1; },
+    stroke: () => { calls.strokes += 1; },
+    fillText: (txt) => { calls.texts.push(String(txt)); },
+  });
+  api.baseMap.data = {
+    key: '2_10000030', scene: 2, mapId: 10000030,
+    bounds: { minX: -5, minZ: -5, maxX: 5, maxZ: 5 },
+    layers: [{ name: 'OpenArea', rects: [[-4, -4, 8, 8], [50, 50, 1, 1]] }],
+    nav: [[-4, -4, -2, -2, -4, -4, -2, -4, -2, -2]],
+  };
+  api.baseMap.off = null;
+  api.radarUi.followPlayer = true;
+  api.renderRadarPanel({ radar: { player: { x: 0, y: 0, z: 0, yaw: 45 }, points: [{ guid: 'c1', creature: true, x: 1, z: 2, rarity: 3, nameZh: '蝴蝶' }] } });
+  api.drawRadarCanvas();
+  assert.ok(calls.fills >= 3, 'layer rect fill + navmesh fill + creature/player fills executed');
+  assert.ok(calls.strokes >= 2, 'navmesh stroke + markers stroke executed');
+  assert.ok(!calls.texts.includes('16m') && !calls.texts.includes('32m') && !calls.texts.includes('64m') && !calls.texts.includes('128m'), 'no distance ring labels drawn');
+
+  const sample = { key: '2_10000030', scene: 2, mapId: 10000030, bounds: { minX: 0, minZ: 0, maxX: 1, maxZ: 1 }, nav: [], layers: [{ name: 'Beach', rects: [[0, 0, 0.6, 0.6]] }] };
+  const relay = { counters: {}, fastTravelState: { points: [] }, fastTravelInfo: () => ({}) };
+  const decoder = { getRadarBasemap: () => sample, getRadar: () => ({ player: null, points: [] }), getCreatures: () => [], recentFrames: [], snapshot: () => ({}) };
+  const page = await createPage({ relay, decoder, host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
+  const res = await fetch('http://127.0.0.1:' + page.port + '/api/radar-basemap');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.key, '2_10000030');
+  assert.equal(body.layers[0].name, 'Beach');
 });

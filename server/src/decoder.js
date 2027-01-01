@@ -11331,6 +11331,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     getBagItems: () => [...itemBag.values()].map((it) => ({ ...it })),
     get terrainCacheState() { return terrainCache.info(); },
     getTerrainCacheInfo() { return terrainCache.info(); },
+    getRadarBasemap() {
+      if (typeof terrainCache.basemap === 'function') return terrainCache.basemap();
+      return { key: null, scene: null, mapId: null, bounds: null, nav: [], layers: [] };
+    },
     setBagItemLock(opts = {}) {
       if (typeof opts.lock !== 'boolean') return { ok: false, error: 'lock 必须是布尔值' };
       let cfg = null, guid = null;

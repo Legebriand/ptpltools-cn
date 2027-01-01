@@ -183,3 +183,29 @@ test('decoder outbound chop teleport y snaps to NavMesh ground height while rest
   const cIso = hIso.dec.getCreatures().find((c) => String(c.guid) === '602');
   assert.ok(cIso && cIso.groundY === null && cIso.terrainRegion === null && cIso.heightDiff === null);
 });
+
+test('createTerrainCache.basemap merges BTID rows into rects, exports navmesh rings and caches per scene entry', () => {
+  const tmp = fs.mkdtempSync(path.join(process.cwd(), '.tmp-tc-basemap-'));
+  try {
+    const nv = buildNvdbFixture([makeFlatQuad(0, 0, 2, 10), makeFlatQuad(6, 0, 2, 10)]);
+    const nd = path.join(tmp, 'Navmesh', 'Uid_42'); fs.mkdirSync(nd, { recursive: true });
+    fs.writeFileSync(path.join(nd, 'navmesh_2_10000030_1.nav'), nv);
+    const bd = path.join(tmp, 'BlockTerrainInfo', 'Uid_42'); fs.mkdirSync(bd, { recursive: true });
+    fs.writeFileSync(path.join(bd, '2_10000030_OpenArea.bin'), buildBtidFixture([[416, 208], [417, 208], [418, 208], [420, 208]]));
+    fs.writeFileSync(path.join(bd, '2_10000030_Beach.bin'), buildBtidFixture([[416, 208]]));
+    const tc = createTerrainCache({ root: tmp, getSceneKey: () => ({ scene: 2, mapId: 10000030 }), getUid: () => '42' });
+    const bm = tc.basemap();
+    assert.equal(bm.key, '2_10000030');
+    assert.equal(bm.scene, 2);
+    assert.equal(bm.mapId, 10000030);
+    assert.equal(bm.nav.length, 2, 'two navmesh polygons exported');
+    assert.equal(bm.nav[0].length, 12, 'bbox(4) + 4 vertices x/z(8)');
+    assert.deepEqual(bm.bounds, { minX: -2, minZ: -2, maxX: 8, maxZ: 2 }, 'world bbox spans both quads');
+    assert.deepEqual(bm.layers.map((l) => l.name), ['OpenArea', 'Beach'], 'paint order puts OpenArea before Beach regardless of file order');
+    const openRects = bm.layers[0].rects;
+    assert.equal(openRects.length, 2, 'contiguous gx 416..418 merged into one run; gx=420 separate');
+    assert.ok(Math.abs(openRects[0][0] - (-0.3)) < 1e-6 && Math.abs(openRects[0][2] - 1.8) < 1e-6, 'merged strip starts at -0.3m width 1.8m');
+    assert.ok(Math.abs(openRects[1][0] - 2.1) < 1e-6 && Math.abs(openRects[1][2] - 0.6) < 1e-6, 'second run starts at 2.1m width 0.6m');
+    assert.equal(tc.basemap(), bm, 'repeated calls return cached payload object for same scene entry');
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+});
