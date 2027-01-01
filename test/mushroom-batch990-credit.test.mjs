@@ -26,7 +26,7 @@ test('direct 990 batch pickup (no 992 prefix) correctly credits 金针菇 50131 
     pbMessage(1, [spawnE(47104, 50111, 3, 2.5)]),
     pbMessage(1, [spawnE(47105, 50111, 3, 3)]),
   ]));
-  h.dec.setMushroomGather({ enabled: true, teleport: false, use992Prefix: false, batch990: true, gatherRangeM: 10 });
+  h.dec.setMushroomGather({ enabled: true, teleport: false, batch990: true, gatherRangeM: 10 });
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 990), 3000);
   const f990 = h.injected.find((f) => f && f.cmdId === 990);
   const packed = pfield(parseDeep(f990.body), 1).raw;

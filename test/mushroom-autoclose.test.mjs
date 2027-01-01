@@ -14,7 +14,7 @@ test('mushroom gather auto-disables after finishing target pool (instead of idli
   const h = createHarness(t, { stateFile });
   const weed = Buffer.concat([pbVarint(1, 46001), pbVarint(2, 3), pbVarint(3, 50111), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, 2), pbVarint(3, 0)])])])]);
   h.s2c(5018, pbMessage(1, [weed]));
-  const r = h.dec.setMushroomGather({ enabled: true, teleport: false, use992Prefix: false, batch990: false, gatherRangeM: 10 });
+  const r = h.dec.setMushroomGather({ enabled: true, teleport: false, batch990: false, gatherRangeM: 10 });
   assert.equal(r.enabled, true);
   await waitFor(() => h.injected.some((f) => f && f.cmdId === 943 && fieldNum(f.body, 1) === 46001), 3000);
   h.s2c(944, pbVarint(2, 46001));

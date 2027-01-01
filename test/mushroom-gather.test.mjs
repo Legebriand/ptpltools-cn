@@ -39,25 +39,16 @@ function rm5017(h, ...guids) {
   h.s2c(5017, pbBytes(1, packed));
 }
 
-test('mushroom 992 -> 943 bodies are byte-identical to client capture, and 5017 confirms picked once', (t) => {
+test('mushroom direct 943 body is byte-identical and 5017 confirms pickup once without late-944 double count', (t) => {
   const { h, framesAt } = setup(t);
   spawnEntities(h, [{ guid: 45109, configId: 50131, type: 69, x: 1, z: 0 }]);
-  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, use992Prefix: true });
-  assert.ok(stepUntil(t, () => listOf(framesAt, 992).length >= 1, 1000));
-  const f992 = listOf(framesAt, 992)[0];
-  const expected992 = Buffer.concat([pbVarint(1, 45109), pbVarint(2, 31), pbVarint(3, 964550612), pbVarint(4, 1152921505033740001n), pbVarint(5, 6148914691236517205n)]).toString('hex');
-  assert.equal(f992.frame.body.toString('hex'), expected992, '992 matches exact expected protobuf encoding for synthetic playerGuid');
-  assert.equal(listOf(framesAt, 943).length, 0);
-  while (Date.now() < f992.at + 290) {
-    t.mock.timers.tick(10);
-    assert.equal(listOf(framesAt, 943).length, 0);
-  }
+  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000));
+  assert.equal(listOf(framesAt, 992).length, 0, 'never sends 992 prefix');
   const f943 = listOf(framesAt, 943)[0];
   const expected943 = Buffer.concat([pbVarint(1, 45109), pbVarint(3, 1152921505033740001n)]).toString('hex');
   assert.equal(f943.frame.body.toString('hex'), expected943, '943 matches exact expected protobuf encoding');
-  assert.ok(f943.at - f992.at >= 300, '943 sent after interactDelayMs: gap=' + (f943.at - f992.at));
-  assert.equal(h.dec.mushroomGatherState.inFlightPick, 1, 'no duplicate 992 sent while pending');
+  assert.equal(h.dec.mushroomGatherState.inFlightPick, 1, 'no duplicate pickup sent while pending');
   rm5017(h, 45109);
   assert.equal(h.dec.mushroomGatherState.picked, 1, '5017 removal confirms pickup');
   assert.equal(h.dec.mushroomGatherState.mushroomsLive, 0);
@@ -77,9 +68,9 @@ test('pure 943 mode and bamboo shoot (30268) never targeted (bamboo requires cho
   ]);
   const s0 = h.dec.mushroomGatherState;
   assert.equal(s0.mushroomsLive, 1);
-  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, use992Prefix: false });
+  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000));
-  assert.equal(listOf(framesAt, 992).length, 0, 'use992Prefix=false never sends 992');
+  assert.equal(listOf(framesAt, 992).length, 0, 'never sends 992 prefix');
   assert.equal(numOf(pfield(parseDeep(listOf(framesAt, 943)[0].frame.body), 1)), 45120, 'bamboo excluded by default');
   h.dec.setMushroomGather({ batch990: false, includeBamboo: true, teleport: true });
   assert.equal(Object.prototype.hasOwnProperty.call(h.dec.mushroomGatherState, 'includeBamboo'), false, 'includeBamboo option removed');
@@ -89,7 +80,7 @@ test('pure 943 mode and bamboo shoot (30268) never targeted (bamboo requires cho
   }
 });
 
-test('far mushroom auto_seek TP -> settle 350ms before 992 -> 943 -> idle restore origin', (t) => {
+test('far mushroom auto_seek TP -> settle 350ms before direct 943 -> idle restore origin', (t) => {
   const { h, framesAt } = setup(t);
   spawnEntities(h, [{ guid: 45150, configId: 50138, type: 69, x: 40, z: 0 }]);
   h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: true, rangeM: 120 });
@@ -98,11 +89,10 @@ test('far mushroom auto_seek TP -> settle 350ms before 992 -> 943 -> idle restor
   const stand = posOf150(tp1.frame.body);
   assert.ok(Math.abs(stand.x - 40) < 0.2, '0m standoff lands at mushroom x=40, got ' + stand.x);
   t.mock.timers.tick(250);
-  assert.equal(listOf(framesAt, 992).length, 0, 'no 992 during settle window');
-  assert.ok(stepUntil(t, () => listOf(framesAt, 992).length >= 1, 1000));
-  const f992 = listOf(framesAt, 992)[0];
-  assert.ok(f992.at >= tp1.at + 350, '992 only after settleMs=350');
+  assert.equal(listOf(framesAt, 943).length, 0, 'no 943 during settle window');
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000));
+  const f943 = listOf(framesAt, 943)[0];
+  assert.ok(f943.at >= tp1.at + 350, '943 only after settleMs=350');
   rm5017(h, 45150);
   assert.equal(h.dec.mushroomGatherState.picked, 1);
   const countBeforeRestore = listOf(framesAt, 150).length;
@@ -155,24 +145,20 @@ test('chained far mushrooms sweep locally by current stand distance instead of p
   assert.ok(secondPos.x > 46 && secondPos.x < 53, 'second seek chains to neighbor B (x=50, 0m stand) rather than far-side C (x=-40): got ' + JSON.stringify(secondPos));
 });
 
-test('weed plants (type=3, e.g. 50111/50000) gathered with same 992->943, zero stamina and separate weedPicked stat', (t) => {
+test('weed plants type=3 get direct 943 while type=8 ground drops with same cfg are skipped', (t) => {
   const { h, framesAt } = setup(t);
   spawnEntities(h, [
-    { guid: 45033, configId: 50111, type: 3, x: 1, z: 0 },
+    { guid: 45033, configId: 50000, type: 3, x: 1, z: 0 },
     { guid: 45034, configId: 50000, type: 3, x: 1.5, z: 0 },
     { guid: 45035, configId: 50000, type: 8, x: 0.5, z: 0 },
   ]);
   const s0 = h.dec.mushroomGatherState;
   assert.equal(s0.includeWeeds, true);
   assert.equal(s0.weedsLive, 2, 'only type=3 weed plants counted as weed targets (type=8 drop excluded)');
-  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, use992Prefix: true });
-  assert.ok(stepUntil(t, () => listOf(framesAt, 992).length >= 2, 1000), 'both weed plants get 992');
-  assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 2, 2000), 'both weed plants get follow-up 943');
-  const first992 = listOf(framesAt, 992)[0].frame.body.toString('hex');
-  assert.equal(first992.slice(0, 2), '08', '992 starts with f1 tag');
-  assert.equal(first992.includes('101f18d4bff7cb03'), true, 'weed 992 uses identical slot/tag fields as mushroom');
-  // No 992/943 ever sent to the type=8 drop guid 45035
-  for (const f of [...listOf(framesAt, 992), ...listOf(framesAt, 943)]) {
+  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false });
+  assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 2, 2000), 'both weed plants get direct 943');
+  assert.equal(listOf(framesAt, 992).length, 0, 'never sends 992');
+  for (const f of listOf(framesAt, 943)) {
     const target = numOf(pfield(parseDeep(f.frame.body), 1));
     assert.ok(target === 45033 || target === 45034, 'target is a weed plant guid, not type=8 drop 45035: got ' + target);
   }
@@ -189,7 +175,7 @@ test('includeWeeds / includeMushrooms sub-toggles filter targets independently',
     { guid: 45040, configId: 50112, type: 3, x: 0.5, z: 0 },
     { guid: 45041, configId: 50131, type: 69, x: 2, z: 0 },
   ]);
-  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, use992Prefix: false, includeWeeds: false });
+  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, includeWeeds: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000));
   assert.equal(numOf(pfield(parseDeep(listOf(framesAt, 943)[0].frame.body), 1)), 45041, 'includeWeeds=false only targets mushroom');
   h.dec.setMushroomGather({ batch990: false, includeWeeds: true, includeMushrooms: false });
@@ -199,7 +185,7 @@ test('includeWeeds / includeMushrooms sub-toggles filter targets independently',
   assert.equal(ids.filter((id) => id === 45041).length, 1, 'mushroom not re-targeted when includeMushrooms=false');
 });
 
-test('colored wildgrass clumps 50276 (黄杂草株) and 50280 (蓝杂草株) are tracked and picked; 伴生草/粟杂草 excluded', (t) => {
+test('colored wildgrass clumps 50276 (黄杂草株) and 50280 (蓝杂草株) are tracked and picked via direct 943; 伴生草/粟杂草 excluded', (t) => {
   const { h, framesAt } = setup(t);
   spawnEntities(h, [
     { guid: 45025, configId: 50276, type: 3, x: 1, z: 0 },
@@ -209,9 +195,9 @@ test('colored wildgrass clumps 50276 (黄杂草株) and 50280 (蓝杂草株) are
   ]);
   const s0 = h.dec.mushroomGatherState;
   assert.equal(s0.weedsLive, 2, '50276 黄杂草株 and 50280 蓝杂草株 both counted in weedsLive');
-  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false, use992Prefix: true });
-  assert.ok(stepUntil(t, () => listOf(framesAt, 992).length >= 2 && listOf(framesAt, 943).length >= 2, 2000));
-  const targeted = new Set([...listOf(framesAt, 992), ...listOf(framesAt, 943)].map((f) => numOf(pfield(parseDeep(f.frame.body), 1))));
+  h.dec.setMushroomGather({ batch990: false, enabled: true, teleport: false });
+  assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 2, 2000));
+  const targeted = new Set(listOf(framesAt, 943).map((f) => numOf(pfield(parseDeep(f.frame.body), 1))));
   assert.ok(targeted.has(45025) && targeted.has(45026));
   assert.ok(!targeted.has(45027) && !targeted.has(45028), '伴生草 and 粟杂草 never targeted');
   rm5017(h, 45025, 45026);

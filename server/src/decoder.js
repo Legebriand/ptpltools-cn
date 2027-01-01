@@ -1048,7 +1048,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     includeMushrooms: true,
     includeWeeds: true,
     teleport: true,
-    use992Prefix: true,
     batch990: true,
     batch990Sent: 0,
     rangeM: 120,
@@ -7583,8 +7582,7 @@ const saveState = () => {
           includeMushrooms: mushroomGather.includeMushrooms,
           includeWeeds: mushroomGather.includeWeeds,
           teleport: mushroomGather.teleport,
-          use992Prefix: mushroomGather.use992Prefix,
-          batch990: mushroomGather.batch990 !== false,
+                    batch990: mushroomGather.batch990 !== false,
           rangeM: mushroomGather.rangeM,
           standoffM: mushroomGather.standoffM,
         },
@@ -8020,8 +8018,7 @@ const saveState = () => {
           if (typeof mg.includeMushrooms === 'boolean') mushroomGather.includeMushrooms = mg.includeMushrooms;
           if (typeof mg.includeWeeds === 'boolean') mushroomGather.includeWeeds = mg.includeWeeds;
           if (typeof mg.teleport === 'boolean') mushroomGather.teleport = mg.teleport;
-          if (typeof mg.use992Prefix === 'boolean') mushroomGather.use992Prefix = mg.use992Prefix;
-          if (typeof mg.batch990 === 'boolean') mushroomGather.batch990 = mg.batch990;
+              if (typeof mg.batch990 === 'boolean') mushroomGather.batch990 = mg.batch990;
           if (Number.isFinite(Number(mg.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(mg.rangeM)));
           if (Number.isFinite(Number(mg.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(mg.standoffM)));
         }
@@ -10826,16 +10823,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   //   then ~300ms later cmd 943 { f1=target, f3=playerGuid }; server confirms via 5017
   //   removal + 1631 bag item gain (50131) ~40ms later (944 is not reliably sent).
 
-  function mushroomBuild992Body(targetGuid) {
-    return Buffer.concat([
-      pbVarint(1, BigInt(targetGuid)),
-      pbVarint(2, 31),
-      pbVarint(3, 964550612),
-      pbVarint(4, playerGuid),
-      pbVarint(5, 6148914691236517205n),
-    ]);
-  }
-
   function mushroomBuild943Body(targetGuid) {
     return Buffer.concat([pbVarint(1, BigInt(targetGuid)), pbVarint(3, playerGuid)]);
   }
@@ -10910,19 +10897,17 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   function mushroomSendOne(node, now) {
     if (!playerGuid) return false;
     const key = String(node.guid);
-    const cmd = mushroomGather.use992Prefix ? 992 : 943;
-    const body = mushroomGather.use992Prefix ? mushroomBuild992Body(key) : mushroomBuild943Body(key);
-    const r = injectCommand(cmd, body);
+    const r = injectCommand(943, mushroomBuild943Body(key));
     if (!r) { mushroomGather.lastError = 'no injector for mushroom gather'; return false; }
-    mushroomGather.pend.set(key, { stage: cmd === 992 ? '992' : '943', at: now, confirmed: false, configId: node.configId });
+    mushroomGather.pend.set(key, { stage: '943', at: now, confirmed: false, configId: node.configId });
     mushroomGather.attempts += 1;
     mushroomNoteBackOff(key, 1400, now);
-    dlog('gather', (mushroomGather.use992Prefix ? 'mushroom 992 interact guid=' : 'mushroom 943 pickup guid=') + key);
+    dlog('gather', 'mushroom 943 pickup guid=' + key);
     return true;
   }
 
   function mushroomSendBatch(list, now) {
-    if (mushroomGather.batch990 && !mushroomGather.use992Prefix) {
+    if (mushroomGather.batch990) {
       const keys = list.slice(0, 6).map((n) => String(n.guid));
       for (const key of keys) mushroomNoteBackOff(key, 1400, now);
       if (mushroomSendBatch990Guids(keys, now)) { mushroomGather.nextAt = now + mushroomGather.intervalMs; return; }
@@ -10988,36 +10973,14 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   }
 
   function mushroomAdvancePend(now) {
-    if (mushroomGather.batch990) {
-      const due = [];
-      for (const [key, p] of mushroomGather.pend.entries()) {
-        if (p.stage === '992' && now - p.at >= mushroomGather.interactDelayMs) due.push(key);
-        if (due.length >= 6) break;
-      }
-      if (due.length && mushroomSendBatch990Guids(due, now)) { /* merged into 990 */ }
-    }
     for (const [key, p] of mushroomGather.pend.entries()) {
-      if (p.stage === '992') {
-        if (now - p.at >= mushroomGather.interactDelayMs) {
-          const r = injectCommand(943, mushroomBuild943Body(key));
-          if (!r) {
-            mushroomGather.pend.delete(key);
-            mushroomGather.lastError = 'no injector for mushroom 943';
-            mushroomNoteBackOff(key, 3000, now);
-          } else {
-            p.stage = '943';
-            p.at = now;
-            dlog('gather', 'mushroom follow-up 943 guid=' + key);
-          }
-        }
-      } else if (p.stage === '943') {
-        const limitMs = p.confirmed ? 2500 : 2000;
-        if (now - p.at > limitMs) {
-          mushroomGather.pend.delete(key);
-          if (!p.confirmed) {
-            mushroomGather.timeouts += 1;
-            mushroomNoteBackOff(key, 2500, now);
-          }
+      if (p.stage !== '943') continue;
+      const limitMs = p.confirmed ? 2500 : 2000;
+      if (now - p.at > limitMs) {
+        mushroomGather.pend.delete(key);
+        if (!p.confirmed) {
+          mushroomGather.timeouts += 1;
+          mushroomNoteBackOff(key, 2500, now);
         }
       }
     }
@@ -11208,8 +11171,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       includeMushrooms: mushroomGather.includeMushrooms,
       includeWeeds: mushroomGather.includeWeeds,
       teleport: mushroomGather.teleport,
-      use992Prefix: mushroomGather.use992Prefix,
-      batch990: mushroomGather.batch990 !== false,
+            batch990: mushroomGather.batch990 !== false,
       batch990Sent: mushroomGather.batch990Sent || 0,
       rangeM: mushroomGather.rangeM,
       standoffM: mushroomGather.standoffM,
@@ -11241,7 +11203,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (typeof opts.includeMushrooms === 'boolean') mushroomGather.includeMushrooms = opts.includeMushrooms;
     if (typeof opts.includeWeeds === 'boolean') mushroomGather.includeWeeds = opts.includeWeeds;
     if (typeof opts.teleport === 'boolean') mushroomGather.teleport = opts.teleport;
-    if (typeof opts.use992Prefix === 'boolean') mushroomGather.use992Prefix = opts.use992Prefix;
     if (typeof opts.batch990 === 'boolean') mushroomGather.batch990 = opts.batch990;
     if (Number.isFinite(Number(opts.rangeM))) mushroomGather.rangeM = Math.max(1, Math.min(500, Number(opts.rangeM)));
     if (Number.isFinite(Number(opts.standoffM))) mushroomGather.standoffM = Math.max(0.8, Math.min(4, Number(opts.standoffM)));

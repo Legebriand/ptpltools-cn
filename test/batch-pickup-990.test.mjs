@@ -68,7 +68,7 @@ test('lootPickup default packs drops into 990 and 991 confirms without double co
   assert.equal(h.dec.lootPickupState.picked, p1, 'late 5017 after 991 does not double-credit');
 });
 
-test('mushroom default merges 992 follow-up pickups into one 990 and 5017 confirms each once', (t) => {
+test('mushroom default emits one direct 990 batch and 5017 confirms each once', (t) => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptpl-m990-'));
   const stateFile = path.join(dir, 's.json');
@@ -76,13 +76,13 @@ test('mushroom default merges 992 follow-up pickups into one 990 and 5017 confir
   t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
   const h = createHarness(t, { stateFile });
   spawnEntities(h, [{ guid: 45109, configId: 50131, type: 69, x: 1, z: 0 }, { guid: 45110, configId: 50131, type: 69, x: 1.5, z: 0 }]);
-  h.dec.setMushroomGather({ enabled: true, teleport: false, use992Prefix: true });
+  h.dec.setMushroomGather({ enabled: true, teleport: false });
   for (let i = 0; i < 200 && !h.injected.some((f) => f && f.cmdId === 990); i++) t.mock.timers.tick(10);
   assert.ok(h.injected.some((f) => f && f.cmdId === 990), 'default mushroom flow emits 990 batch pickup');
   assert.equal(h.injected.filter((f) => f && f.cmdId === 943).length, 0, 'no single 943 follow-ups when batch990 default on');
   const f990 = h.injected.filter((f) => f && f.cmdId === 990)[0];
   assert.equal(readPackedField(f990.body, 1).length, 2, '990 packs both mushroom guids');
-  // Simulate 992 ack + 5017 removal confirmation
+  // Simulate 5017 removal confirmation
   h.s2c(5017, pbBytes(1, packedGuids([45109, 45110])));
   assert.equal(h.dec.mushroomGatherState.mushroomPicked, 2, '5017 confirms both mushrooms once');
 });
