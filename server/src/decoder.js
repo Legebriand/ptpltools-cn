@@ -2961,45 +2961,11 @@ export function createDecoder(options = {}) {
     return Buffer.concat(parts);
   };
 
-  const buildEatBodyForGuid = (guid) => {
-    const fields = rawFields(eatTemplate || Buffer.alloc(0));
-    const parts = [];
-    const sceneIdNum = Number(semantic.sceneId);
-    const haveScene = Number.isFinite(sceneIdNum) && sceneIdNum > 0;
-    let wroteGuid = false;
-    let wroteScene = false;
-    for (const f of fields) {
-      if (f.f === 1) {
-        if (!wroteGuid) { parts.push(pbVarint(1, BigInt(guid))); wroteGuid = true; }
-      } else if (f.f === 3) {
-        if (haveScene) {
-          if (!wroteScene) { parts.push(pbVarint(3, sceneIdNum)); wroteScene = true; }
-        } else {
-          parts.push(f.raw);
-        }
-      } else if (f.f < 100) {
-        // UseItemReq's food detail (field 100+) is optional and can contain
-        // item/position-specific data captured from the last manual eat.
-        // Replaying it for a different stack makes the server reject an
-        // otherwise valid food GUID.
-        parts.push(f.raw);
-      }
-    }
-    if (!wroteGuid) parts.unshift(pbVarint(1, BigInt(guid)));
-    if (haveScene && !wroteScene) parts.push(pbVarint(3, sceneIdNum));
-    const body = Buffer.concat(parts);
-    const check = validateInjectedBody(1619, body);
-    if (!check.ok && eatTemplate) {
-      // Fallback to the exact captured template (only itemGuid replaced).
-      const fallback = replaceRawTemplateField(eatTemplate, 1, BigInt(guid));
-      dlog('eat', `schema validation failed for scene-refreshed UseItemReq; using captured template fallback`, {
-        reason: check.reason, sceneId: haveScene ? sceneIdNum : null,
-      }, 'warn');
-      validateInjectedBody(1619, fallback);
-      return fallback;
-    }
-    return body;
-  };
+  const buildEatBodyForGuid = (guid) => Buffer.concat([
+    pbVarint(1, BigInt(guid)),
+    pbVarint(2, 1),
+    pbVarint(3, Number(semantic.sceneId) || 2),
+  ]);
 
   // FoodQuickBarSetReq (c2s cmd 3932): set slot 0 to the food we are about to eat.
   // The server rejects PlayEateReq with retcode 601 unless the item is the active
@@ -3414,7 +3380,7 @@ export function createDecoder(options = {}) {
       const npcId = numOf(pfield(root, 2));
       if (npcId !== null && npcId > 0 && !autoSell.pending) {
         const rf = rawFields(frame.body);
-        if (rf.length) sellReqTemplate = rf;
+        if (rf.length) /* direct sell body */
         if (autoSell.learnedNpcConfigId !== npcId) {
           autoSell.learnedNpcConfigId = npcId;
           stateDirty = true;
@@ -3607,7 +3573,7 @@ export function createDecoder(options = {}) {
       if (pfield(t, 101)) { learnWaterTemplate(frame.body); return; }
       // Eat request (CsPacketModuleUtil.EatFood -> server): 1 itemGUID 2 count 3 type
       eatCmd = 1619;
-      eatTemplate = frame.body;
+      /* direct eat body */
       const guildVal = numOf(pfield(t, 1));
       if (guildVal !== null && eatTemplate) {
         autoEat.food = { ...(autoEat.food || {}), guid: String(guildVal) };
@@ -3683,28 +3649,8 @@ export function createDecoder(options = {}) {
       return;
     }
     if (cmd === 125 && direction === 'c2s') {
-      const parsed = rawFields(frame.body);
-      // Tool swings (tree chop / ore mining) carry f4 spans or f16: learn them as
-      // dedicated swing templates and never touch the capture template.
-      if (isToolSwing125(parsed)) {
-        learnToolSwingTemplate(parsed);
-        return;
-      }
-      if (isDigGrid125(parsed)) {
-        dlog('capture', 'ignored pit/shovel dig cmd 125 template (grid cells or dig tool)');
-        return;
-      }
-      // MapPlayAttackReq (capture request): remember it only when it is a real
-      // capture request (playGUID + objGUID + posInList).
-      if (isValidCaptureTemplate(parsed)) {
-        attackTemplate = parsed;
-        try { const parsedTool = parseDeep(frame.body); if (Number(numOf(pfield(parsedTool, 2))) === 236) insectAttackTemplate = Buffer.from(frame.body); } catch { /* ignore */ }
-        attackTemplateAt = Date.now();
-        autoCapture.lastError = null;
-        dlog('capture', `learned capture template (${parsed.length} fields)`);
-      } else {
-        dlog('capture', 'ignored cmd 125 template without posInList/playGUID');
-      }
+      // Capture and tool-swing packets are built directly from protocol fields;
+      // manual 125 packets are never learned as templates.
       return;
     }
     if (cmd === 22 && direction === 's2c') {
@@ -4190,79 +4136,24 @@ export function createDecoder(options = {}) {
   };
 
   const buildAttackBody = (creature) => {
-    if (autoCapture.autoToolMatch) {
-      const spec = captureToolSpec(creature);
-      const tplTool = attackTemplate ? fieldEntryValue(attackTemplate, 2) : null;
-      const toolCfg = spec.toolCfg !== null ? spec.toolCfg : (tplTool || 192);
-      const bodyParts = [];
-      if (playerGuid !== null) bodyParts.push(pbVarint(1, playerGuid));
-      bodyParts.push(pbVarint(2, toolCfg));
-      bodyParts.push(pbVarint(3, creature.guid));
-      bodyParts.push(pbVarint(11, 1));
-      bodyParts.push(pbMessage(14, [pbVarint(1, spec.aux[0]), pbVarint(2, spec.aux[1]), pbVarint(3, spec.aux[2])]));
-      const body = Buffer.concat(bodyParts);
-      const check = validateInjectedBody(125, body);
-      if (check.ok || !attackTemplate) return body;
-    }
-    const tpl = attackTemplate;
-    const parts = [];
-    const extra = { f2: 192, f11: 1 };
-    const have = new Set();
-    if (tpl) {
-      for (const e of tpl) {
-        if (e.f === 3) { parts.push(pbVarint(3, creature.guid)); have.add(3); }
-        else if (e.f === 1) {
-          // playerGuid is per-account: use the live one, not the template bytes
-          parts.push(playerGuid !== null ? pbVarint(1, playerGuid) : e.raw);
-          have.add(1);
-        }
-        else { parts.push(e.raw); have.add(e.f); }
-      }
-    }
-    if (!have.has(1) && playerGuid !== null) parts.push(pbVarint(1, playerGuid));
-    if (!have.has(2)) parts.push(pbVarint(2, extra.f2));
-    if (!have.has(3)) parts.push(pbVarint(3, creature.guid));
-    if (!have.has(11)) parts.push(pbVarint(11, extra.f11));
-    if (!have.has(14)) {
-      const plane = creature.plane;
-      if (plane) parts.push(pbMessage(14, [pbVarint(1, plane.x), pbVarint(2, plane.y), pbVarint(3, plane.dir || 1)]));
-      else parts.push(pbMessage(14, [pbVarint(1, 855), pbVarint(2, 416), pbVarint(3, 1)])); // fallback mypos guess
-    }
-    const body = Buffer.concat(parts);
-    const check = validateInjectedBody(125, body);
-    if (!check.ok && tpl) {
-      const fallback = Buffer.concat(tpl.map((e) => {
-        if (e.f === 3) return pbVarint(3, creature.guid);
-        if (e.f === 1 && playerGuid !== null) return pbVarint(1, playerGuid);
-        return e.raw;
-      }));
-      dlog('capture', `schema validation failed for MapPlayAttackReq; using raw captured template fallback`, {
-        reason: check.reason, guid: creature.guid,
-      }, 'warn');
-      validateInjectedBody(125, fallback);
-      return fallback;
-    }
-    return body;
+    const spec = captureToolSpec(creature);
+    const toolCfg = spec.toolCfg !== null ? spec.toolCfg : 236;
+    const bodyParts = [];
+    if (playerGuid !== null) bodyParts.push(pbVarint(1, playerGuid));
+    bodyParts.push(pbVarint(2, toolCfg));
+    bodyParts.push(pbVarint(3, creature.guid));
+    bodyParts.push(pbVarint(11, 1));
+    bodyParts.push(pbMessage(14, [pbVarint(1, spec.aux[0]), pbVarint(2, spec.aux[1]), pbVarint(3, spec.aux[2])]));
+    return Buffer.concat(bodyParts);
   };
 
   const sendCaptureRequest = (creature) => {
-    const matchMode = autoCapture.autoToolMatch === true;
-    const spec = matchMode ? captureToolSpec(creature) : null;
-    const hasUsableTool = matchMode && spec && spec.toolCfg !== null;
-    if (!hasUsableTool && !isValidCaptureTemplate(attackTemplate)) {
-      const msg = 'no valid capture template (catch one creature manually)';
-      if (autoCapture.lastError !== msg) {
-        autoCapture.lastError = msg;
-        dlog('capture', msg);
-        pushEvent('capture', msg);
-      }
-      return false;
-    }
+    const spec = captureToolSpec(creature);
     if (typeof onInject !== 'function') {
       autoCapture.lastError = 'no injector';
       return false;
     }
-    if (matchMode && autoCapture.autoEquipTool && spec.toolCfg !== null && spec.kind && spec.kind !== captureToolKind) {
+    if (autoCapture.autoEquipTool && spec.toolCfg !== null && spec.kind && spec.kind !== captureToolKind) {
       const eqBody = pbVarint(2, spec.toolCfg);
       const eqRes = injectCommand(122, eqBody);
       if (eqRes) {
@@ -4445,7 +4336,7 @@ export function createDecoder(options = {}) {
     const threshold = Number.isFinite(Number(autoEat.threshold)) ? Math.max(0, Math.min(50, Number(autoEat.threshold))) : 5;
     if (semantic.staminaPoints > threshold) { ddecision('autoEat', 'stamina ok', `${semantic.staminaPoints}/${semantic.staminaLimit ?? '?'} (eat at <=${threshold})`); return; }
     if (!autoEat.preparedGuid && (now < autoEat.nextAt || now - (autoEat.lastSentAt || 0) < 2000)) { ddecision('autoEat', 'cooldown', `${Math.max(autoEat.nextAt - now, 2000 - (now - (autoEat.lastSentAt || 0)))}ms left`); return; }
-    if (eatCmd === null || !eatTemplate) {
+    if (eatCmd === null) {
       if (autoEat.lastError !== 'no PlayEateReq seen yet (eat a food item once)') {
         autoEat.lastError = 'no PlayEateReq seen yet (eat a food item once)';
         dlog('eat', 'no eat template learned yet');
@@ -5129,21 +5020,15 @@ export function createDecoder(options = {}) {
     return ent && ent.name ? ent.name : ('NPC #' + npcId);
   };
   const findBestSellOffer = (configId) => {
-    const learned = autoSell.learnedNpcConfigId;
     let best = null;
     for (const [npcId, prices] of sellNpcs.entries()) {
       if (!prices || !prices.has(Number(configId))) continue;
       const price = Number(prices.get(Number(configId))) || 0;
       // A shop price map is the server's sell allowlist; 0 means not valued.
       if (price <= 0) continue;
-      const learnedBonus = learned !== null && learned !== undefined && Number(npcId) === Number(learned) ? 0.5 : 0;
-      const score = price + learnedBonus;
-      if (!best || score > best.score) best = { npcConfigId: npcId, price, score };
+      if (!best || price > best.score) best = { npcConfigId: npcId, price, score: price };
     }
     if (best) return { npcConfigId: best.npcConfigId, price: best.price, priceSource: 'shop' };
-    if (sellNpcs.size === 0 && learned !== null && learned !== undefined) {
-      return { npcConfigId: learned, price: null, priceSource: 'learned' };
-    }
     return null;
   };
   const findSellNpcForItem = (configId) => {
@@ -5286,27 +5171,6 @@ export function createDecoder(options = {}) {
       pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)]),
       pbVarint(2, npcConfigId),
     ]);
-    if (sellReqTemplate) {
-      const check = validateMessageBody('Proto.PlaySellReq', body);
-      if (!check.ok) {
-        const parts = [];
-        let wroteItem = false;
-        let wroteNpc = false;
-        for (const f of sellReqTemplate) {
-          if (f.f === 1) {
-            if (!wroteItem) { parts.push(pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)])); wroteItem = true; }
-          } else if (f.f === 2) {
-            if (!wroteNpc) { parts.push(pbVarint(2, npcConfigId)); wroteNpc = true; }
-          } else {
-            parts.push(f.raw);
-          }
-        }
-        if (!wroteItem) parts.unshift(pbMessage(1, [pbVarint(1, guidBig), pbVarint(2, count)]));
-        if (!wroteNpc) parts.push(pbVarint(2, npcConfigId));
-        body = Buffer.concat(parts);
-        dlog('sell', `PlaySellReq schema validation failed; using captured manual template fallback`, { reason: check.reason }, 'warn');
-      }
-    }
     const res = injectCommand(178, body);
     if (!res) { finishAutoSell(false, 'no injector'); return; }
     autoSell.attempts += 1;
@@ -5339,7 +5203,7 @@ export function createDecoder(options = {}) {
     }
     const hasSceneNpcs = sellNpcs.size > 0;
     if (!hasSceneNpcs && (autoSell.learnedNpcConfigId === null || autoSell.learnedNpcConfigId === undefined)) {
-      autoSell.lastError = 'no shop NPC known yet; visit a shop/market or sell one item manually once so the tool learns the NPC';
+      autoSell.lastError = 'no shop NPC price table yet; move near a shop/market so the server sends shop prices';
       autoSell.last = { ok: false, detail: autoSell.lastError, at: now };
       stateDirty = true;
       dlog('sell', `auto sell blocked: ${autoSell.lastError}`, { bag: itemBag.size }, 'warn');
@@ -6162,33 +6026,6 @@ export function createDecoder(options = {}) {
     return out;
   };
 
-  const learnWaterTemplate = (body) => {
-    try {
-      const root = parseDeep(body);
-      const detail = pfield(root, 101);
-      if (!detail || !detail.m) return false;
-      const targets = readVarintList(detail.m, 1);
-      const itemGuid = varintBigOf(pfield(root, 1));
-      if (!targets.length || itemGuid === null) return false;
-      const itemNum = numOf(pfield(root, 2), 1);
-      const itemF3 = numOf(pfield(root, 3), 2);
-      autoWater.itemGuid = itemGuid.toString();
-      autoWater.itemNum = itemNum || 1;
-      autoWater.itemF3 = itemF3 === null ? 2 : itemF3;
-      autoWater.templateHex = body.toString('hex');
-      autoWater.learnedAt = Date.now();
-      autoWater.lastError = null;
-      if (autoGather.learn.category === 'water') {
-        autoGather.learn.done = 'water';
-        autoGather.learn.category = null;
-      }
-      stateDirty = true;
-      dlog('water', `learned watering action (item ${autoWater.itemGuid}, ${targets.length} target(s))`, { itemGuid: autoWater.itemGuid, targets: targets.map(String) });
-      pushGatherLog({ ok: true, status: 'learned', name: 'watering can', guid: '', detail: `watering learned (${targets.length} target sample)` });
-      return true;
-    } catch { return false; }
-  };
-
   const markGatherTemplateResult = (key, ok) => {
     if (!key) return;
     const category = key.slice(0, key.lastIndexOf(':'));
@@ -6204,10 +6041,7 @@ export function createDecoder(options = {}) {
 
   const learnGatherTemplate = (cmd, body) => {
     try {
-      if (cmd === 1619) {
-        if (pfield(parseDeep(body), 101)) learnWaterTemplate(body);
-        return;
-      }
+      if (cmd === 1619) return;
       const root = parseDeep(body);
       let guids = [];
       if (cmd === 990) {
@@ -6515,18 +6349,23 @@ export function createDecoder(options = {}) {
     ddecision('autoGather', 'no eligible node');
   };
 
-  const buildWaterBody = (guids) => {
+  const WATERING_CAN_CONFIG_IDS = new Set([20012, 20014]);
+  const pickWateringCanGuid = () => {
+    for (const it of itemBag.values()) {
+      if (!it || WATERING_CAN_CONFIG_IDS.has(Number(it.configId)) === false) continue;
+      if (!it.guid || it.count <= 0) continue;
+      return String(it.guid);
+    }
+    return null;
+  };
+  const buildWaterBody = (guids, itemGuid) => {
     const packed = [];
     for (const g of guids) writeVarint(packed, BigInt(g));
-    const param = Buffer.concat([
-      pbBytes(1, Buffer.from(packed)),
-      pbBytes(2, Buffer.from([0])),
-    ]);
     return Buffer.concat([
-      pbVarint(1, BigInt(autoWater.itemGuid)),
-      pbVarint(2, autoWater.itemNum || 1),
-      pbVarint(3, autoWater.itemF3 ?? 2),
-      pbBytes(101, param),
+      pbVarint(1, BigInt(itemGuid)),
+      pbVarint(2, 1),
+      pbVarint(3, Number(semantic.sceneId) || 2),
+      pbMessage(101, [pbBytes(1, Buffer.from(packed))]),
     ]);
   };
 
@@ -6554,12 +6393,13 @@ export function createDecoder(options = {}) {
     if (autoRefresh.phase !== 'idle') { ddecision('autoWater', 'refresh phase', autoRefresh.phase); return; }
     if (sceneLoadBusy(now)) { ddecision('autoWater', 'scene loading'); return; }
     if (semantic.sceneId === null) return;
-    if (!autoWater.itemGuid || !autoWater.templateHex) {
-      if (autoWater.lastError !== 'no watering learned - use Learn > Water flowers') {
-        autoWater.lastError = 'no watering learned - use Learn > Water flowers';
+    const itemGuid = pickWateringCanGuid();
+    if (!itemGuid) {
+      if (autoWater.lastError !== 'no watering can in bag (configId 20012/20014)') {
+        autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
         pushEvent('gather', autoWater.lastError);
       }
-      ddecision('autoWater', 'no template');
+      ddecision('autoWater', 'no watering can');
       return;
     }
     if (autoWater.pending) {
@@ -6575,7 +6415,7 @@ export function createDecoder(options = {}) {
     const targets = pickWaterTargets(now);
     if (!targets.length) { ddecision('autoWater', 'no unwatered flowers in range'); return; }
     if (typeof onInject !== 'function') { autoWater.lastError = 'no injector'; return; }
-    const body = buildWaterBody(targets.map((n) => n.guid));
+    const body = buildWaterBody(targets.map((n) => n.guid), itemGuid);
     const r = injectCommand(1619, body);
     if (!r) return;
     autoWater.attempts += 1;
@@ -6741,7 +6581,6 @@ export function createDecoder(options = {}) {
           itemGuid: autoWater.itemGuid,
           itemNum: autoWater.itemNum,
           itemF3: autoWater.itemF3,
-          templateHex: autoWater.templateHex,
           learnedAt: autoWater.learnedAt,
           watered: autoWater.watered,
           failed: autoWater.failed,
@@ -7175,7 +7014,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         if (Number.isFinite(Number(w.itemNum))) autoWater.itemNum = Number(w.itemNum);
         if (Number.isFinite(Number(w.itemF3))) autoWater.itemF3 = Number(w.itemF3);
         if (autoWater.itemF3 === undefined) autoWater.itemF3 = 2;
-        if (typeof w.templateHex === 'string' && /^[0-9a-f]+$/i.test(w.templateHex)) autoWater.templateHex = w.templateHex;
         if (Number.isFinite(Number(w.learnedAt))) autoWater.learnedAt = Number(w.learnedAt);
         if (Number.isFinite(Number(w.watered))) autoWater.watered = Number(w.watered);
         if (Number.isFinite(Number(w.failed))) autoWater.failed = Number(w.failed);
@@ -7388,13 +7226,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
   }
 
-  const pickSwingTemplate = (kind, target) => {
-    const wantShovel = kind === 'mine' && isShovelOre(target);
-    const matches = learnedSwingTemplates.filter((t) => t.kind === kind && t.isShovel === wantShovel);
-    if (matches.length) return matches[matches.length - 1];
-    if (kind === 'chop') return builtinChopTemplate;
-    return null; // mining without learned template uses legacy petit-pro fallback
-  };
+  const pickSwingTemplate = () => builtinChopTemplate;
 
   const buildTemplateSwingBody = (tpl, target, anchor) => {
     const pg = playerGuid !== null ? playerGuid : 0n;
@@ -8890,25 +8722,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     pendCatch: new Map(), pendPick: new Map(), backOff: new Map(),
     nextCatchAt: 0, nextPickAt: 0, lastError: null,
   };
-  const starBuildCatchBody = (guid) => {
-    if (insectAttackTemplate) {
-      const fields = rawFields(insectAttackTemplate);
-      const parts = [];
-      let hasF1 = false, hasF3 = false;
-      for (const e of fields) {
-        if (e.f === 1) { parts.push(playerGuid !== null ? pbVarint(1, playerGuid) : e.raw); hasF1 = true; }
-        else if (e.f === 3) { parts.push(pbVarint(3, guid)); hasF3 = true; }
-        else parts.push(e.raw);
-      }
-      if (!hasF1 && playerGuid !== null) parts.unshift(pbVarint(1, playerGuid));
-      if (!hasF3) parts.push(pbVarint(3, guid));
-      return Buffer.concat(parts);
-    }
-    return Buffer.concat([
-      pbVarint(1, playerGuid), pbVarint(2, 236), pbVarint(3, guid), pbVarint(11, 1),
-      pbMessage(14, [pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)]),
-    ]);
-  };
+  const starBuildCatchBody = (guid) => Buffer.concat([
+    pbVarint(1, playerGuid || 0), pbVarint(2, 236), pbVarint(3, guid), pbVarint(11, 1),
+    pbMessage(14, [pbVarint(1, 889), pbVarint(2, 441), pbVarint(3, 1)]),
+  ]);
   const starLiveNodes = (category) => [...gatherNodes.values()].filter((n) => n.category === category);
   const starAllowed = (guid, now) => {
     const g = String(guid);
