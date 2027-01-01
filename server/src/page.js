@@ -606,7 +606,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-cook.webp' alt=''>
           <h2>无需瞬移 · 不消耗体力</h2>
-          <span class='sub'>自动进食 · 自动浇水</span>
+          <span class='sub'>自动进食</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -625,34 +625,12 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
       </div>
-      <div class='tool'>
-        <div class='tool-head'>
-          <img src='/ui/app-island.webp' alt=''>
-          <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
-            <span>直接发送 1619 UseItemWateringCanParam，为范围内的未浇花浇水，不耗体力</span>
-          </div>
-          <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>范围 (米)
-            <input type='number' id='autoWaterRangeM' min='1' max='60' step='1' value='8' style='width:76px'>
-          </label>
-          <label class='field'>每轮最多
-            <input type='number' id='autoWaterBatch' min='1' max='30' step='1' value='10' style='width:66px'>
-          </label>
-          <label class='field'>间隔 (ms)
-            <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
-          </label>
-        </div>
-        <div class='sub' id='autoWaterState'>已关闭</div>
-      </div>
       </section>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>无需瞬移 · 消耗体力</h2>
-          <span class='sub'>自动捕捉 · 捕捉飞流星</span>
+          <span class='sub'>自动捕捉 · 捕捉飞流星 · 自动浇水</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -712,6 +690,28 @@ const PAGE = `<!doctype html>
           </label>
         </div>
         <div class='sub' id='starFlyingStateText'>已关闭</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
+            <span>批量浇灌范围内未浇花（1619 目标列表）；每株消耗体力（实测约 1 点/株）</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>范围 (米)
+            <input type='number' id='autoWaterRangeM' min='1' max='60' step='1' value='8' style='width:76px'>
+          </label>
+          <label class='field'>每轮最多
+            <input type='number' id='autoWaterBatch' min='1' max='30' step='1' value='10' style='width:66px'>
+          </label>
+          <label class='field'>间隔 (ms)
+            <input type='number' id='autoWaterIntervalMs' min='120' max='5000' step='10' value='350' style='width:80px'>
+          </label>
+        </div>
+        <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
       </section>
       <section class='card'>
