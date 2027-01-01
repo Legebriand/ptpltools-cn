@@ -71,7 +71,7 @@ test('page categorizes autoWater under teleport stamina card with 120m search an
   assert.ok(html.includes('<h2>需要瞬移 · 不消耗体力</h2>') && html.includes('季节活动采集'), 'other collect cards intact');
   assert.equal(html.includes('<h2>无需瞬移 · 不消耗体力</h2>'), false, 'emptied card 1 removed from collect');
   assert.equal(card2.includes("id='autoWater'"), false, 'autoWater not in card2');
-  assert.ok(card3.includes("id='autoWater'") && card3.includes("id='autoWaterTeleport'"), 'autoWater in card 需要瞬移 · 消耗体力');
+  assert.ok(card3.includes("id='autoWater'") && card3.includes("id='grpStaminaTeleport'") && !card3.includes("id='autoWaterTeleport'"), 'autoWater in card with group-level teleport switch');
   assert.ok(card3.includes("value='120'") && card3.includes("min='1' max='6' step='1' value='6'"), 'UI defaults 120m search and batch 6 max');
 });
 const canBag1634 = () => {
