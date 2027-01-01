@@ -1020,7 +1020,7 @@ const PAGE = `<!doctype html>
           <div><label class='chk'><input type='checkbox' id='dly_market' checked> <span>星空街市</span></label><div class='sub' id='dly_hint_market'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_chef' checked> <span>烹饪能力等级</span></label><div class='sub' id='dly_hint_chef'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_hab' checked> <span>星球建设</span></label><div class='sub' id='dly_hint_hab'></div></div>
-          <div><label class='chk'><input type='checkbox' id='dly_wheel'> <span>好运转盘</span></label><div class='sub' id='dly_hint_wheel'></div></div>
+          <div><label class='chk'><input type='checkbox' id='dly_wheel' checked> <span>好运转盘</span></label><div class='sub' id='dly_hint_wheel'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_codex' checked> <span>万象收藏</span></label><div class='sub' id='dly_hint_codex'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_mail' checked> <span>飞件箱</span></label><div class='sub' id='dly_hint_mail'></div></div>
           <div><label class='chk'><input type='checkbox' id='dly_season' checked> <span>赛季每日任务</span></label><div class='sub' id='dly_hint_season'></div></div>
