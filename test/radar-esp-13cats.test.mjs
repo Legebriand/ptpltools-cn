@@ -145,17 +145,19 @@ test('planar radar 13 category chips toggle layers and non-creatures have no cap
   api.renderRadarPanel(state);
   assert.equal(byId.get('radarStatTotal').textContent, '13', 'categorized non-creature targets counted, raw uncategorized entity ignored');
   assert.equal(byId.get('radarCatChips').children.length, 13, '13 category chip buttons rendered');
-  assert.equal(api.radarFilteredList(state.radar).length, 13);
+  assert.equal(api.radarFilteredList(state.radar).length, 3, 'initial filtered list only fish/insect/sea');
 
-  // Toggle 矿物 chip (index 3) off via its click listener
+  // Default: only fish, insect, sea enabled (3 points visible out of 13); ore starts OFF and toggles ON on click
+  assert.equal(api.radarUi.cats.ore, false, 'ore default off');
+  assert.equal(api.radarFilteredList(state.radar).length, 3, 'by default only fish/insect/sea shown (3 of 13 points)');
+  assert.equal(byId.get('radarStatShown').textContent, '3');
   const oreChip = byId.get('radarCatChips').children[3];
   for (const fn of (oreChip.listeners.click || [])) fn();
-  assert.equal(api.radarUi.cats.ore, false, 'ore category disabled after chip click');
-  assert.equal(api.radarFilteredList(state.radar).length, 12, 'ore point filtered from radar');
-  assert.equal(byId.get('radarCatChips').children[3].className.includes('on'), false, 'ore chip visual off class updated');
-  for (const fn of (byId.get('radarCatChips').children[3].listeners.click || [])) fn();
-  assert.equal(api.radarUi.cats.ore, true);
-  assert.equal(api.radarFilteredList(state.radar).length, 13);
+  assert.equal(api.radarUi.cats.ore, true, 'ore enabled after chip click');
+  assert.equal(api.radarFilteredList(state.radar).length, 4, 'turning ore on adds its point (4 shown)');
+  assert.equal(byId.get('radarCatChips').children[3].className.includes('on'), true, 'ore chip on class updated');
+  assert.equal(byId.get('radarCatChips').children[0].style.background, '#0284c7', 'on chip body filled with category color');
+  assert.equal(byId.get('radarCatChips').children[0].style.borderColor, '#c86a2a', 'on chip border uses original box color');
 
   // Fish chip also syncs legacy showFish alias
   for (const fn of (byId.get('radarCatChips').children[0].listeners.click || [])) fn();

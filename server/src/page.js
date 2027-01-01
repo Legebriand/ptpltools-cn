@@ -3684,7 +3684,7 @@ function radarPointEspCat(c) {
 
 const radarUi = {
   rank: 'all', search: '', showFish: true, region: 'all',
-  cats: { fish: true, insect: true, sea: true, ore: true, tree: true, mushroom: true, flower: true, crop: true, npc: true, player: true, drop: true, dew: true, star: true }, catChipSig: '',
+  cats: { fish: true, insect: true, sea: true, ore: false, tree: false, mushroom: false, flower: false, crop: false, npc: false, player: false, drop: false, dew: false, star: false }, catChipSig: '',
   viewMode: 'free', viewInited: false, viewX: 0, viewZ: 0, zoom: 1, sortMode: 0, selectedGuid: null,
   icons: {}, projected: [], tpBusyUntil: 0, drag: null, listKey: '', regionKey: '', bound: false, lastSelSnap: null,
 };
@@ -4121,7 +4121,12 @@ function radarRenderCatChips(allCreat) {
     b.type = 'button';
     let cls = 'radar-chip'; if (on) cls += ' on';
     b.className = cls;
-    if (on) { b.style.borderColor = cat.color; b.style.boxShadow = 'inset 0 -3px 0 ' + cat.color; }
+    if (on) {
+      // Swapped colors: category color fills the chip body, original chip box color (#c86a2a) becomes border.
+      b.style.background = cat.color; b.style.borderColor = '#c86a2a'; b.style.color = '#ffffff'; b.style.boxShadow = '';
+    } else {
+      b.style.background = ''; b.style.borderColor = ''; b.style.color = ''; b.style.boxShadow = '';
+    }
     let txt = cat.label; if (counts[cat.key] > 0) txt += ' ' + counts[cat.key];
     b.textContent = txt;
     b.title = '点击开关「' + cat.label + '」图层（对齐 Photon ESP 掩码位 ' + cat.mask + '）';
