@@ -98,14 +98,17 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   assert.ok(qol.includes("id='dailyStatToday'"), 'qol page owns daily stats');
   const settings = sliceBetween("id='page-settings'", "id='page-debug'");
   assert.ok(settings.includes("id='keyReloadBtn'"), 'settings page owns session/key card');
-  assert.ok(settings.includes("id='autoRefresh'") && settings.includes("id='rapidSync'"), 'hidden scene-sync tools stay inside settings page');
+  assert.ok(settings.includes("id='rapidSync'") && !settings.includes("id='autoRefresh'"), 'autoRefresh moved to focus column; rapidSync stays hidden in settings');
   const debug = sliceBetween("id='page-debug'", "id='focusCol'");
   assert.ok(debug.includes("id='debugMode'") && debug.includes("id='debugTrace'") && debug.includes("id='debugLogs'"), 'debug mode card is its own system page');
   // Focus cards: realtime creatures + capture log stay outside tabs and always visible
   const focus = html.slice(html.indexOf("<div class='col focus-col' id='focusCol'"));
   assert.ok(focus.includes("id='creatures'") && focus.includes("id='captureLog'"), 'focus column owns creatures & capture log');
   assert.equal(focus.includes("id='debugMode'"), false, 'debug mode moved out of the focus column');
-  assert.equal((html.match(/<section class='card focus-card'>/g) || []).length, 2, 'exactly two focus cards');
+  assert.equal((html.match(/<section class='card focus-card'>/g) || []).length, 3, 'exactly three focus cards');
+  assert.ok(focus.indexOf('<h2>自动刷新场景</h2>') >= 0 && focus.indexOf('<h2>自动刷新场景</h2>') < focus.indexOf('<h2>实时生物</h2>'), 'autoRefresh card sits directly above realtime creatures card');
+  const refreshFocusCard = focus.split("<section class='card focus-card'>")[1];
+  assert.ok(refreshFocusCard.includes("id='autoRefresh'") && refreshFocusCard.includes("id='refreshMode'") && !refreshFocusCard.includes('display:none'), 'focus refresh card is visible with its controls');
   assert.equal((html.match(/class='page-panel[^']*'/g) || []).length, 13, '13 tab panels total');
 });
 
