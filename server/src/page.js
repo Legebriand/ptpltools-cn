@@ -2419,10 +2419,16 @@ function renderAuto(st) {
   if (ae.fixedMode) e += ' · 固定料理模式';
   e += ' · 已进食 ' + (ae.fed || 0) + ' 次';
   if (ae.staminaPoints !== null && ae.staminaPoints !== undefined) e += ' · 力气 ' + ae.staminaPoints + (ae.staminaLimit ? '/' + ae.staminaLimit : '');
-  if (ae.food) {
-    const foodLabel = foodChipHtml(ae.foodInfo, ae.food.configId);
-    e += ' · 食物 ' + (foodLabel || escHtml(ae.food.guid || ae.food.configId));
-    if (ae.foodInfo && ae.foodInfo.baseStrength) e += '（+' + escHtml(ae.foodInfo.baseStrength) + ' 体力）';
+  if (ae.nextFood) {
+    const nfInfo = ae.nextFoodInfo || null;
+    const nfCfg = ae.nextFood.configId;
+    const foodLabel = nfInfo || nfCfg ? foodChipHtml(nfInfo, nfCfg) : '';
+    let srcTag = '';
+    if (String(ae.nextFoodSource || '').indexOf('slot-') === 0) srcTag = '（餐格' + String(ae.nextFoodSource).slice(5) + '）';
+    e += ' · 下一口 ' + (foodLabel || ('料理 #' + escHtml(nfCfg || ae.nextFood.guid))) + srcTag;
+    if (nfInfo && nfInfo.baseStrength) e += '（+' + escHtml(nfInfo.baseStrength) + ' 体力）';
+  } else if (ae.enabled) {
+    e += ' · 暂无可用食物';
   }
   if (ae.backoffMs > 0) e += ' · 退避 ' + ae.backoffMs + 'ms';
   if (ae.knownFoods !== undefined) e += ' · 可用食物 ' + ae.knownFoods;

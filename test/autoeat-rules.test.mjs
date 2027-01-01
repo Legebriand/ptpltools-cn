@@ -79,3 +79,31 @@ test('autoEat fixedMode scans bag dishes and eats ONLY selected configId (mutual
   await waitFor(() => h2.injected.some((f) => f && f.cmdId === 1619), 3000);
   assert.equal(fieldNum(h2.injected.filter((f) => f && f.cmdId === 1619)[0].body, 1), 50001, 'fixed mode ignores quickbar slot0 and eats chosen bag dish guid 50001');
 });
+
+test('autoEatState.nextFood previews the exact food the eat loop will eat (not stale learned autoEat.food)', async (t) => {
+  const h = createHarness(t, {});
+  // 2010024 strength 30, 2010027 strength 40; slot0 holds 2010024 guid 50001
+  h.s2c(1634, bag1634([itemMsg(2010024, 50001), itemMsg(2010027, 50002)]));
+  h.s2c(3931, pbMessage(1, [pbVarint(1, 0), pbVarint(2, 50001)]));
+  setStamina(h, 2);
+  // Preview while disabled must still reflect slot0 priority (not legacy learned state)
+  const previewSlot = h.dec.autoEatState.nextFood;
+  assert.ok(previewSlot && previewSlot.configId === 2010024 && previewSlot.guid === '50001', 'nextFood previews slot0 dish configId 2010024 guid 50001');
+  assert.ok(String(h.dec.autoEatState.nextFoodSource).startsWith('slot-'), 'nextFoodSource marks quickbar slot');
+  h.dec.setAutoEat({ enabled: true, threshold: 50 });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 1619), 3000);
+  const eat1 = h.injected.filter((f) => f && f.cmdId === 1619)[0];
+  assert.equal(String(fieldNum(eat1.body, 1)), String(previewSlot.guid), 'actual 1619 target guid matches previewed nextFood.guid');
+
+  // Fixed mode preview ignores slot0 and points strictly at chosen fixedConfigId
+  const h2 = createHarness(t, {});
+  h2.s2c(1634, bag1634([itemMsg(2010024, 50001), itemMsg(2010027, 50002)]));
+  h2.s2c(3931, pbMessage(1, [pbVarint(1, 0), pbVarint(2, 50002)]));
+  setStamina(h2, 2);
+  h2.dec.setAutoEat({ enabled: false, fixedMode: true, fixedConfigId: 2010024 });
+  const st = h2.dec.autoEatState;
+  assert.equal(st.nextFood.configId, 2010024);
+  assert.equal(st.nextFood.guid, '50001');
+  assert.equal(st.nextFoodSource, 'bag-fixed-dish');
+  assert.ok(st.nextFoodInfo && Number(st.nextFoodInfo.baseStrength) === 30, 'nextFoodInfo carries selected dish stamina strength');
+});
