@@ -2293,6 +2293,7 @@ function renderMeteoriteState(j) {
   parts.push('已挖 ' + (j.ores || 0));
   if (j.teleports) parts.push('传送 ' + j.teleports);
   if ($('meteoriteFillPit') && !busyMeteorite) $('meteoriteFillPit').checked = j.fillPit === true;
+  if (j.pitsLive) parts.push('未填土坑 ' + j.pitsLive);
   if (j.pitsFilled) parts.push('已填坑 ' + j.pitsFilled);
   if (j.fillFailed) parts.push('填坑失败 ' + j.fillFailed);
   if (j.refused) parts.push('被拒 ' + j.refused);
@@ -4046,6 +4047,24 @@ function drawRadarCanvas() {
         ctx.font = 'bold 12px Microsoft YaHei, sans-serif'; ctx.fillStyle = '#3d2e20';
         ctx.fillText(radarPointName(c) + (selInfo.gone ? '（已离开）' : ''), fx + 16, fy + 4);
       }
+    }
+  }
+
+  // 土坑 (10201) 专属叠加标记：来自 meteoritePits 实时追踪，不受 13 类胶囊开关影响
+  const pitList = (st && st.meteoriteDig && Array.isArray(st.meteoriteDig.pits)) ? st.meteoriteDig.pits : [];
+  for (const pk of pitList) {
+    if (pk.x === null || pk.z === null || pk.x === undefined || pk.z === undefined) continue;
+    const poP = radarOffsetToScreen(Number(pk.x) - vcx, Number(pk.z) - vcz, baseScale, axes);
+    const sxP = cx + poP.ox, syP = cy + poP.oy;
+    if (sxP < -30 || sxP > w + 30 || syP < -30 || syP > h + 30) continue;
+    ctx.beginPath(); ctx.arc(sxP, syP, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#6d4423'; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = '#ffd54f'; ctx.stroke();
+    if (typeof ctx.fillText === 'function') {
+      ctx.font = 'bold 11px Microsoft YaHei, sans-serif';
+      ctx.fillStyle = '#6d4423';
+      const pd = player && player.x !== null && player.x !== undefined ? Math.hypot(Number(pk.x) - Number(player.x), Number(pk.z) - Number(player.z)) : null;
+      ctx.fillText('土坑' + (pd !== null ? ' ' + pd.toFixed(1) + 'm' : ''), sxP + 9, syP - 7);
     }
   }
 

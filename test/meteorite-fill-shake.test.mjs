@@ -103,3 +103,16 @@ test('meteorite card UI drops max-ores input, adds auto fill-pit checkbox, route
   assert.equal(receivedOpts.maxTargets, 0);
   assert.equal(receivedOpts.fillPit, true);
 });
+
+test('meteoriteState tracks live 10201 pits via dedicated meteoritePits map (pitsLive/pits) and removes on 5017', (t) => {
+  const h = mkH(t);
+  h.s2c(5018, pbMessage(1, [pitE(77101, 3, 0)]));
+  h.s2c(5018, pbMessage(1, [pitE(77102, -5, 4)]));
+  const v = h.dec.autoMeteoriteState;
+  assert.equal(v.pitsLive, 2, 'two tracked 10201 pits reported');
+  assert.ok(v.pits.some((p) => p.guid === '77101' && Math.abs(p.x - 3) < 0.5) && v.pits.some((p) => p.guid === '77102'), 'pit coordinates exposed');
+  rm5017(h, 77101);
+  assert.equal(h.dec.autoMeteoriteState.pitsLive, 1);
+  rm5017(h, 77102);
+  assert.equal(h.dec.autoMeteoriteState.pitsLive, 0);
+});
