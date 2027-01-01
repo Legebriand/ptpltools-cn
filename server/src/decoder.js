@@ -1558,6 +1558,8 @@ export function createDecoder(options = {}) {
       if (!wrap.m) continue;
       if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
       noteCookStove(wrap.m);
+      noteStallEntity(wrap.m);
+      notePlanetTreeEntity(wrap.m);
     }
     if (added > 0) stateDirty = true;
     return added;
@@ -1597,6 +1599,7 @@ export function createDecoder(options = {}) {
         // Gather nodes disappear through the same notify: a tree that broke,
         // a drop that was picked up, a plant that was harvested.
         cookStoves.delete(guid);
+        dailyStallCache.delete(guid);
         if (gatherNodes.delete(guid)) {
           stateDirty = true;
           const pg = autoGather.pending;
@@ -1720,6 +1723,8 @@ export function createDecoder(options = {}) {
           if (rec) creatures.set(rec.guid, rec);
           trackGatherNode(gatherNodeFromEntityData(m));
           noteCookStove(m);
+          noteStallEntity(m);
+          notePlanetTreeEntity(m);
         }
       }
       sceneEntities = total;
@@ -8314,7 +8319,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   let dailyRspSeq = 0;
   let dailyMailSeq = 0;
   const dailyRspTracked = new Set([2953, 2903, 1710, 10218, 10210, 9215, 1239, 1243, 1237, 3938, 11454, 11462, 11466, 11469, 11471, 11606, 9856, 11164, 8704, 10006]);
-  const dailyLearnCmdSet = new Set([11453, 11461, 11465, 11468, 11605, 9855, 11163, 8703, 10005]);
+  const dailyLearnCmdSet = new Set();
   const dailyMailMap = new Map();
   const dailyMailCooldown = new Map();
   let dailySeasonIds = [];
@@ -8599,14 +8604,99 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return { ok, note: '烹饪能力等级 ' + lv + '：新领 ' + ok + '/' + tried + ' 级（其余为已领/未达成）' };
   }
 
-  const DAILY_TEMPLATE_CMDS = {
-    act: [11453, 11461, 11465, 11468],
-    hab: [11605],
-    wheel: [9855],
-    season: [11163],
-    tree: [8703],
-    stall: [10005],
-  };
+  const dailyActivityCache = new Map(); // activityId -> { id, components: [...] }
+  const dailyStallCache = new Map(); // guid -> { slots: [{ itemConfigId, state, totalPrice }] }
+  const dailyPlanetTreeGuids = new Set();
+  function noteStallEntity(m) {
+    if (!m || !Array.isArray(m)) return;
+    const guid = varintBigOf(pfield(m, 1));
+    if (guid === null || guid === undefined) return;
+    const key = guid.toString();
+    const info = pfield(m, 504);
+    if (!info || !info.m) return;
+    const slots = [];
+    const list = pfield(info.m, 1);
+    if (list && list.m) for (const s of list.m) {
+      if (!s.m) continue;
+      slots.push({
+        itemConfigId: numOf(pfield(s.m, 1), 0) || 0,
+        state: numOf(pfield(s.m, 7), 0) || 0,
+        totalPrice: numOf(pfield(s.m, 3), 0) || 0,
+      });
+    }
+    dailyStallCache.set(key, { slots });
+  }
+  function notePlanetTreeEntity(m) {
+    if (!m || !Array.isArray(m)) return;
+    const cfg = numOf(pfield(m, 3), 0) || 0;
+    if (cfg < 20055 || cfg > 20074) return;
+    const guid = varintBigOf(pfield(m, 1));
+    if (guid === null || guid === undefined) return;
+    dailyPlanetTreeGuids.add(guid.toString());
+  }
+  function parseActivityCenterNotify(body, replace) {
+    try {
+      const root = parseDeep(body);
+      if (replace) dailyActivityCache.clear();
+      for (const f of pfields(root, 1)) {
+        if (!f.m) continue;
+        const id = numOf(pfield(f.m, 1), 0) || 0;
+        if (id <= 0) continue;
+        const rec = { id, components: [] };
+        const comps = pfield(f.m, 9);
+        if (comps && comps.m) {
+          for (const c of comps.m) {
+            if (!c.m) continue;
+            const componentType = numOf(pfield(c.m, 1), 0) || 0;
+            const componentId = numOf(pfield(c.m, 2), 0) || 0;
+            const entry = { componentType, componentId };
+            const signIn = pfield(c.m, 3);
+            if (signIn && signIn.m) {
+              entry.signIn = { slots: [] };
+              const slots = pfield(signIn.m, 3);
+              if (slots && slots.m) for (const s of slots.m) {
+                if (!s.m) continue;
+                entry.signIn.slots.push({ day: numOf(pfield(s.m, 1), 0) || 0, state: numOf(pfield(s.m, 2), 0) || 0 });
+              }
+            }
+            const tracker = pfield(c.m, 4);
+            if (tracker && tracker.m) {
+              entry.tracker = [];
+              const list = pfield(tracker.m, 1);
+              if (list && list.m) for (const r of list.m) {
+                if (!r.m) continue;
+                entry.tracker.push({
+                  configId: numOf(pfield(r.m, 1), 0) || 0,
+                  trackerId: numOf(pfield(r.m, 2), 0) || 0,
+                  currentProgress: numOf(pfield(r.m, 4), 0) || 0,
+                  targetProgress: numOf(pfield(r.m, 5), 0) || 0,
+                  isTaken: (numOf(pfield(r.m, 7), 0) || 0) !== 0,
+                });
+              }
+            }
+            const cal = pfield(c.m, 5);
+            if (cal && cal.m) {
+              entry.calendar = { slots: [], cumulative: [] };
+              const slots = pfield(cal.m, 3);
+              if (slots && slots.m) for (const s of slots.m) {
+                if (!s.m) continue;
+                entry.calendar.slots.push({ day: numOf(pfield(s.m, 1), 0) || 0, state: numOf(pfield(s.m, 2), 0) || 0 });
+              }
+              const cum = pfield(cal.m, 7);
+              if (cum && cum.m) for (const s of cum.m) {
+                if (!s.m) continue;
+                entry.calendar.cumulative.push({ days: numOf(pfield(s.m, 1), 0) || 0, state: numOf(pfield(s.m, 2), 0) || 0 });
+              }
+            }
+            rec.components.push(entry);
+          }
+        }
+        dailyActivityCache.set(id, rec);
+      }
+      stateDirty = true;
+    } catch { /* malformed activity center notify */ }
+  }
+  const DAILY_TEMPLATE_CMDS = {};
   const DAILY_SOURCE_ORDER = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
 
   async function runDailyTemplateModule(key, run) {
@@ -8659,13 +8749,141 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return { ok, note: '模板回放 ' + capped.length + ' 个样本，返回成功 ' + ok + ' 个（已领过的会被服务器拒掉）' };
   }
 
+  async function runDailyHab(run) {
+    let ok = 0, tried = 0;
+    for (let lvl = 1; lvl <= 20 && !run.stop; lvl += 1) {
+      const s = dailyRspSeq;
+      sendDaily(11605, pbVarint(1, lvl));
+      const r = await waitDailyRsp(11606, s, 1500, run);
+      tried += 1;
+      if (r && r.ret === 0) ok += 1;
+      await dailySleep(350, run);
+    }
+    return { ok, note: '星球建设等级奖励：新领 ' + ok + '/' + tried + ' 级（其余为已领/未达成）' };
+  }
+  async function runDailyWheel(run) {
+    if (!playerUid) return { ok: 0, note: '未获取到玩家 UID' };
+    const s = dailyRspSeq;
+    sendDaily(9855, pbVarint(1, playerUid));
+    const r = await waitDailyRsp(9856, s, 1500, run);
+    const ok = r && r.ret === 0 ? 1 : 0;
+    return { ok, note: ok ? '好运转盘奖励已领' : '好运转盘暂无可领（' + (r ? 'ret ' + r.ret : '超时') + '）' };
+  }
+  async function runDailySeason(run) {
+    if (!dailySeasonIds.length) return { ok: 0, note: '未收到当前赛季任务列表（请先打开一次赛季任务页）' };
+    const ids = dailySeasonIds.slice(0, 20);
+    let ok = 0;
+    for (const tid of ids) {
+      if (run.stop) break;
+      const s = dailyRspSeq;
+      sendDaily(11163, pbVarint(1, tid));
+      const r = await waitDailyRsp(11164, s, 1500, run);
+      if (r && r.ret === 0) ok += 1;
+      await dailySleep(350, run);
+    }
+    return { ok, note: '赛季任务奖励：新领 ' + ok + '/' + ids.length + ' 项' };
+  }
+  async function runDailyAct(run) {
+    if (!dailyActivityCache.size) return { ok: 0, note: '未收到活动中心数据（请先打开一次活动中心页）' };
+    let ok = 0, attempts = 0;
+    for (const rec of dailyActivityCache.values()) {
+      for (const comp of rec.components) {
+        if (run.stop) break;
+        if (comp.signIn && Array.isArray(comp.signIn.slots)) {
+          for (const slot of comp.signIn.slots) {
+            if (run.stop) break;
+            if (slot.state !== 0) continue; // SIGN_IN_SLOT_NOT_SIGNED
+            const s = dailyRspSeq;
+            sendDaily(11453, Buffer.concat([pbVarint(1, rec.id), pbVarint(2, slot.day), pbVarint(3, comp.componentId)]));
+            const r = await waitDailyRsp(11454, s, 1500, run);
+            attempts += 1;
+            if (r && r.ret === 0) ok += 1;
+            await dailySleep(350, run);
+          }
+        }
+        if (run.stop) break;
+        if (comp.tracker && Array.isArray(comp.tracker)) {
+          for (const entry of comp.tracker) {
+            if (run.stop) break;
+            if (entry.isTaken) continue;
+            if (!(Number(entry.currentProgress) >= Number(entry.targetProgress) && Number(entry.targetProgress) > 0)) continue;
+            const s = dailyRspSeq;
+            sendDaily(11461, pbVarint(1, entry.configId));
+            const r = await waitDailyRsp(11462, s, 1500, run);
+            attempts += 1;
+            if (r && r.ret === 0) ok += 1;
+            await dailySleep(350, run);
+          }
+        }
+        if (run.stop) break;
+        if (comp.calendar && Array.isArray(comp.calendar.cumulative)) {
+          for (const slot of comp.calendar.cumulative) {
+            if (run.stop) break;
+            if (slot.state !== 1) continue; // CAL_SIGN_IN_CUM_UNLOCKED
+            const s = dailyRspSeq;
+            sendDaily(11468, Buffer.concat([pbVarint(1, rec.id), pbVarint(2, comp.componentId), pbVarint(3, slot.days)]));
+            const r = await waitDailyRsp(11469, s, 1500, run);
+            attempts += 1;
+            if (r && r.ret === 0) ok += 1;
+            await dailySleep(350, run);
+          }
+        }
+      }
+    }
+    return { ok, note: '活动中心：尝试 ' + attempts + ' 项，新领 ' + ok + ' 项' };
+  }
+  async function runDailyStall(run) {
+    if (!dailyStallCache.size) return { ok: 0, note: '未发现摊位实体（需要靠近摊位）' };
+    let ok = 0, attempts = 0;
+    for (const [guid, rec] of dailyStallCache.entries()) {
+      if (run.stop) break;
+      const slots = rec.slots || [];
+      for (let i = 0; i < slots.length; i += 1) {
+        if (run.stop) break;
+        const slot = slots[i];
+        if (slot.state !== 2) continue; // STALL_SLOT_STATE_WAIT_FOR_MONEY_COLLECTING
+        const s = dailyRspSeq;
+        sendDaily(10005, Buffer.concat([pbVarint(1, i + 1), pbVarint(2, BigInt(guid))]));
+        const r = await waitDailyRsp(10006, s, 1500, run);
+        attempts += 1;
+        if (r && r.ret === 0) ok += 1;
+        await dailySleep(350, run);
+      }
+    }
+    return { ok, note: '摊位收款：尝试 ' + attempts + ' 个，成功 ' + ok + ' 个' };
+  }
+  async function runDailyTree(run) {
+    if (!dailyPlanetTreeGuids.size) return { ok: 0, note: '未发现星球树实体（需要靠近星球树）' };
+    if (!semantic.sceneConfigId || !playerUid) return { ok: 0, note: '场景/玩家信息未知' };
+    const sceneIndex = pbMessage(1, [pbVarint(1, Number(semantic.sceneConfigId) || 2), pbVarint(2, 1), pbVarint(3, playerUid)]);
+    let ok = 0, attempts = 0;
+    for (const guid of dailyPlanetTreeGuids) {
+      if (run.stop) break;
+      for (let idx = 0; idx < 3; idx += 1) {
+        if (run.stop) break;
+        const s = dailyRspSeq;
+        sendDaily(8703, Buffer.concat([sceneIndex, pbVarint(2, BigInt(guid)), pbVarint(3, idx)]));
+        const r = await waitDailyRsp(8704, s, 1500, run);
+        attempts += 1;
+        if (r && r.ret === 0) ok += 1;
+        await dailySleep(350, run);
+      }
+    }
+    return { ok, note: '星球树条件奖励：尝试 ' + attempts + ' 项，成功 ' + ok + ' 项' };
+  }
   const DAILY_BUILTIN = {
+    act: runDailyAct,
     lomi: runDailyLomi,
     mail: runDailyMail,
     express: runDailyExpress,
     codex: runDailyCodex,
     market: runDailyMarket,
     chef: runDailyChef,
+    hab: runDailyHab,
+    wheel: runDailyWheel,
+    season: runDailySeason,
+    tree: runDailyTree,
+    stall: runDailyStall,
   };
   const DAILY_LABELS_ZH = {
     act: '活动中心', lomi: '络米足迹', market: '星空街市', chef: '烹饪能力等级', hab: '星球建设', wheel: '好运转盘',
