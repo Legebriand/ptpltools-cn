@@ -609,7 +609,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>无需瞬移 · 消耗体力</h2>
-          <span class='sub'>自动捕捉</span>
+          <span class='sub'>自动捕捉 · 捕捉飞流星</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -653,6 +653,20 @@ const PAGE = `<!doctype html>
           <button class='btn cream' id='soundTestBtn' type='button'>试听</button>
         </div>
         <div class='sub' id='soundAlertState'>提示音默认关闭（首次快照只登记不响）</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <strong>捕捉飞流星</strong>
+            <span>飞流星 = 捕虫网捕捉（网 236，等价捕捉昆虫）</span>
+          </div>
+        </div>
+        <div class='row'>
+          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
+            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
+          </label>
+        </div>
       </div>
       </section>
       <section class='card'>
@@ -727,7 +741,7 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
           <h2>需要瞬移 · 不消耗体力</h2>
-          <span class='sub'>贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落</span>
+          <span class='sub'>贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
         </div>
       <div class='tool'>
         <div class='tool-head'>
@@ -824,32 +838,22 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
-      </section>
-      <section class='card'>
-        <div class='card-head'>
-          <img src='/ui/app-season.webp' alt=''>
-          <h2>季节活动采集</h2>
-          <span class='sub'>飞流星 / 漂流星</span>
-        </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
-            <strong>流星事件</strong>
-            <span>飞流星 = 捕虫网捕捉（网 236） · 漂流星 = 地面拾取（0x03af）</span>
+            <strong>拾取漂流星</strong>
+            <span>漂流星 = 地面拾取（0x03af，等价拾取贝壳、珊瑚）</span>
           </div>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
-            <input type='checkbox' id='starCatchFlying'> <span>捕捉飞流星</span>
-          </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='starPickDrifting'> <span>拾取漂流星</span>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='starPickTeleport' checked> <span>漂流星自动瞬移（远目标自动靠近拾取）</span>
           </label>
-          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500)
+          <label class='field' style='margin-top:4px'>作用范围 (米，最大 500，飞流星/漂流星共用)
             <input type='number' id='starRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
           </label>
         </div>
