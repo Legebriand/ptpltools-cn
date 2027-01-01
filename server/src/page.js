@@ -1254,6 +1254,16 @@ const PAGE = `<!doctype html>
       </div>
       <div class='sub' id='keyReloadState'>支持 .bin 原始字节 / hex / base64 / read-key JSON；导入即生效并自动开启手动锁定（锁定期间自动推导 K0 与代理推送不会覆盖它）。</div>
     </section>
+    <section class='card'>
+      <div class='card-head'>
+        <img src='/ui/app-session.png' alt=''>
+        <h2>采集模板学习</h2><span class='tool-help group-help' title='开启后会从游戏客户端发出的 992/990/943/3601 等采集交互包中被动学习请求模板并写入模板库（供旧自动采集接口回放）。默认关闭：关闭时不会学习、不更新模板库。工具内部注入的自动摇树/采花等包不走该学习通道。'>?</span>
+      </div>
+      <div class='row' style='margin-top:4px'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='gatherTemplateLearn'> <span>启用采集动作模板学习（默认关闭）</span></label>
+      </div>
+      <div class='sub' id='templateLearnHint' style='margin-top:4px'>默认禁用。除排查协议问题外无需开启。</div>
+    </section>
       <div style='display:none'>
       <div class='tool' style='display:none'>
         <div class='tool-head'>
@@ -1605,6 +1615,12 @@ let lastStatsDomKey = '';
 let lastDebugDomKey = '';
 let lastDailyResDomKey = '';
 let lastCaptureDomKey = '';
+if ($('gatherTemplateLearn')) $('gatherTemplateLearn').addEventListener('change', async (ev) => {
+  try {
+    const data = await post('/api/settings/template-learn', { enabled: ev.target.checked === true });
+    if ($('templateLearnHint')) $('templateLearnHint').textContent = data && data.templateLearnEnabled ? '模板学习已开启：正在记录客户端采集交互包。' : '模板学习已关闭：不会学习或更新任何采集模板。';
+  } catch (e) { if ($('templateLearnHint')) $('templateLearnHint').textContent = '切换失败：' + e.message; }
+});
 function render(st) {
   const stats = $('stats');
   if ($('keySourceText')) {
@@ -1613,6 +1629,8 @@ function render(st) {
     $('keySourceText').textContent = '密钥：' + (KEY_SOURCE_ZH[ksrc] || ksrc) + (klen ? '（' + klen + 'B）' : '') + (st.counters.manualKeyLock ? ' · 已锁定' : '');
   }
   if (!busyKeyMode && $('keyManualLock')) $('keyManualLock').checked = st.counters.manualKeyLock === true;
+  if ($('gatherTemplateLearn')) $('gatherTemplateLearn').checked = st.templateLearnEnabled === true;
+  if ($('templateLearnHint')) $('templateLearnHint').textContent = st.templateLearnEnabled ? '模板学习已开启：正在记录客户端采集交互包。' : '默认禁用：不会学习或更新任何采集交互模板。';
   let sKey = '';
   for (const [key, label] of STAT_KEYS) {
     const v0 = key === 'keySource' ? (KEY_SOURCE_ZH[st.counters[key]] || st.counters[key] || '无密钥') : st.counters[key];
@@ -4538,6 +4556,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         lootPickup: relay.lootPickupState || {},
         multiGuard: relay.multiGuardState || {},
         autoGather: relay.autoGatherState || { enabled: false, learnedCategories: [], log: [] },
+        templateLearnEnabled: relay.templateLearnEnabled === true,
         autoWater: decoder?.autoWaterState || {},
       collectGroups: decoder?.collectGroupsState || null,
       collectFilter: decoder?.collectFilterState || null,
@@ -4974,6 +4993,14 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const state = relay.setAutoRefresh ? relay.setAutoRefresh(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoRefresh: state });
+      return;
+    }
+    if (url.pathname === '/api/settings/template-learn' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const v = optBoundaryBool(body.enabled, 'enabled');
+      const st = relay.setTemplateLearn ? relay.setTemplateLearn(v) : null;
+      if (!st) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { templateLearnEnabled: st.enabled === true });
       return;
     }
     if (url.pathname === '/api/auto-gather' && req.method === 'POST') {
