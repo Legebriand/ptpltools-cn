@@ -11292,6 +11292,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   autoTimer.unref?.();
 
   const radarTpState = { origin: null, target: null, lastAt: 0, lastError: null, lastSentAt: -1e9 };
+  let s2cTeleportHook = null; // when set (Route B), teleport sends s2c 904 to game client instead of c2s 150
   const api = {
     onClientPacket(info) { handle('c2s', info); },
     onServerPacket(info) { handle('s2c', info); },
@@ -12483,11 +12484,13 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         },
       };
     },
-    // FIXME: cmd 150 位置上报在现版本不会让游戏内角色实际移动（用户实测确认），返回 ok 仅代表封包已发出；待用服务端认可的传送协议替换。
+    // Route B real teleport: when relay attaches s2cTeleportHook, sends s2c PlayerTransportNotify (904) via KCP sn-preserving swap
+    // so the game client teleports its local entity and reports it to server via native c2s 150. Legacy fallback (no hook) is c2s 150.
+    setS2cTeleportHook(fn) { s2cTeleportHook = typeof fn === 'function' ? fn : null; return true; },
     teleportToPosition(opts = {}) {
       const now = Date.now();
       const fail = (msg) => { radarTpState.lastError = msg; stateDirty = true; return { ok: false, error: msg }; };
-      if (typeof onInject !== 'function' || !playerGuid) return fail('尚未获取玩家 GUID 或注入通道');
+      if (!s2cTeleportHook && (typeof onInject !== 'function' || !playerGuid)) return fail('尚未获取玩家 GUID 或注入通道');
       if (!playerPos || !Number.isFinite(Number(playerPos.x)) || !Number.isFinite(Number(playerPos.z))) return fail('尚无玩家坐标');
       if (sceneLoadBusy(now)) return fail('场景正在加载中，请稍候再传送');
       if (toolJob.active || meteoriteDig.active) return fail('砍树/挖矿/陨星自动任务运行中，请先停止该任务再手动传送');
@@ -12496,8 +12499,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       if (opts.useOrigin) {
         if (!radarTpState.origin) return fail('还没有可返回的原位记录');
         const ox = Number(radarTpState.origin.x), oy = Number(radarTpState.origin.y), oz = Number(radarTpState.origin.z);
-        const ro = injectCommand(150, jobPosBody(ox, oy, oz));
-        if (!ro) return fail('位置传送包注入失败');
+        let ro = null;
+        if (s2cTeleportHook) ro = s2cTeleportHook({ x: ox, y: oy + 0.25, z: oz });
+        else ro = injectCommand(150, jobPosBody(ox, oy, oz));
+        if (!ro || ro.ok === false) return fail((ro && ro.error) || '位置传送包注入失败');
         radarTpState.lastSentAt = now; radarTpState.target = { x: ox, y: oy, z: oz }; radarTpState.lastAt = now; radarTpState.lastError = null;
         pushEvent('travel', 'radar return to origin');
         dlog('travel', 'radar teleport back to origin (' + ox.toFixed(2) + ', ' + oy.toFixed(2) + ', ' + oz.toFixed(2) + ')');
@@ -12548,8 +12553,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       }
       sx = Math.round(sx * 1000) / 1000; sz = Math.round(sz * 1000) / 1000; fy = Math.round(fy * 1000) / 1000;
       const originBefore = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
-      const r = injectCommand(150, jobPosBody(sx, fy, sz));
-      if (!r) return fail('位置传送包注入失败');
+      let r = null;
+      if (s2cTeleportHook) r = s2cTeleportHook({ x: sx, y: fy + 0.25, z: sz });
+      else r = injectCommand(150, jobPosBody(sx, fy, sz));
+      if (!r || r.ok === false) return fail((r && r.error) || '位置传送包注入失败');
       radarTpState.origin = originBefore;
       radarTpState.target = { x: sx, y: fy, z: sz };
       radarTpState.lastAt = now; radarTpState.lastSentAt = now; radarTpState.lastError = null;
