@@ -360,7 +360,7 @@ function emptyAutoCapture() {
     nextAt: 0,
     // Adaptive max-speed governor (AIMD). Starts optimistic, cuts hard on a
     // cmd-34 rate-limit, recovers slowly after clean captures.
-    governorMs: 45,
+    governorMs: 0,
     minGapMs: 20,
     maxGapMs: 1200,
     governorFloorMs: 20,  // ratchets up from rejected gaps; recovery stops here
@@ -742,6 +742,12 @@ export function createDecoder(options = {}) {
   let curTrackType = 1;
   let trackingSeq = 0;
   let lastQuestTp = null;
+  const collectGroups = {
+    stamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true },
+    noStamina: { rangeM: 120, gatherRangeM: 6.5, batch990: true },
+  };
+  let chopFilterIds = [];
+  let waterFilterIds = [];
   const STATE_FILE = options.stateFile === undefined
     ? path.join(HEREDIR, '..', 'state-cache.json')
     : options.stateFile;
@@ -6683,6 +6689,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
 
   const waterNodeEligible = (n, now) => {
     if (!n || n.category !== 'plant' || !n.flower || n.flower.watered !== false) return false;
+    if (waterFilterIds.length && !waterFilterIds.includes(Number(n.configId))) return false;
     if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
     if ((autoWater.wateredGuids.get(n.guid) || 0) + 5000 > now) return false;
     if ((waterFailUntil.get(n.guid) || 0) > now) return false;
@@ -6761,7 +6768,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
   const SHAKE_POS14_OFFSETS = [[-2, 2], [0, 2], [2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]];
   const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
   const shakeTree = {
-    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 4.5, swings: 5, intervalMs: 380,
+    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 6.5, swings: 3, intervalMs: 380,
     nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, lastError: null,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
@@ -7034,7 +7041,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       s.swingIndex += 1;
       shakeTree.swingsSent += 1;
       const countReached = liveCount !== null && liveCount <= 0 && s.swingIndex >= 1;
-      if (s.swingIndex >= Math.max(1, Number(shakeTree.swings) || 5) || countReached) {
+      if (s.swingIndex >= Math.max(1, Number(shakeTree.swings) || 3) || countReached) {
         s.stage = 'stop'; s.nextAt = now + 140;
       } else {
         s.nextAt = now + Math.max(250, Math.min(1200, Number(shakeTree.intervalMs) || 380));
@@ -7396,6 +7403,8 @@ const saveState = () => {
         })),
         quickFoodSlots: [...quickFoodSlots].map(([idx, slot]) => [idx, slot.guid, slot.at]),
         savedTpPoints: savedTpPoints.map((p) => ({ ...p })),
+        collectGroups: { stamina: { ...collectGroups.stamina }, noStamina: { ...collectGroups.noStamina } },
+        chopFilterIds: [...chopFilterIds], waterFilterIds: [...waterFilterIds],
         tpTaskCache: [...taskTargets.values()].slice(-400),
         npcNodeCache: [...radarNpcNodes.values()].slice(0, 200).map((n) => ({ guid: n.guid, configId: n.configId, x: n.x, y: n.y, z: n.z })),
         tpTrackingCache: { curTrackType, entries: [...trackingMap.values()].slice(-40) },
@@ -7635,6 +7644,17 @@ const saveState = () => {
           if (n && n.guid && Number(n.configId) > 0) radarNpcNodes.set(String(n.guid), { guid: String(n.guid), configId: Number(n.configId), x: Number.isFinite(Number(n.x)) ? Number(n.x) : null, y: Number(n.y) || 0, z: Number.isFinite(Number(n.z)) ? Number(n.z) : null, lastSeen: Date.now() });
         }
       }
+      if (data.collectGroups && typeof data.collectGroups === 'object') {
+        for (const gk of ['stamina', 'noStamina']) {
+          const src = data.collectGroups[gk];
+          if (!src || typeof src !== 'object') continue;
+          if (Number.isFinite(Number(src.rangeM))) collectGroups[gk].rangeM = Number(src.rangeM);
+          if (Number.isFinite(Number(src.gatherRangeM))) collectGroups[gk].gatherRangeM = Number(src.gatherRangeM);
+          if (typeof src.batch990 === 'boolean') collectGroups[gk].batch990 = src.batch990;
+        }
+      }
+      if (Array.isArray(data.chopFilterIds)) chopFilterIds = data.chopFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
+      if (Array.isArray(data.waterFilterIds)) waterFilterIds = data.waterFilterIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).slice(0, 200);
       if (Number.isInteger(data.eatCmd)) eatCmd = data.eatCmd;
       if (typeof data.eatTemplate === 'string' && data.eatTemplate.length >= 2) eatTemplate = Buffer.from(data.eatTemplate, 'hex');
       if (data.autoEatFood && typeof data.autoEatFood === 'object') autoEat.food = data.autoEatFood;
@@ -8408,14 +8428,15 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     if (toolJob.active) return { ok: false, error: '已有砍树/挖矿任务正在运行' };
     if (meteoriteDig.active) return { ok: false, error: '自动挖陨星矿任务正在运行' };
     if (!playerGuid || !playerPos || playerPos.x === null || playerPos.z === null) return { ok: false, error: '尚无玩家坐标，请先进入游戏世界' };
-    const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : 120; // seek_radius
-    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : 6.5; // gather_range
+    const rangeM = Number.isFinite(Number(opts.rangeM)) ? Math.max(5, Math.min(500, Number(opts.rangeM))) : (Number(collectGroups.stamina.rangeM) || 120); // seek_radius (group default)
+    const gatherRangeM = Number.isFinite(Number(opts.gatherRangeM)) ? Math.max(1, Math.min(30, Number(opts.gatherRangeM))) : (Number(collectGroups.stamina.gatherRangeM) || 6.5); // gather_range (group default)
     const settleMs = Number.isFinite(Number(opts.settleMs)) ? Math.max(100, Math.min(2000, Math.round(Number(opts.settleMs)))) : 350; // seek_settle_ms
     const standoffM = Number.isFinite(Number(opts.standoffM)) ? Math.max(0.8, Math.min(4, Number(opts.standoffM))) : 2.0; // standoff
     const teleport = opts.teleport !== false; // auto_seek teleport enabled by default
     let pool = teleport
       ? liveJobNodes(kind).filter((n) => Math.hypot(Number(n.x) - Number(playerPos.x), Number(n.z) - Number(playerPos.z)) <= rangeM)
       : inRangeJobNodes(kind, gatherRangeM);
+    if (kind === 'chop' && chopFilterIds.length) pool = pool.filter((n) => chopFilterIds.includes(Number(n.configId)));
     if (!pool.length) {
       return { ok: false, error: (teleport ? '搜索半径 ' : '附近范围 ') + (teleport ? rangeM : gatherRangeM) + 'm 内没有' + (kind === 'chop' ? '可砍的树' : '可挖的矿点') + '（当前场景共发现 ' + liveJobNodes(kind).length + ' 个）' };
     }
@@ -11780,6 +11801,73 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     return starEventState();
   };
 
+  // ---- Unified collect-group settings (Photon defaults: seek_radius 120m, gather_range/loot_range 6.5m) ----
+  const applyCollectGroupToModules = () => {
+    const st = collectGroups.stamina, ns = collectGroups.noStamina;
+    toolJob.rangeM = st.rangeM; toolJob.gatherRangeM = st.gatherRangeM; toolJob.batch990 = st.batch990;
+    autoWater.rangeM = st.rangeM; autoWater.gatherRangeM = st.gatherRangeM;
+    flowerPick.rangeM = ns.rangeM; flowerPick.gatherRangeM = ns.gatherRangeM;
+    shakeTree.rangeM = ns.rangeM; shakeTree.gatherRangeM = ns.gatherRangeM;
+    meteoriteDig.rangeM = ns.rangeM; meteoriteDig.gatherRangeM = ns.gatherRangeM;
+    shellGather.rangeM = ns.rangeM; shellGather.gatherRangeM = ns.gatherRangeM;
+    mushroomGather.rangeM = ns.rangeM; mushroomGather.gatherRangeM = ns.gatherRangeM; mushroomGather.batch990 = ns.batch990;
+    lootPickup.rangeM = ns.rangeM; lootPickup.gatherRangeM = ns.gatherRangeM; lootPickup.batch990 = ns.batch990;
+    starEvent.rangeM = ns.rangeM;
+    const starNear = Number(ns.gatherRangeM);
+    if (starNear >= 2 && starNear <= 15) starEvent.pickRangeM = starNear;
+  };
+  const collectGroupsView = () => ({
+    stamina: { ...collectGroups.stamina },
+    noStamina: { ...collectGroups.noStamina },
+  });
+  const setCollectGroupState = (group, opts = {}) => {
+    let g = null;
+    if (group === 'noStamina') g = 'noStamina';
+    if (group === 'stamina') g = 'stamina';
+    if (!g) return { ok: false, error: 'group 必须是 stamina 或 noStamina' };
+    const target = collectGroups[g];
+    if (Number.isFinite(Number(opts.rangeM))) target.rangeM = Math.max(5, Math.min(500, Number(opts.rangeM)));
+    if (Number.isFinite(Number(opts.gatherRangeM))) target.gatherRangeM = Math.max(1, Math.min(30, Number(opts.gatherRangeM)));
+    if (typeof opts.batch990 === 'boolean') target.batch990 = opts.batch990;
+    applyCollectGroupToModules();
+    stateDirty = true;
+    return { ok: true, collectGroups: collectGroupsView() };
+  };
+  const collectFilterView = () => {
+    const treeMap = new Map(), flowerMap = new Map();
+    for (const n of gatherNodes.values()) {
+      if (n.category === 'tree' && Number(n.configId) > 0) {
+        const cid = Number(n.configId);
+        if (!treeMap.has(cid)) treeMap.set(cid, { configId: cid, nameZh: nameZhOf(cid) || ('树种 #' + cid), count: 0 });
+        treeMap.get(cid).count += 1;
+      }
+      if (n.category === 'plant' && n.flower && n.flower.source === 'flower' && Number(n.configId) > 0) {
+        const cid = Number(n.configId);
+        if (!flowerMap.has(cid)) flowerMap.set(cid, { configId: cid, nameZh: nameZhOf(cid) || ('花株 #' + cid), count: 0 });
+        flowerMap.get(cid).count += 1;
+      }
+    }
+    for (const cid of chopFilterIds) if (!treeMap.has(cid)) treeMap.set(cid, { configId: cid, nameZh: nameZhOf(cid) || ('树种 #' + cid), count: 0 });
+    for (const cid of waterFilterIds) if (!flowerMap.has(cid)) flowerMap.set(cid, { configId: cid, nameZh: nameZhOf(cid) || ('花株 #' + cid), count: 0 });
+    const byCountName = (a, b) => (b.count - a.count) || a.nameZh.localeCompare(b.nameZh, 'zh');
+    return {
+      chopSelected: [...chopFilterIds],
+      waterSelected: [...waterFilterIds],
+      treeOptions: [...treeMap.values()].sort(byCountName),
+      flowerOptions: [...flowerMap.values()].sort(byCountName),
+    };
+  };
+  const setSpeciesFilterState = (kind, configIds) => {
+    const clean = Array.isArray(configIds) ? configIds.map(Number).filter((x) => Number.isFinite(x) && x > 0).map(Math.floor).slice(0, 200) : [];
+    const uniq = [...new Set(clean)];
+    if (kind === 'tree') chopFilterIds = uniq;
+    else if (kind === 'flower') waterFilterIds = uniq;
+    else return { ok: false, error: 'kind 必须是 tree 或 flower' };
+    stateDirty = true;
+    return { ok: true, collectFilter: collectFilterView() };
+  };
+  applyCollectGroupToModules();
+
   const autoTimer = setInterval(() => {
     try {
       if (stealthHide && Date.now() - stealthHideAt > 6000) {
@@ -12441,7 +12529,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         autoCapture.intervalMs = Math.max(10, Math.min(15000, Math.round(Number(intervalMs))));
       }
       if (Number.isFinite(Number(governorMs))) {
-        autoCapture.governorMs = Math.max(autoCapture.minGapMs, Math.min(autoCapture.maxGapMs, Math.round(Number(governorMs))));
+        autoCapture.governorMs = Math.max(0, Math.min(autoCapture.maxGapMs, Math.round(Number(governorMs))));
       }
       if (Number.isFinite(Number(depth))) {
         autoCapture.depth = Math.max(1, Math.min(autoCapture.maxDepth, Math.round(Number(depth))));
@@ -12715,11 +12803,16 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       return shakeTreeView();
     },
     get shakeTreeState() { return shakeTreeView(); },
+    setCollectGroup(group, opts) { return setCollectGroupState(group, opts || {}); },
+    get collectGroupsState() { return collectGroupsView(); },
+    setSpeciesFilter(kind, configIds) { return setSpeciesFilterState(kind, configIds); },
+    get collectFilterState() { return collectFilterView(); },
     get autoWaterState() {
       const now = Date.now();
       let candidates = 0;
       for (const n of gatherNodes.values()) {
         if (n.category !== 'plant' || !n.flower || n.flower.watered !== false) continue;
+        if (waterFilterIds.length && !waterFilterIds.includes(Number(n.configId))) continue;
         if ((waterFailUntil.get(n.guid) || 0) > now) continue;
         if (distanceToNode(n) <= (autoWater.rangeM || 120)) candidates += 1;
       }

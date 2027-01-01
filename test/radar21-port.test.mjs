@@ -309,7 +309,7 @@ test('page UI renders shiny label/priority and keeps sound alerts OFF by default
   vm.runInContext(scriptText, ctx);
   const api = ctx.__t;
   assert.equal(api.soundCfg.shiny, false, 'shiny sound defaults OFF');
-  assert.equal(api.soundCfg.king, false, 'king sound defaults OFF');
+  assert.equal(typeof api.soundCfg.king, 'undefined', 'king sound feature removed per user request');
   assert.equal(byId.get('soundShinyEnabled').checked, false);
   const baseState = {
     counters: { sceneId: 2 },

@@ -668,7 +668,7 @@ const PAGE = `<!doctype html>
         </div>
         <div class='row'>
           <label class='field'>起始间隔 (ms)
-            <input type='number' id='autoInterval' min='10' max='1500' step='5' value='45'>
+            <input type='number' id='autoInterval' min='0' max='1500' step='5' value='0'>
           </label>
           <label class='field'>流水线并发
             <input type='number' id='autoDepth' min='1' max='3' step='1' value='2'>
@@ -695,7 +695,6 @@ const PAGE = `<!doctype html>
         <div class='sub' id='autoCaptureState'>已关闭</div>
         <div class='row' style='flex-wrap:wrap;gap:10px;align-items:center;margin-top:6px'>
           <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='soundShinyEnabled'> <span>焕彩出现时响铃</span></label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='soundKingEnabled'> <span>金边/金品质响铃</span></label>
           <button class='btn cream' id='soundTestBtn' type='button'>试听</button>
         </div>
         <div class='sub' id='soundAlertState'>提示音默认关闭（首次快照只登记不响）</div>
@@ -723,6 +722,16 @@ const PAGE = `<!doctype html>
           <h2>需要瞬移 · 消耗体力</h2>
           <span class='sub'>自动砍树 / 自动挖矿 · 自动浇水</span>
         </div>
+      <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
+        <strong style='font-size:12px'>本组统一设定</strong>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='自动搜寻远处目标并瞬移寻址的半径（默认抄自 Photon seek_radius=120m）'>搜索半径
+          <input type='number' id='grpStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
+          <input type='number' id='grpStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
+          <input type='checkbox' id='grpStaminaBatch990' checked></label>
+        <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
+      </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
@@ -733,20 +742,13 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='chopEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>最多棵数 (0=全部)
-            <input type='number' id='chopMaxTrees' min='0' max='10000' step='1' value='0'>
-          </label>
           <label class='field'>每棵最大刀数
             <input type='number' id='chopMaxHits' min='1' max='30' step='1' value='4'>
           </label>
-          <label class='field'>搜索半径 (米)
-            <input type='number' id='chopRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
-          </label>
-          <label class='field'>就近直采 (米)
-            <input type='number' id='chopGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
-          </label>
         </div>
-        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='chopBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包木材掉落，最多 6 个）</span></label></div>
+        <details id='chopSpeciesDetails' style='margin:4px 0;font-size:12.5px'><summary style='cursor:pointer'>树种筛选（不勾=砍全部树种；勾选后只砍选中树种）<span class='sub' id='chopSpeciesCount'></span></summary>
+          <div id='chopSpeciesBox' style='max-height:140px;overflow:auto;padding:6px;background:#fffdf6;border-radius:6px;margin-top:4px'></div>
+        </details>
         <div class='sub' id='chopState'>空闲</div>
       </div>
       <div class='tool'>
@@ -765,14 +767,7 @@ const PAGE = `<!doctype html>
           <label class='field'>每处最大刀数
             <input type='number' id='mineMaxHits' min='1' max='30' step='1' value='6'>
           </label>
-          <label class='field'>搜索半径 (米)
-            <input type='number' id='mineRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
-          </label>
-          <label class='field'>就近直采 (米)
-            <input type='number' id='mineGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
-          </label>
         </div>
-        <div class='row'><label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='mineBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包矿石掉落，最多 6 个）</span></label></div>
         <div class='sub' id='mineState'>空闲</div>
       </div>
       <div class='tool'>
@@ -785,12 +780,6 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>搜索范围 (米)
-            <input type='number' id='autoWaterRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
-          </label>
-          <label class='field'>浇水半径 (米)
-            <input type='number' id='autoWaterGatherRangeM' min='1.5' max='8' step='0.5' value='4.5' style='width:64px'>
-          </label>
           <label class='field'>每轮最多
             <input type='number' id='autoWaterBatch' min='1' max='6' step='1' value='6' style='width:66px'>
           </label>
@@ -801,6 +790,9 @@ const PAGE = `<!doctype html>
         <div class='row'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
         </div>
+        <details id='waterSpeciesDetails' style='margin:4px 0;font-size:12.5px'><summary style='cursor:pointer'>花株筛选（不勾=浇全部花株；勾选后只浇选中花株）<span class='sub' id='waterSpeciesCount'></span></summary>
+          <div id='waterSpeciesBox' style='max-height:140px;overflow:auto;padding:6px;background:#fffdf6;border-radius:6px;margin-top:4px'></div>
+        </details>
         <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
       </section>
@@ -810,6 +802,16 @@ const PAGE = `<!doctype html>
           <h2>需要瞬移 · 不消耗体力</h2>
           <span class='sub'>自动摘花 · 自动摇树 · 挖陨星矿 · 贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
         </div>
+      <div class='row' style='flex-wrap:wrap;gap:10px 16px;align-items:center;padding:6px 10px;background:#f7f0df;border-radius:8px;margin:4px 0 10px;font-size:12.5px'>
+        <strong style='font-size:12px'>本组统一设定</strong>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='自动搜寻远处目标并瞬移寻址的半径（默认抄自 Photon seek_radius=120m）'>搜索半径
+          <input type='number' id='grpNoStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
+          <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
+          <input type='checkbox' id='grpNoStaminaBatch990' checked></label>
+        <span class='sub' style='font-size:11px'>（统一作用于本组分项，默认 120 / 6.5m）</span>
+      </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-island.webp' alt=''>
@@ -820,12 +822,6 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='flowerPickEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>搜索半径 (米)
-            <input type='number' id='flowerPickRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
-          </label>
-          <label class='field'>就近采集半径 (米)
-            <input type='number' id='flowerPickGatherRangeM' min='1.5' max='10' step='0.5' value='4.5' style='width:64px'>
-          </label>
         </div>
         <div class='row' style='gap:12px;flex-wrap:wrap'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='flowerPickTeleport' checked> <span>自动瞬移到花旁</span></label>
@@ -843,14 +839,8 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='shakeTreeEnabled'><span class='slider'></span></label>
         </div>
         <div class='row'>
-          <label class='field'>搜索半径 (米)
-            <input type='number' id='shakeTreeRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
-          </label>
-          <label class='field'>就近摇晃半径 (米)
-            <input type='number' id='shakeTreeGatherRangeM' min='1.5' max='10' step='0.5' value='4.5' style='width:64px'>
-          </label>
           <label class='field'>每棵摇击次数
-            <input type='number' id='shakeTreeSwings' min='1' max='10' step='1' value='5' style='width:56px'>
+            <input type='number' id='shakeTreeSwings' min='1' max='10' step='1' value='3' style='width:56px'>
           </label>
         </div>
         <div class='row' style='gap:12px;flex-wrap:wrap'>
@@ -872,12 +862,6 @@ const PAGE = `<!doctype html>
           <label class='field'>最多矿点 (0=全部)
             <input type='number' id='meteoriteMaxOres' min='0' max='10000' step='1' value='0'>
           </label>
-          <label class='field'>搜索半径 (米)
-            <input type='number' id='meteoriteRangeM' min='5' max='500' step='5' value='120' style='width:76px'>
-          </label>
-          <label class='field'>就近直采 (米)
-            <input type='number' id='meteoriteGatherRangeM' min='1' max='30' step='0.5' value='6.5' style='width:66px'>
-          </label>
         </div>
         <div class='sub' id='meteoriteState'>空闲</div>
       </div>
@@ -898,9 +882,6 @@ const PAGE = `<!doctype html>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='shellGatherCatchSea'> <span>赶海钳模式（贝壳/珊瑚仍用 943 拾取；另用钳子抓附近刷出的海岸生物，耗体力）</span>
           </label>
-          <label class='field'>作用范围 (米，最大 500)
-            <input type='number' id='shellGatherRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
-          </label>
           <label class='field'>站位距离 (米)
             <input type='number' id='shellGatherStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
           </label>
@@ -912,25 +893,21 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-automation.png' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>蘑菇与杂草</strong><span class='tool-live' id='mushroomLive'>场上蘑菇 0 · 杂草 0</span></div>
-            <span>5 种蘑菇 + 杂草（不耗体力） · 按客户端真包 992→943 采集，自动瞬移靠近</span>
+            <span>5 种蘑菇 + 杂草 · 按客户端真包 992→943 采集，自动瞬移靠近</span>
           </div>
           <label class='switch'><input type='checkbox' id='mushroomEnabled'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomIncMush' checked> <span>采蘑菇</span>
-            <input type='checkbox' id='mushroomIncWeed' checked style='margin-left:12px'> <span>采杂草（不耗体力）</span>
+            <input type='checkbox' id='mushroomIncWeed' checked style='margin-left:12px'> <span>采杂草</span>
           </label>
           <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'>
             <input type='checkbox' id='mushroomUse992' checked> <span>复刻完整交互（先 992 后 943，取消勾选则只发 943）</span>
           </label>
-          <label class='field'>作用范围 (米，最大 500)
-            <input type='number' id='mushroomRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
-          </label>
           <label class='field'>站位距离 (米)
             <input type='number' id='mushroomStandoffM' min='0.8' max='4' step='0.1' value='1.6' style='width:70px'>
           </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='mushroomBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包拾取，最多 6 个）</span></label>
         </div>
         <div class='sub' id='mushroomStateText'>已关闭</div>
       </div>
@@ -950,13 +927,6 @@ const PAGE = `<!doctype html>
           <label class='field'>掉落关键字（逗号分隔，留空全捡）
             <input type='text' id='lootFilterText' placeholder='如：碎木,原木,竹子' style='width:200px;font-size:12px'>
           </label>
-          <label class='field'>作用范围 (米)
-            <input type='number' id='lootRangeM' min='1' max='500' step='1' value='120' style='width:80px'>
-          </label>
-          <label class='field'>原地拾取半径 (米)
-            <input type='number' id='lootGatherRangeM' min='2' max='15' step='0.5' value='6.5' style='width:70px'>
-          </label>
-          <label style='display:inline-flex;align-items:center;gap:8px;font-size:13px'><input type='checkbox' id='lootBatch990' checked> <span>合并批量拾取（一个 cmd 990 打包，最多 6 个）</span></label>
         </div>
         <div class='sub' id='lootStateText'>已关闭</div>
       </div>
@@ -970,9 +940,6 @@ const PAGE = `<!doctype html>
           <label class='switch'><input type='checkbox' id='starPickDrifting'><span class='slider'></span></label>
         </div>
         <div class='row' style='flex-direction:column;align-items:flex-start;gap:6px'>
-          <label class='field' style='margin-top:4px'>搜索半径 (米，最大 500)
-            <input type='number' id='starPickRangeM' min='1' max='500' step='1' value='120' style='width:90px'>
-          </label>
         </div>
         <div class='sub' id='starDriftingStateText'>已关闭</div>
       </div>
@@ -1108,7 +1075,6 @@ const PAGE = `<!doctype html>
         <button class='btn' id='lockManualBtn' type='button'>按输入锁定</button>
       </div>
       <div class='sub' id='lockStateText' style='margin-top:8px'>尚未加载锁定清单</div>
-      <div class='row' id='lockChips' style='flex-wrap:wrap;gap:6px;margin-top:4px'></div>
     </section>
     </div>
     <div class='page-panel' id='page-daily' data-page='daily'>
@@ -1709,10 +1675,10 @@ function render(st) {
 }
 const DAILY_KEYS = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
 const SOUND_STORE_KEY = 'ptpl_sound_alert_v1';
-let soundCfg = { shiny: false, king: false };
+let soundCfg = { shiny: false };
 try {
   const savedS = localStorage.getItem(SOUND_STORE_KEY);
-  if (savedS) { const p = JSON.parse(savedS); soundCfg.shiny = p.shiny === true; soundCfg.king = p.king === true; }
+  if (savedS) { const p = JSON.parse(savedS); soundCfg.shiny = p.shiny === true; }
 } catch (e) { /* ignore storage errors */ }
 let audioCtxRef = null;
 let lastChimeAt = { shiny: 0, king: 0 };
@@ -1720,7 +1686,6 @@ function playChime(kind, forcePlay) {
   const now = Date.now();
   if (!forcePlay) {
     if (kind === 'shiny' && !soundCfg.shiny) return false;
-    if (kind === 'king' && !soundCfg.king) return false;
     if (now - lastChimeAt[kind] < 2000) return false;
   }
   lastChimeAt[kind] = now;
@@ -1751,14 +1716,12 @@ function saveSoundCfg() {
 }
 function renderSoundState() {
   if ($('soundShinyEnabled')) $('soundShinyEnabled').checked = soundCfg.shiny === true;
-  if ($('soundKingEnabled')) $('soundKingEnabled').checked = soundCfg.king === true;
   const el = $('soundAlertState');
   if (!el) return;
   const cur = el.textContent || '';
   if (cur.indexOf('刚出现') === 0) return;
   const parts = [];
   if (soundCfg.shiny) parts.push('焕彩响铃已开');
-  if (soundCfg.king) parts.push('金边/金品质响铃已开');
   el.textContent = parts.length ? ('已开启：' + parts.join(' · ')) : '提示音默认关闭（首次快照只登记不响）';
 }
 let alertSeededScene = null;
@@ -1781,9 +1744,7 @@ function checkSpawnAlerts(st) {
     if (alertSeenGuids.has(g)) continue;
     alertSeenGuids.add(g);
     const isSh = Number(c.colorId) > 0;
-    const isK = c.isFishKing === true || Number(c.rarity) >= 3;
     if (isSh && soundCfg.shiny) { bestKind = 'shiny'; bestLabel = (c.nameZh || c.name || g) + '（焕彩 · ' + (c.distance !== null && c.distance !== undefined ? Number(c.distance).toFixed(1) + 'm' : '距离未知') + '）'; }
-    else if (isK && soundCfg.king && bestKind !== 'shiny') { bestKind = 'king'; bestLabel = (c.nameZh || c.name || g) + '（' + (c.isFishKing ? '金边鱼影' : '金品质') + '）'; }
   }
   if (bestKind) {
     playChime(bestKind, false);
@@ -1883,7 +1844,6 @@ function bindNewFeatureEvents() {
   if ($('autoToolMatch')) $('autoToolMatch').addEventListener('change', () => { post('/api/auto-capture', { autoToolMatch: $('autoToolMatch').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
   if ($('autoEquipTool')) $('autoEquipTool').addEventListener('change', () => { post('/api/auto-capture', { autoEquipTool: $('autoEquipTool').checked }).catch((e) => { $('autoCaptureState').textContent = '错误：' + e.message; }); });
   if ($('soundShinyEnabled')) $('soundShinyEnabled').addEventListener('change', () => { soundCfg.shiny = $('soundShinyEnabled').checked; saveSoundCfg(); });
-  if ($('soundKingEnabled')) $('soundKingEnabled').addEventListener('change', () => { soundCfg.king = $('soundKingEnabled').checked; saveSoundCfg(); });
   if ($('soundTestBtn')) $('soundTestBtn').addEventListener('click', () => { const ok = playChime('shiny', true); if ($('soundAlertState') && !ok) $('soundAlertState').textContent = '当前环境不支持音频输出（浏览器需先点页面再播放）'; });
   if ($('cookPreviewBtn')) $('cookPreviewBtn').addEventListener('click', () => { refreshCookPreview(); });
   if ($('cookOfficialRecipe')) $('cookOfficialRecipe').addEventListener('change', () => { refreshCookPreview(); });
@@ -2287,7 +2247,6 @@ function renderChopState(j) {
   if (!$('chopState')) return;
   if ($('chopLive')) $('chopLive').textContent = '场上树木 ' + (j.treesLive || 0);
   if ($('chopEnabled') && !busyChop) $('chopEnabled').checked = j.active === true;
-  if ($('chopBatch990')) $('chopBatch990').checked = j.batch990 !== false;
   const parts = [];
   if (j.active) {
     const tName = j.target ? (j.target.nameZh || j.target.name || ('#' + j.target.guid)) : '';
@@ -2308,7 +2267,6 @@ function renderMiningState(j) {
   if (!$('mineState')) return;
   if ($('mineLive')) $('mineLive').textContent = '场上矿点 ' + (j.oresLive || 0);
   if ($('mineEnabled') && !busyMine) $('mineEnabled').checked = j.active === true;
-  if ($('mineBatch990')) $('mineBatch990').checked = j.batch990 !== false;
   const parts = [];
   if (j.active) {
     const t = j.target;
@@ -2360,8 +2318,7 @@ function renderStarEvents(s) {
     if ($('starCatchFlying')) $('starCatchFlying').checked = flyingOn;
     if ($('starPickDrifting')) $('starPickDrifting').checked = pickOn;
     if ($('starCatchRangeM') && s.catchRangeM !== undefined) $('starCatchRangeM').value = String(s.catchRangeM);
-    if ($('starPickRangeM') && s.rangeM !== undefined) $('starPickRangeM').value = String(s.rangeM);
-  }
+    }
   if ($('starFlyingLive')) $('starFlyingLive').textContent = '场上飞流星 ' + (s.flyingStarsLive || 0);
   if ($('starDriftingLive')) $('starDriftingLive').textContent = '场上漂流星 ' + (s.driftingStarsLive || 0);
   const fparts = [];
@@ -2388,8 +2345,7 @@ function renderShellGather(s) {
     $('shellGatherShells').checked = s.includeShells !== false;
     $('shellGatherCorals').checked = s.includeCorals !== false;
     $('shellGatherCatchSea').checked = s.catchSea === true;
-    if (s.rangeM !== undefined) $('shellGatherRangeM').value = String(s.rangeM);
-    if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
+      if (s.standoffM !== undefined) $('shellGatherStandoffM').value = String(s.standoffM);
   }
   if ($('shellLive')) $('shellLive').textContent = '场上贝壳 ' + (s.shellsLive || 0) + ' · 珊瑚 ' + (s.coralsLive || 0) + ' · 海岸生物 ' + (s.seaLive || 0);
   const parts = [];
@@ -2431,9 +2387,7 @@ function renderMushroom(s) {
     $('mushroomIncMush').checked = s.includeMushrooms !== false;
     $('mushroomIncWeed').checked = s.includeWeeds !== false;
     $('mushroomUse992').checked = s.use992Prefix !== false;
-    if ($('mushroomBatch990')) $('mushroomBatch990').checked = s.batch990 !== false;
-    if (s.rangeM !== undefined) $('mushroomRangeM').value = String(s.rangeM);
-    if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
+      if (s.standoffM !== undefined) $('mushroomStandoffM').value = String(s.standoffM);
   }
   if ($('mushroomLive')) $('mushroomLive').textContent = '场上蘑菇 ' + (s.mushroomsLive || 0) + ' · 杂草 ' + (s.weedsLive || 0);
   const parts = [];
@@ -2449,11 +2403,8 @@ function renderLootPickup(s) {
   if (!busyLoot) {
     $('lootEnabled').checked = s.enabled === true;
     $('lootIgnoreDropped').checked = s.ignoreDropped !== false;
-    if ($('lootBatch990')) $('lootBatch990').checked = s.batch990 !== false;
     if (document.activeElement !== $('lootFilterText')) $('lootFilterText').value = s.filterText || '';
-    if (s.rangeM !== undefined) $('lootRangeM').value = String(s.rangeM);
-    if (s.gatherRangeM !== undefined) $('lootGatherRangeM').value = String(s.gatherRangeM);
-  }
+      }
   if ($('lootLive')) $('lootLive').textContent = '场上掉落 ' + (s.dropsLive || 0);
   const parts = [];
   parts.push(s.enabled ? '已开启' : '已关闭');
@@ -2551,7 +2502,7 @@ function renderAuto(st) {
     if ($('autoToolMatch')) $('autoToolMatch').checked = ac.autoToolMatch !== false;
     if ($('autoEquipTool')) $('autoEquipTool').checked = ac.autoEquipTool === true;
     if (ac.priority && $('autoPriority')) $('autoPriority').value = ac.priority;
-    if (ac.governorMs) $('autoInterval').value = String(ac.governorMs);
+    if ($('autoInterval') && ac.governorMs !== undefined && ac.governorMs !== null) $('autoInterval').value = String(ac.governorMs);
     if (ac.depth) $('autoDepth').value = String(ac.depth);
   }
   const positioned = Array.isArray(st.creatures) ? st.creatures.filter((c) => c.x !== null && c.z !== null).length : 0;
@@ -2578,9 +2529,7 @@ function renderAuto(st) {
   const aw = st.autoWater || {};
   if (!busyWater) {
     if ($('autoWater')) $('autoWater').checked = aw.enabled === true;
-    if ($('autoWaterRangeM') && aw.rangeM !== undefined) $('autoWaterRangeM').value = String(aw.rangeM);
-    if ($('autoWaterGatherRangeM') && aw.gatherRangeM !== undefined) $('autoWaterGatherRangeM').value = String(aw.gatherRangeM);
-    if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
+        if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
@@ -2594,6 +2543,7 @@ function renderAuto(st) {
   if (aw.lastError) awTxt += ' · ' + escHtml(zhMsg(aw.lastError));
   setHtmlIfChanged($('autoWaterState'), awTxt);
   renderFlowerPickShake(st);
+  renderCollectUnified(st);
   const ar = st.autoRefresh || {};
   if (!busyRefresh) {
     $('autoRefresh').checked = ar.enabled === true;
@@ -2916,7 +2866,7 @@ $('autoCapture').addEventListener('change', async (ev) => {
   try {
     const data = await post('/api/auto-capture', {
       enabled: ev.target.checked,
-      governorMs: Number($('autoInterval').value) || 45,
+      governorMs: Number($('autoInterval').value) || 0,
       depth: Number($('autoDepth').value) || 2,
     });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
@@ -2927,7 +2877,7 @@ $('autoInterval').addEventListener('change', async () => {
   if (busyCapture) return;
   busyCapture = true;
   try {
-    const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, governorMs: Number($('autoInterval').value) || 45 });
+    const data = await post('/api/auto-capture', { enabled: $('autoCapture').checked, governorMs: Number($('autoInterval').value) || 0 });
     if (lastState && data && data.autoCapture) lastState.autoCapture = data.autoCapture;
   } catch (e) { $('autoCaptureState').textContent = '错误：' + e.message; }
   busyCapture = false;
@@ -2956,7 +2906,7 @@ $('autoSkipCommon').addEventListener('change', async (ev) => {
   try {
     const data = await post('/api/auto-capture', {
       enabled: $('autoCapture').checked,
-      governorMs: Number($('autoInterval').value) || 45,
+      governorMs: Number($('autoInterval').value) || 0,
       depth: Number($('autoDepth').value) || 2,
       skipCommon: ev.target.checked,
     });
@@ -2979,10 +2929,7 @@ async function saveChopToggle(ev) {
   try {
     if (ev.target.checked) {
       const data = await post('/api/chop/all', {
-        max_trees: Number($('chopMaxTrees').value) || 0,
         max_hits: Number($('chopMaxHits').value) || 4,
-        rangeM: Number($('chopRangeM').value) || 120,
-        gatherRangeM: Number($('chopGatherRangeM').value) || 6.5,
         teleport: true,
       });
       if (data && data.cancelled) { $('chopEnabled').checked = false; busyChop = false; return; }
@@ -3006,8 +2953,6 @@ async function saveMineToggle(ev) {
       const data = await post('/api/mining/all', {
         max_ores: Number($('mineMaxOres').value) || 0,
         max_hits: Number($('mineMaxHits').value) || 6,
-        rangeM: Number($('mineRangeM').value) || 120,
-        gatherRangeM: Number($('mineGatherRangeM').value) || 6.5,
         teleport: true,
       });
       if (data && data.cancelled) { $('mineEnabled').checked = false; busyMine = false; return; }
@@ -3025,12 +2970,8 @@ async function saveMineToggle(ev) {
 $('mineEnabled').addEventListener('change', saveMineToggle);
 async function saveToolBatch990(sourceEl) {
   const val = sourceEl.checked !== false;
-  if ($('chopBatch990')) $('chopBatch990').checked = val;
-  if ($('mineBatch990')) $('mineBatch990').checked = val;
   try { await post('/api/tool-batch990', { batch990: val }); } catch (e) { /* ignore */ }
 }
-if ($('chopBatch990')) $('chopBatch990').addEventListener('change', (e) => saveToolBatch990(e.target));
-if ($('mineBatch990')) $('mineBatch990').addEventListener('change', (e) => saveToolBatch990(e.target));
 async function saveMeteoriteToggle(ev) {
   if (busyMeteorite) return;
   busyMeteorite = true;
@@ -3038,8 +2979,6 @@ async function saveMeteoriteToggle(ev) {
     if (ev.target.checked) {
       const data = await post('/api/meteorite/all', {
         max_ores: Number($('meteoriteMaxOres').value) || 0,
-        rangeM: Number($('meteoriteRangeM').value) || 120,
-        gatherRangeM: Number($('meteoriteGatherRangeM').value) || 6.5,
         teleport: true,
       });
       if (data && data.cancelled) { $('meteoriteEnabled').checked = false; busyMeteorite = false; return; }
@@ -3072,7 +3011,7 @@ $('starPickDrifting').addEventListener('change', async (ev) => {
   if (busyStarEvents) return;
   busyStarEvents = true;
   try {
-    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: true, rangeM: Number($('starPickRangeM').value) || 120 });
+    const data = await post('/api/star-events', { pickDriftingStar: ev.target.checked, pickTeleport: true });
     if (data && data.cancelled) { $('starPickDrifting').checked = false; busyStarEvents = false; return; }
     if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
   } catch (e) {
@@ -3090,15 +3029,6 @@ $('starCatchRangeM').addEventListener('change', async () => {
   } catch (e) { $('starFlyingStateText').textContent = '错误：' + e.message; }
   busyStarEvents = false;
 });
-$('starPickRangeM').addEventListener('change', async () => {
-  if (busyStarEvents) return;
-  busyStarEvents = true;
-  try {
-    const data = await post('/api/star-events', { rangeM: Number($('starPickRangeM').value) || 120 });
-    if (lastState && data.starEvents) { lastState.starEvents = data.starEvents; renderStarEvents(data.starEvents); }
-  } catch (e) { $('starDriftingStateText').textContent = '错误：' + e.message; }
-  busyStarEvents = false;
-});
 
 async function saveShellGather() {
   if (busyShellGather) return;
@@ -3110,7 +3040,6 @@ async function saveShellGather() {
       includeCorals: $('shellGatherCorals').checked,
       teleport: true,
       catchSea: $('shellGatherCatchSea').checked,
-      rangeM: Number($('shellGatherRangeM').value) || 120,
       standoffM: Number($('shellGatherStandoffM').value) || 1.6,
     });
     if (data && data.cancelled) { $('shellGatherEnabled').checked = false; busyShellGather = false; return; }
@@ -3118,7 +3047,7 @@ async function saveShellGather() {
   } catch (e) { $('shellGatherStateText').textContent = '错误：' + e.message; }
   busyShellGather = false;
 }
-for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherRangeM', 'shellGatherStandoffM']) {
+for (const id of ['shellGatherEnabled', 'shellGatherShells', 'shellGatherCorals', 'shellGatherCatchSea', 'shellGatherStandoffM']) {
   $(id).addEventListener('change', saveShellGather);
 }
 async function saveSnowdrift() {
@@ -3149,8 +3078,6 @@ async function saveMushroom() {
       includeWeeds: $('mushroomIncWeed').checked,
       teleport: true,
       use992Prefix: $('mushroomUse992').checked,
-      batch990: $('mushroomBatch990') ? $('mushroomBatch990').checked !== false : true,
-      rangeM: Number($('mushroomRangeM').value) || 120,
       standoffM: Number($('mushroomStandoffM').value) || 1.6,
     });
     if (data && data.cancelled) { $('mushroomEnabled').checked = false; busyMushroom = false; return; }
@@ -3158,7 +3085,7 @@ async function saveMushroom() {
   } catch (e) { $('mushroomStateText').textContent = '错误：' + e.message; }
   busyMushroom = false;
 }
-for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomBatch990', 'mushroomRangeM', 'mushroomStandoffM']) {
+for (const id of ['mushroomEnabled', 'mushroomIncMush', 'mushroomIncWeed', 'mushroomUse992', 'mushroomStandoffM']) {
   $(id).addEventListener('change', saveMushroom);
 }
 async function saveLootPickup() {
@@ -3169,17 +3096,14 @@ async function saveLootPickup() {
       enabled: $('lootEnabled').checked,
       teleport: true,
       ignoreDropped: $('lootIgnoreDropped').checked,
-      batch990: $('lootBatch990') ? $('lootBatch990').checked !== false : true,
       filterText: $('lootFilterText').value,
-      rangeM: Number($('lootRangeM').value) || 120,
-      gatherRangeM: Number($('lootGatherRangeM').value) || 6.5,
     });
     if (data && data.cancelled) { $('lootEnabled').checked = false; busyLoot = false; return; }
     if (lastState && data.lootPickup) { lastState.lootPickup = data.lootPickup; renderLootPickup(data.lootPickup); }
   } catch (e) { $('lootStateText').textContent = '错误：' + e.message; }
   busyLoot = false;
 }
-for (const id of ['lootEnabled', 'lootIgnoreDropped', 'lootFilterText', 'lootBatch990', 'lootRangeM', 'lootGatherRangeM']) {
+for (const id of ['lootEnabled', 'lootIgnoreDropped', 'lootFilterText']) {
   $(id).addEventListener('change', saveLootPickup);
 }
 
@@ -3347,9 +3271,7 @@ function renderFlowerPickShake(st) {
     if ($('flowerPickEnabled')) $('flowerPickEnabled').checked = fp.enabled === true;
     if ($('flowerPickTeleport')) $('flowerPickTeleport').checked = fp.teleport !== false;
     if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').checked = fp.skipHybrid !== false;
-    if ($('flowerPickRangeM') && fp.rangeM !== undefined) $('flowerPickRangeM').value = String(fp.rangeM);
-    if ($('flowerPickGatherRangeM') && fp.gatherRangeM !== undefined) $('flowerPickGatherRangeM').value = String(fp.gatherRangeM);
-  }
+      }
   if ($('flowerPickLive')) $('flowerPickLive').textContent = '可摘花 ' + (fp.candidates || 0);
   let ft = fp.enabled ? '已开启' : '已关闭';
   if (fp.picked) ft += ' · 已摘 ' + fp.picked + ' 朵';
@@ -3363,9 +3285,7 @@ function renderFlowerPickShake(st) {
     if ($('shakeTreeEnabled')) $('shakeTreeEnabled').checked = sk.enabled === true;
     if ($('shakeTreeTeleport')) $('shakeTreeTeleport').checked = sk.teleport !== false;
     if ($('shakeTreePickDrops')) $('shakeTreePickDrops').checked = sk.pickDrops !== false;
-    if ($('shakeTreeRangeM') && sk.rangeM !== undefined) $('shakeTreeRangeM').value = String(sk.rangeM);
-    if ($('shakeTreeGatherRangeM') && sk.gatherRangeM !== undefined) $('shakeTreeGatherRangeM').value = String(sk.gatherRangeM);
-    if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
+        if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
   }
   if ($('shakeTreeLive')) $('shakeTreeLive').textContent = '可摇果树 ' + (sk.candidates || 0) + ' · 已摇 ' + (sk.shakes || sk.swingsSent || 0) + ' 击';
   let stx = sk.enabled ? '已开启' : '已关闭';
@@ -3385,8 +3305,6 @@ async function saveFlowerPick() {
       enabled: $('flowerPickEnabled').checked === true,
       teleport: $('flowerPickTeleport') ? $('flowerPickTeleport').checked !== false : true,
       skipHybrid: $('flowerPickSkipHybrid') ? $('flowerPickSkipHybrid').checked !== false : true,
-      rangeM: Number($('flowerPickRangeM').value) || 120,
-      gatherRangeM: Number($('flowerPickGatherRangeM').value) || 4.5,
     };
     const data = await post('/api/flower-pick', body);
     if (lastState && data && data.flowerPick) lastState.flowerPick = data.flowerPick;
@@ -3401,14 +3319,95 @@ async function saveShakeTree() {
       enabled: $('shakeTreeEnabled').checked === true,
       teleport: $('shakeTreeTeleport') ? $('shakeTreeTeleport').checked !== false : true,
       pickDrops: $('shakeTreePickDrops') ? $('shakeTreePickDrops').checked !== false : true,
-      rangeM: Number($('shakeTreeRangeM').value) || 120,
-      gatherRangeM: Number($('shakeTreeGatherRangeM').value) || 4.5,
       swings: Math.max(1, Math.min(10, Number($('shakeTreeSwings').value) || 5)),
     };
     const data = await post('/api/shake-tree', body);
     if (lastState && data && data.shakeTree) lastState.shakeTree = data.shakeTree;
   } catch (e) { if ($('shakeTreeStateText')) $('shakeTreeStateText').textContent = '错误：' + e.message; }
   busyShake = false;
+}
+
+const grpBusy = { stamina: false, noStamina: false };
+const speciesRowRefs = { tree: [], flower: [] };
+function grpIds(gk) { return gk === 'stamina' ? ['grpStaminaRangeM', 'grpStaminaNearM', 'grpStaminaBatch990'] : ['grpNoStaminaRangeM', 'grpNoStaminaNearM', 'grpNoStaminaBatch990']; }
+async function saveCollectGroup(gk) {
+  if (grpBusy[gk]) return;
+  const ids = grpIds(gk);
+  const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]);
+  if (!elR || !elN || !elB) return;
+  grpBusy[gk] = true;
+  try {
+    const r = await post('/api/collect-group', {
+      group: gk,
+      rangeM: Number(elR.value) || 120,
+      gatherRangeM: Number(elN.value) || 6.5,
+      batch990: elB.checked === true,
+    });
+    if (r && r.collectGroups && lastState) lastState.collectGroups = r.collectGroups;
+  } catch { /* ignore transient post error; next poll restores */ }
+  grpBusy[gk] = false;
+}
+function initCollectUnifiedBar() {
+  for (const gk of ['stamina', 'noStamina']) {
+    for (const id of grpIds(gk)) { const el = $(id); if (el && el.addEventListener) el.addEventListener('change', () => saveCollectGroup(gk)); }
+  }
+}
+function renderSpeciesFilterBox(boxId, opts, selectedArr, kind, countId) {
+  const box = $(boxId);
+  if (!box) return;
+  const sel = Array.isArray(selectedArr) ? selectedArr : [];
+  const cntEl = $(countId);
+  if (cntEl) {
+    const txt = sel.length ? ('（已选 ' + sel.length + ' 种）') : '（当前全部）';
+    if (cntEl.textContent !== txt) cntEl.textContent = txt;
+  }
+  const sig = JSON.stringify([opts.map((o) => [o.configId, o.count, o.nameZh]), sel]);
+  if (box._sig === sig) return;
+  box._sig = sig;
+  box.innerHTML = '';
+  const refs = [];
+  for (const o of opts) {
+    const lb = document.createElement('label');
+    lb.style.cssText = 'display:inline-flex;align-items:center;gap:4px;margin:2px 10px 2px 0;font-size:12px';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = sel.includes(Number(o.configId));
+    const sp = document.createElement('span');
+    sp.textContent = (o.nameZh || String(o.configId)) + (o.count ? ' (' + o.count + ')' : '');
+    lb.appendChild(cb); lb.appendChild(sp);
+    box.appendChild(lb);
+    refs.push({ cb, configId: Number(o.configId) });
+  }
+  if (!opts.length) {
+    const empty = document.createElement('span');
+    empty.textContent = kind === 'tree' ? '当前场景暂未收录树种（走动或切场景加载后自动出现）' : '当前场景暂未收录花株（走动或切场景加载后自动出现）';
+    box.appendChild(empty);
+  }
+  speciesRowRefs[kind] = refs;
+  for (const item of refs) {
+    item.cb.addEventListener('change', async () => {
+      const ids = speciesRowRefs[kind].filter((x) => x.cb.checked).map((x) => x.configId);
+      try {
+        const r = await post('/api/species-filter', { kind, configIds: ids });
+        if (r && r.collectFilter && lastState) lastState.collectFilter = r.collectFilter;
+      } catch { /* ignore transient */ }
+    });
+  }
+}
+function renderCollectUnified(st) {
+  const cg = (st && st.collectGroups) || {};
+  for (const gk of ['stamina', 'noStamina']) {
+    const cfg = cg[gk];
+    if (!cfg || grpBusy[gk]) continue;
+    const ids = grpIds(gk);
+    const elR = $(ids[0]), elN = $(ids[1]), elB = $(ids[2]);
+    if (elR && document.activeElement !== elR && cfg.rangeM !== undefined) elR.value = String(cfg.rangeM);
+    if (elN && document.activeElement !== elN && cfg.gatherRangeM !== undefined) elN.value = String(cfg.gatherRangeM);
+    if (elB && document.activeElement !== elB) elB.checked = cfg.batch990 !== false;
+  }
+  const cf = (st && st.collectFilter) || {};
+  renderSpeciesFilterBox('chopSpeciesBox', cf.treeOptions || [], cf.chopSelected || [], 'tree', 'chopSpeciesCount');
+  renderSpeciesFilterBox('waterSpeciesBox', cf.flowerOptions || [], cf.waterSelected || [], 'flower', 'waterSpeciesCount');
 }
 
 async function saveAutoWater() {
@@ -3418,8 +3417,6 @@ async function saveAutoWater() {
     const data = await post('/api/auto-water', {
       enabled: $('autoWater').checked,
       teleport: $('autoWaterTeleport') ? $('autoWaterTeleport').checked !== false : true,
-      rangeM: Number($('autoWaterRangeM').value) || 120,
-      gatherRangeM: Number($('autoWaterGatherRangeM') && $('autoWaterGatherRangeM').value) || 4.5,
       batch: Math.min(6, Number($('autoWaterBatch').value) || 6),
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
@@ -3428,21 +3425,15 @@ async function saveAutoWater() {
   busyWater = false;
 }
 if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
-if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
-if ($('autoWaterGatherRangeM')) $('autoWaterGatherRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterTeleport')) $('autoWaterTeleport').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
 if ($('flowerPickEnabled')) $('flowerPickEnabled').addEventListener('change', saveFlowerPick);
 if ($('flowerPickTeleport')) $('flowerPickTeleport').addEventListener('change', saveFlowerPick);
 if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').addEventListener('change', saveFlowerPick);
-if ($('flowerPickRangeM')) $('flowerPickRangeM').addEventListener('change', saveFlowerPick);
-if ($('flowerPickGatherRangeM')) $('flowerPickGatherRangeM').addEventListener('change', saveFlowerPick);
 if ($('shakeTreeEnabled')) $('shakeTreeEnabled').addEventListener('change', saveShakeTree);
 if ($('shakeTreeTeleport')) $('shakeTreeTeleport').addEventListener('change', saveShakeTree);
 if ($('shakeTreePickDrops')) $('shakeTreePickDrops').addEventListener('change', saveShakeTree);
-if ($('shakeTreeRangeM')) $('shakeTreeRangeM').addEventListener('change', saveShakeTree);
-if ($('shakeTreeGatherRangeM')) $('shakeTreeGatherRangeM').addEventListener('change', saveShakeTree);
 if ($('shakeTreeSwings')) $('shakeTreeSwings').addEventListener('change', saveShakeTree);
 let lastAutoCookOptSig = '';
 function syncAutoCookRecipeSelect(ak) {
@@ -4446,6 +4437,7 @@ globalThis.__radarMapTest = { radarOffsetToScreen, radarScreenToOffset, radarAxe
 
 bindNewFeatureEvents();
 initRealTeleportCard();
+initCollectUnifiedBar();
 bindLockProtectionEvents();
 renderSoundState();
 loadOfficialCookRecipes();
@@ -4572,6 +4564,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         multiGuard: relay.multiGuardState || {},
         autoGather: relay.autoGatherState || { enabled: false, learnedCategories: [], log: [] },
         autoWater: decoder?.autoWaterState || {},
+      collectGroups: decoder?.collectGroupsState || null,
+      collectFilter: decoder?.collectFilterState || null,
       flowerPick: decoder?.flowerPickState || {},
       shakeTree: decoder?.shakeTreeState || {},
         autoEat: decoder?.autoEatState || {},
@@ -5036,6 +5030,21 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const state = relay.setShakeTree ? relay.setShakeTree(body) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { shakeTree: state });
+      return;
+    }
+    if (url.pathname === '/api/collect-group' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const group = body.group === 'noStamina' ? 'noStamina' : (body.group === 'stamina' ? 'stamina' : '');
+      if (!group) throw badRequest('group 必须是 stamina 或 noStamina');
+      const r = relay.setCollectGroup ? relay.setCollectGroup(group, body) : { ok: false, error: 'decoder not ready' };
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '设置失败' });
+      return;
+    }
+    if (url.pathname === '/api/species-filter' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!Array.isArray(body.configIds)) throw badRequest('configIds 必须是数组');
+      const r = relay.setSpeciesFilter ? relay.setSpeciesFilter(String(body.kind || ''), body.configIds) : { ok: false, error: 'decoder not ready' };
+      json(r && r.ok !== false ? 200 : 400, r || { ok: false, error: '筛选失败' });
       return;
     }
     if (url.pathname === '/api/auto-water' && req.method === 'POST') {

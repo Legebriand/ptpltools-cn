@@ -1,0 +1,112 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHarness } from './helpers.mjs';
+import { createPage } from '../server/src/page.js';
+import { pbVarint, pbMessage } from '../server/src/proto-build.js';
+
+const treeEnt = (guid, cfg, x, z) => Buffer.concat([
+  pbVarint(1, guid), pbVarint(2, 1), pbVarint(3, cfg),
+  pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])]),
+]);
+const flowerEnt = (guid, cfg, x, z) => Buffer.concat([
+  pbVarint(1, guid), pbVarint(2, 27), pbVarint(3, cfg),
+  pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])]),
+  pbMessage(64, [pbVarint(1, 0), pbVarint(2, 0)]),
+]);
+const mkH = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'collect-unify-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateFile = path.join(dir, 's.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId: 2, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 } }));
+  return { h: createHarness(t, { stateFile }), stateFile };
+};
+
+test('group defaults follow Photon (120m / 6.5m, batch990 on) and propagate atomically to sub modules; shake default swings=3; autoCapture initial governorMs=0', (t) => {
+  const { h, stateFile } = mkH(t);
+  const cg = h.dec.collectGroupsState;
+  assert.equal(cg.stamina.rangeM, 120); assert.equal(cg.stamina.gatherRangeM, 6.5); assert.equal(cg.stamina.batch990, true);
+  assert.equal(cg.noStamina.rangeM, 120); assert.equal(cg.noStamina.gatherRangeM, 6.5);
+  assert.equal(h.dec.autoWaterState.gatherRangeM, 6.5, 'water near radius synced to Photon 6.5');
+  assert.equal(h.dec.shakeTreeState.gatherRangeM, 6.5);
+  assert.equal(h.dec.shakeTreeState.swings, 3, 'shakeTree default swings is 3');
+  assert.equal(h.dec.autoCaptureState.governorMs, 0, 'autoCapture initial interval governorMs is 0');
+  assert.equal(h.dec.setAutoCapture({ governorMs: 0 }).governorMs, 0, 'user can set interval 0 explicitly');
+
+  const r = h.dec.setCollectGroup('noStamina', { rangeM: 90, gatherRangeM: 5, batch990: false });
+  assert.equal(r.ok, true);
+  assert.equal(h.dec.flowerPickState.rangeM, 90); assert.equal(h.dec.flowerPickState.gatherRangeM, 5);
+  assert.equal(h.dec.shakeTreeState.rangeM, 90); assert.equal(h.dec.mushroomGatherState.batch990, false);
+  assert.equal(h.dec.lootPickupState.batch990, false); assert.equal(h.dec.lootPickupState.rangeM, 90);
+  const r2 = h.dec.setCollectGroup('stamina', { rangeM: 80, gatherRangeM: 4, batch990: false });
+  assert.equal(r2.ok, true);
+  assert.equal(h.dec.autoWaterState.rangeM, 80); assert.equal(h.dec.autoWaterState.gatherRangeM, 4);
+  assert.equal(h.dec.autoChopState.batch990, false, 'toolJob batch990 follows stamina group setting');
+
+  h.dec.flush();
+  const disk = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.equal(disk.collectGroups.noStamina.rangeM, 90, 'group settings persisted to state-cache.json');
+});
+
+test('chop species filter restricts targets when selected and chops all by default (no max count cap)', (t) => {
+  const { h } = mkH(t);
+  h.s2c(5018, Buffer.concat([pbMessage(1, [treeEnt(8001, 50295, 2, 0)]), pbMessage(1, [treeEnt(8002, 50135, 4, 0)])]));
+  const cf0 = h.dec.collectFilterState;
+  assert.equal(cf0.treeOptions.length, 2, 'species list lists both tree species');
+  assert.equal(h.dec.setSpeciesFilter('tree', [50295]).collectFilter.chopSelected.length, 1);
+  const r1 = h.dec.startChopJob({ teleport: false, gatherRangeM: 20, maxHits: 1 });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  const n1 = Number(h.dec.autoChopState.planned || h.dec.autoChopState.targetsTotal || 0);
+  assert.equal(n1, 1, 'selected species filter restricts chop to 1 target tree');
+  h.dec.stopChopJob();
+  h.dec.setSpeciesFilter('tree', []);
+  const r2 = h.dec.startChopJob({ teleport: false, gatherRangeM: 20, maxHits: 1 });
+  assert.equal(r2.ok, true, JSON.stringify(r2));
+  const n2 = Number(h.dec.autoChopState.planned || h.dec.autoChopState.targetsTotal || 0);
+  assert.equal(n2, 2, 'empty species filter defaults to chopping ALL trees');
+  h.dec.stopChopJob();
+});
+
+test('water flower species filter narrows watering candidates to selected flower configIds', (t) => {
+  const { h } = mkH(t);
+  h.s2c(5018, Buffer.concat([pbMessage(1, [flowerEnt(9101, 50195, 1, 1)]), pbMessage(1, [flowerEnt(9102, 50197, 2, 0)])]));
+  assert.equal(h.dec.autoWaterState.candidates, 2, '2 unwatered flower candidates with empty filter');
+  h.dec.setSpeciesFilter('flower', [50195]);
+  assert.equal(h.dec.autoWaterState.candidates, 1, 'flower filter narrows candidates to selected configId');
+  h.dec.setSpeciesFilter('flower', []);
+  assert.equal(h.dec.autoWaterState.candidates, 2);
+});
+
+test('HTTP routes and HTML reflect group bars, removed items and compact labels', async (t) => {
+  const { h } = mkH(t);
+  const page = await createPage({
+    relay: {
+      counters: {}, fastTravelState: { points: [] },
+      setCollectGroup: (g, o) => h.dec.setCollectGroup(g, o),
+      setSpeciesFilter: (k, ids) => h.dec.setSpeciesFilter(k, ids),
+    },
+    decoder: h.dec, host: '127.0.0.1', port: 0,
+  });
+  t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
+  const base = 'http://127.0.0.1:' + page.port;
+  const html = await (await fetch(base + '/')).text();
+  for (const gone of ['chopMaxTrees', 'chopRangeM', 'chopBatch990', 'mineRangeM', 'mineBatch990', 'autoWaterRangeM', 'flowerPickRangeM', 'shakeTreeRangeM', 'mushroomBatch990', 'lootBatch990', 'starPickRangeM', 'soundKingEnabled']) {
+    assert.equal(html.includes(gone), false, 'removed element absent from page: ' + gone);
+  }
+  assert.ok(html.includes('id=' + String.fromCharCode(39) + 'grpStaminaRangeM' + String.fromCharCode(39)), 'stamina group bar present');
+  assert.ok(html.includes('原地作业半径') && html.includes('本组统一设定'), 'unified group labels present');
+  assert.ok(html.includes("id='chopSpeciesDetails'") && html.includes("id='waterSpeciesDetails'"), 'species selector details present');
+  assert.ok(html.includes('id=\'shakeTreeSwings\' min=\'1\' max=\'10\' step=\'1\' value=\'3\''), 'shake swings default 3 in HTML');
+  assert.ok(!html.includes('采杂草（不耗体力）') && html.includes('<span>采杂草</span>'), 'weed label without redundant stamina words');
+  assert.ok(html.includes('id=\'autoInterval\' min=\'0\' max=\'1500\' step=\'5\' value=\'0\''), 'auto capture interval default 0 in HTML');
+
+  const r = await fetch(base + '/api/collect-group', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ group: 'stamina', rangeM: 66, gatherRangeM: 3 }) });
+  assert.equal(r.status, 200);
+  const rj = await r.json();
+  assert.equal(rj.collectGroups.stamina.rangeM, 66);
+  const r2 = await fetch(base + '/api/species-filter', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ kind: 'flower', configIds: [50195] }) });
+  assert.equal(r2.status, 200);
+  assert.deepEqual((await r2.json()).collectFilter.chopSelected, []);
+});
