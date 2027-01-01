@@ -780,7 +780,7 @@ const PAGE = `<!doctype html>
           <img src='/ui/app-island.webp' alt=''>
           <div class='tool-title'>
             <div class='tool-title-row'><strong>自动浇水</strong><span class='tool-live' id='autoWaterLive'>可浇水 0</span></div>
-            <span>绑定自动瞬移到花旁批量浇水；可勾选同时自动摘花（地形小簇合并最多 9 朵）；浇完空闲回原位</span>
+            <span>绑定自动瞬移到花旁批量浇水，浇完空闲回原位；自动摘花已拆到下方「需要瞬移 · 不消耗体力」独立卡（不耗体力）</span>
           </div>
           <label class='switch'><input type='checkbox' id='autoWater'><span class='slider'></span></label>
         </div>
@@ -801,10 +801,6 @@ const PAGE = `<!doctype html>
         <div class='row'>
           <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterTeleport' checked> <span>自动瞬移到花旁</span></label>
         </div>
-        <div class='row' style='gap:12px;flex-wrap:wrap'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterPick'> <span>自动摘花（随本卡开关一起执行）</span></label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoWaterPickSkipHybrid' checked> <span>不摘杂交花（蓝色、紫色、金色品质）</span></label>
-        </div>
         <div class='sub' id='autoWaterState'>已关闭</div>
       </div>
       </section>
@@ -812,8 +808,57 @@ const PAGE = `<!doctype html>
         <div class='card-head'>
           <img src='/ui/app-island.webp' alt=''>
           <h2>需要瞬移 · 不消耗体力</h2>
-          <span class='sub'>挖陨星矿 · 贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
+          <span class='sub'>自动摘花 · 自动摇树 · 挖陨星矿 · 贝壳与珊瑚 · 蘑菇与杂草 · 杂项掉落 · 拾取漂流星</span>
         </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-island.webp' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动摘花</strong><span class='tool-live' id='flowerPickLive'>可摘花 0</span></div>
+            <span>独立功能（已从自动浇水拆出）· 不耗体力：2614+992 花交互 → 单发 125 / 小簇 990 拾取，按 987 确认；自动瞬移并还原原位</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='flowerPickEnabled'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>搜索半径 (米)
+            <input type='number' id='flowerPickRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
+          </label>
+          <label class='field'>就近采集半径 (米)
+            <input type='number' id='flowerPickGatherRangeM' min='1.5' max='10' step='0.5' value='4.5' style='width:64px'>
+          </label>
+        </div>
+        <div class='row' style='gap:12px;flex-wrap:wrap'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='flowerPickTeleport' checked> <span>自动瞬移到花旁</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='flowerPickSkipHybrid' checked> <span>不摘杂交花（蓝/紫/金品质）</span></label>
+        </div>
+        <div class='sub' id='flowerPickStateText'>已关闭</div>
+      </div>
+      <div class='tool'>
+        <div class='tool-head'>
+          <img src='/ui/app-automation.png' alt=''>
+          <div class='tool-title'>
+            <div class='tool-title-row'><strong>自动摇树</strong><span class='tool-live' id='shakeTreeLive'>可摇果树 0</span></div>
+            <span>参考 Photon 摇果树：优先只摇有果实的树（tree_info 可摇落物 &gt; 0）· 992(tag 1017968191) + 125(f11=3) 摇晃产果，不耗体力</span>
+          </div>
+          <label class='switch'><input type='checkbox' id='shakeTreeEnabled'><span class='slider'></span></label>
+        </div>
+        <div class='row'>
+          <label class='field'>搜索半径 (米)
+            <input type='number' id='shakeTreeRangeM' min='1' max='300' step='1' value='120' style='width:70px'>
+          </label>
+          <label class='field'>就近摇晃半径 (米)
+            <input type='number' id='shakeTreeGatherRangeM' min='1.5' max='10' step='0.5' value='4.5' style='width:64px'>
+          </label>
+          <label class='field'>每棵摇击次数
+            <input type='number' id='shakeTreeSwings' min='1' max='10' step='1' value='5' style='width:56px'>
+          </label>
+        </div>
+        <div class='row' style='gap:12px;flex-wrap:wrap'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='shakeTreeTeleport' checked> <span>自动瞬移到树旁</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='shakeTreePickDrops' checked> <span>摇完顺手用 943 捡起掉落果实</span></label>
+        </div>
+        <div class='sub' id='shakeTreeStateText'>已关闭</div>
+      </div>
       <div class='tool'>
         <div class='tool-head'>
           <img src='/ui/app-travel.png' alt=''>
@@ -2422,6 +2467,7 @@ function isAutomationEnableCall(url, body) {
   if (!body || typeof body !== 'object') return false;
   if (url === '/api/auto-capture' || url === '/api/auto-gather' || url === '/api/auto-water' || url === '/api/auto-eat' || url === '/api/auto-cook' || url === '/api/auto-refresh') return body.enabled === true;
   if (url === '/api/shell-gather' || url === '/api/snowdrift-gather' || url === '/api/mushroom-gather' || url === '/api/loot-pickup') return body.enabled === true;
+  if (url === '/api/flower-pick' || url === '/api/shake-tree') return body.enabled === true;
   if (url === '/api/star-events') return body.catchShootingStar === true || body.pickDriftingStar === true;
   if (url === '/api/chop/all' || url === '/api/mining/all' || url === '/api/meteorite/all') return true;
   return false;
@@ -2535,21 +2581,19 @@ function renderAuto(st) {
     if ($('autoWaterRangeM') && aw.rangeM !== undefined) $('autoWaterRangeM').value = String(aw.rangeM);
     if ($('autoWaterGatherRangeM') && aw.gatherRangeM !== undefined) $('autoWaterGatherRangeM').value = String(aw.gatherRangeM);
     if ($('autoWaterTeleport')) $('autoWaterTeleport').checked = aw.teleport !== false;
-    if ($('autoWaterPick')) $('autoWaterPick').checked = aw.pickEnabled === true;
-    if ($('autoWaterPickSkipHybrid')) $('autoWaterPickSkipHybrid').checked = aw.pickSkipHybrid !== false;
     if ($('autoWaterBatch') && aw.batch !== undefined) $('autoWaterBatch').value = String(aw.batch);
     if ($('autoWaterIntervalMs') && aw.intervalMs !== undefined) $('autoWaterIntervalMs').value = String(aw.intervalMs);
   }
   if ($('autoWaterLive')) $('autoWaterLive').textContent = '可浇水 ' + (aw.candidates !== undefined ? aw.candidates : 0) + ' · 已浇 ' + (aw.watered || 0);
   let awTxt = aw.enabled ? '已开启' : '已关闭';
   if (aw.watered) awTxt += ' · 已浇水 ' + aw.watered;
-  if (aw.pickedFlowers) awTxt += ' · 已摘花 ' + aw.pickedFlowers + ' 朵';
   if (aw.teleports) awTxt += ' · 瞬移 ' + aw.teleports + ' 次';
   if (aw.seekPhase === 'settle') awTxt += ' · 落点就位中';
   else if (aw.seekPhase === 'anchored') awTxt += ' · 花旁浇水';
   if (aw.failed) awTxt += ' · 失败 ' + aw.failed;
   if (aw.lastError) awTxt += ' · ' + escHtml(zhMsg(aw.lastError));
   setHtmlIfChanged($('autoWaterState'), awTxt);
+  renderFlowerPickShake(st);
   const ar = st.autoRefresh || {};
   if (!busyRefresh) {
     $('autoRefresh').checked = ar.enabled === true;
@@ -3296,6 +3340,77 @@ if ($('autoEatFixedDish')) {
   }
 }
 
+let busyFlower = false, busyShake = false;
+function renderFlowerPickShake(st) {
+  const fp = (st && st.flowerPick) || {};
+  if (!busyFlower) {
+    if ($('flowerPickEnabled')) $('flowerPickEnabled').checked = fp.enabled === true;
+    if ($('flowerPickTeleport')) $('flowerPickTeleport').checked = fp.teleport !== false;
+    if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').checked = fp.skipHybrid !== false;
+    if ($('flowerPickRangeM') && fp.rangeM !== undefined) $('flowerPickRangeM').value = String(fp.rangeM);
+    if ($('flowerPickGatherRangeM') && fp.gatherRangeM !== undefined) $('flowerPickGatherRangeM').value = String(fp.gatherRangeM);
+  }
+  if ($('flowerPickLive')) $('flowerPickLive').textContent = '可摘花 ' + (fp.candidates || 0);
+  let ft = fp.enabled ? '已开启' : '已关闭';
+  if (fp.picked) ft += ' · 已摘 ' + fp.picked + ' 朵';
+  if (fp.teleports) ft += ' · 瞬移 ' + fp.teleports;
+  if (fp.seekPhase === 'settle') ft += ' · 落点就位中';
+  if (fp.lastError) ft += ' · ' + escHtml(zhMsg(fp.lastError));
+  setHtmlIfChanged($('flowerPickStateText'), ft);
+
+  const sk = (st && st.shakeTree) || {};
+  if (!busyShake) {
+    if ($('shakeTreeEnabled')) $('shakeTreeEnabled').checked = sk.enabled === true;
+    if ($('shakeTreeTeleport')) $('shakeTreeTeleport').checked = sk.teleport !== false;
+    if ($('shakeTreePickDrops')) $('shakeTreePickDrops').checked = sk.pickDrops !== false;
+    if ($('shakeTreeRangeM') && sk.rangeM !== undefined) $('shakeTreeRangeM').value = String(sk.rangeM);
+    if ($('shakeTreeGatherRangeM') && sk.gatherRangeM !== undefined) $('shakeTreeGatherRangeM').value = String(sk.gatherRangeM);
+    if ($('shakeTreeSwings') && sk.swings !== undefined) $('shakeTreeSwings').value = String(sk.swings);
+  }
+  if ($('shakeTreeLive')) $('shakeTreeLive').textContent = '可摇果树 ' + (sk.candidates || 0) + ' · 已摇 ' + (sk.shakes || sk.swingsSent || 0) + ' 击';
+  let stx = sk.enabled ? '已开启' : '已关闭';
+  if (sk.rounds) stx += ' · 已摇 ' + sk.rounds + ' 棵轮次';
+  if (sk.picked) stx += ' · 已捡果实 ' + sk.picked;
+  if (sk.teleports) stx += ' · 瞬移 ' + sk.teleports;
+  if (sk.active) stx += ' · 摇晃中';
+  if (sk.lastError) stx += ' · ' + escHtml(zhMsg(sk.lastError));
+  setHtmlIfChanged($('shakeTreeStateText'), stx);
+}
+
+async function saveFlowerPick() {
+  if (busyFlower) return;
+  busyFlower = true;
+  try {
+    const body = {
+      enabled: $('flowerPickEnabled').checked === true,
+      teleport: $('flowerPickTeleport') ? $('flowerPickTeleport').checked !== false : true,
+      skipHybrid: $('flowerPickSkipHybrid') ? $('flowerPickSkipHybrid').checked !== false : true,
+      rangeM: Number($('flowerPickRangeM').value) || 120,
+      gatherRangeM: Number($('flowerPickGatherRangeM').value) || 4.5,
+    };
+    const data = await post('/api/flower-pick', body);
+    if (lastState && data && data.flowerPick) lastState.flowerPick = data.flowerPick;
+  } catch (e) { if ($('flowerPickStateText')) $('flowerPickStateText').textContent = '错误：' + e.message; }
+  busyFlower = false;
+}
+async function saveShakeTree() {
+  if (busyShake) return;
+  busyShake = true;
+  try {
+    const body = {
+      enabled: $('shakeTreeEnabled').checked === true,
+      teleport: $('shakeTreeTeleport') ? $('shakeTreeTeleport').checked !== false : true,
+      pickDrops: $('shakeTreePickDrops') ? $('shakeTreePickDrops').checked !== false : true,
+      rangeM: Number($('shakeTreeRangeM').value) || 120,
+      gatherRangeM: Number($('shakeTreeGatherRangeM').value) || 4.5,
+      swings: Math.max(1, Math.min(10, Number($('shakeTreeSwings').value) || 5)),
+    };
+    const data = await post('/api/shake-tree', body);
+    if (lastState && data && data.shakeTree) lastState.shakeTree = data.shakeTree;
+  } catch (e) { if ($('shakeTreeStateText')) $('shakeTreeStateText').textContent = '错误：' + e.message; }
+  busyShake = false;
+}
+
 async function saveAutoWater() {
   if (busyWater) return;
   busyWater = true;
@@ -3306,8 +3421,6 @@ async function saveAutoWater() {
       rangeM: Number($('autoWaterRangeM').value) || 120,
       gatherRangeM: Number($('autoWaterGatherRangeM') && $('autoWaterGatherRangeM').value) || 4.5,
       batch: Math.min(6, Number($('autoWaterBatch').value) || 6),
-      pickEnabled: $('autoWaterPick') ? $('autoWaterPick').checked === true : false,
-      pickSkipHybrid: $('autoWaterPickSkipHybrid') ? $('autoWaterPickSkipHybrid').checked !== false : true,
       intervalMs: Number($('autoWaterIntervalMs').value) || 350,
     });
     if (lastState && data && data.autoWater) lastState.autoWater = data.autoWater;
@@ -3318,10 +3431,19 @@ if ($('autoWater')) $('autoWater').addEventListener('change', saveAutoWater);
 if ($('autoWaterRangeM')) $('autoWaterRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterGatherRangeM')) $('autoWaterGatherRangeM').addEventListener('change', saveAutoWater);
 if ($('autoWaterTeleport')) $('autoWaterTeleport').addEventListener('change', saveAutoWater);
-if ($('autoWaterPick')) $('autoWaterPick').addEventListener('change', saveAutoWater);
-if ($('autoWaterPickSkipHybrid')) $('autoWaterPickSkipHybrid').addEventListener('change', saveAutoWater);
 if ($('autoWaterBatch')) $('autoWaterBatch').addEventListener('change', saveAutoWater);
 if ($('autoWaterIntervalMs')) $('autoWaterIntervalMs').addEventListener('change', saveAutoWater);
+if ($('flowerPickEnabled')) $('flowerPickEnabled').addEventListener('change', saveFlowerPick);
+if ($('flowerPickTeleport')) $('flowerPickTeleport').addEventListener('change', saveFlowerPick);
+if ($('flowerPickSkipHybrid')) $('flowerPickSkipHybrid').addEventListener('change', saveFlowerPick);
+if ($('flowerPickRangeM')) $('flowerPickRangeM').addEventListener('change', saveFlowerPick);
+if ($('flowerPickGatherRangeM')) $('flowerPickGatherRangeM').addEventListener('change', saveFlowerPick);
+if ($('shakeTreeEnabled')) $('shakeTreeEnabled').addEventListener('change', saveShakeTree);
+if ($('shakeTreeTeleport')) $('shakeTreeTeleport').addEventListener('change', saveShakeTree);
+if ($('shakeTreePickDrops')) $('shakeTreePickDrops').addEventListener('change', saveShakeTree);
+if ($('shakeTreeRangeM')) $('shakeTreeRangeM').addEventListener('change', saveShakeTree);
+if ($('shakeTreeGatherRangeM')) $('shakeTreeGatherRangeM').addEventListener('change', saveShakeTree);
+if ($('shakeTreeSwings')) $('shakeTreeSwings').addEventListener('change', saveShakeTree);
 let lastAutoCookOptSig = '';
 function syncAutoCookRecipeSelect(ak) {
   try {
@@ -4450,6 +4572,8 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
         multiGuard: relay.multiGuardState || {},
         autoGather: relay.autoGatherState || { enabled: false, learnedCategories: [], log: [] },
         autoWater: decoder?.autoWaterState || {},
+      flowerPick: decoder?.flowerPickState || {},
+      shakeTree: decoder?.shakeTreeState || {},
         autoEat: decoder?.autoEatState || {},
         autoCook: decoder?.autoCookState || {},
         dailyClaim: decoder?.getDailyClaimState ? decoder.getDailyClaimState() : null,
@@ -4892,6 +5016,26 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const state = relay.setAutoGather ? relay.setAutoGather(opts) : null;
       if (!state) { json(400, { error: 'decoder not ready' }); return; }
       json(200, { autoGather: state });
+      return;
+    }
+    if (url.pathname === '/api/flower-pick' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') throw badRequest('enabled 必须是布尔值');
+      if (body && body.teleport !== undefined && typeof body.teleport !== 'boolean') throw badRequest('teleport 必须是布尔值');
+      if (body && body.skipHybrid !== undefined && typeof body.skipHybrid !== 'boolean') throw badRequest('skipHybrid 必须是布尔值');
+      const state = relay.setFlowerPick ? relay.setFlowerPick(body) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { flowerPick: state });
+      return;
+    }
+    if (url.pathname === '/api/shake-tree' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (body && body.enabled !== undefined && typeof body.enabled !== 'boolean') throw badRequest('enabled 必须是布尔值');
+      if (body && body.teleport !== undefined && typeof body.teleport !== 'boolean') throw badRequest('teleport 必须是布尔值');
+      if (body && body.pickDrops !== undefined && typeof body.pickDrops !== 'boolean') throw badRequest('pickDrops 必须是布尔值');
+      const state = relay.setShakeTree ? relay.setShakeTree(body) : null;
+      if (!state) { json(400, { error: 'decoder not ready' }); return; }
+      json(200, { shakeTree: state });
       return;
     }
     if (url.pathname === '/api/auto-water' && req.method === 'POST') {

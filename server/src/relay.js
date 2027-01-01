@@ -786,6 +786,8 @@ export function createRelay(args) {
     setAutoGather: (opts) => (decoder?.setAutoGather ? decoder.setAutoGather(opts) : null),
     get autoGatherState() { return decoder?.autoGatherState || null; },
     setAutoWater: (opts) => (decoder?.setAutoWater ? decoder.setAutoWater(opts) : null),
+    setFlowerPick: (opts) => (decoder?.setFlowerPick ? decoder.setFlowerPick(opts) : null),
+    setShakeTree: (opts) => (decoder?.setShakeTree ? decoder.setShakeTree(opts) : null),
     get autoWaterState() { return decoder?.autoWaterState || null; },
     startGatherLearn: (category) => (decoder?.startGatherLearn ? decoder.startGatherLearn(category) : null),
     cancelGatherLearn: () => (decoder?.cancelGatherLearn ? decoder.cancelGatherLearn() : null),

@@ -1560,6 +1560,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const fiFields = fi && fi.w === 2 ? (fi.m || []) : null;
     const pi = pfield(m, 42);
     const piFields = pi && pi.w === 2 ? (pi.m || []) : null;
+    const treeInfo = pfield(m, 40);
+    let shakeDropCount = null;
+    if (treeInfo && treeInfo.w === 2 && treeInfo.m) shakeDropCount = numOf(pfield(treeInfo.m, 4), 0) || 0;
     // f64 FlowerEntityInfo: is_watered_today (bool, f2).
     // f42 CropPlantInfo: water_status enum (f1) 0=PLANT_WATERED, 1=PLANT_UNWATERED, 2=PLANT_DRIED.
     const waterStatus = piFields ? (numOf(pfield(piFields, 1), 0) ?? 0) : null;
@@ -1569,6 +1572,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       type,
       name: cfg ? cfg.name : ('#' + configId),
       category,
+      shakeDropCount,
       x: pos ? pos.x : (prevNode ? prevNode.x : null),
       y: pos ? pos.y : (prevNode ? prevNode.y : 0),
       z: pos ? pos.z : (prevNode ? prevNode.z : null),
@@ -1601,7 +1605,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       // Flower state notifications may carry only the flag; do not let an
       // update without flowerInfo erase known water/harvest state.
       const flower = node.flower || prev.flower || null;
-      gatherNodes.set(node.guid, { ...prev, ...node, flower, addedAt: prev.addedAt });
+      let shakeDropCount = node.shakeDropCount;
+      if (shakeDropCount === null || shakeDropCount === undefined) shakeDropCount = prev.shakeDropCount;
+      gatherNodes.set(node.guid, { ...prev, ...node, flower, shakeDropCount, addedAt: prev.addedAt });
       // Server says this flower needs water again: let the next splash retry
       // immediately even if we optimistically marked it watered seconds ago.
       if (flower && flower.watered === false) autoWater.wateredGuids.delete(node.guid);
@@ -3468,8 +3474,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
           if (n) n.flower = { ...(n.flower || {}), harvested: true };
           if (waterPickPending.has(og)) {
             waterPickPending.delete(og);
-            autoWater.pickedFlowers = (autoWater.pickedFlowers || 0) + 1;
-            dlog('water', 'auto picked flower guid=' + og + ' total=' + autoWater.pickedFlowers);
+            flowerPick.picked = (flowerPick.picked || 0) + 1;
+            dlog('flower-pick', 'picked flower guid=' + og + ' total=' + flowerPick.picked);
           }
         }
         stateDirty = true;
@@ -4247,6 +4253,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         const src = pfield(root, 1);
         if (src && src.m) srcGuid = varintBigOf(pfield(src.m, 1));
         let added = 0;
+        const dropGuidsNew = [];
         for (const de of pfields(root, 4)) {
           if (!de.m) continue;
           const node = gatherNodeFromEntityData(de.m, 'drop');
@@ -4255,6 +4262,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
             node.fromDropNotify = true;
             trackGatherNode(node);
             added += 1;
+            dropGuidsNew.push(node.guid);
           }
         }
         if (added > 0) {
@@ -4262,6 +4270,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
           dlog('gather', `${added} floor drop(s) appeared near ${srcGuid !== null ? 'entity ' + srcGuid : 'unknown source'}`);
         }
         toolJobOnDropNotify(srcGuid);
+        shakeTreeOnDropNotify(srcGuid, dropGuidsNew);
         const pg = autoGather.pending;
         if (pg && pg.cmd === 992 && srcGuid !== null && String(srcGuid) === pg.guid) {
           finishGatherPending('chopped'); // node broke and dropped its loot
@@ -4281,6 +4290,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         if (shellGatherOnPickAck(ret, guid)) return;
         if (mushroomGatherOnPickAck(ret, guid)) return;
         if (lootPickupOnPickAck(ret, guid)) return;
+        if (shakeTreeOnPickAck(ret, guid)) return;
         const pg = autoGather.pending;
         if (pg && pg.cmd === 943 && (guid === null || String(guid) === pg.guid)) {
           if (ret === 0) {
@@ -6740,6 +6750,25 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
 
   const FLOWER_PICK_TAG = 855605903;        // interact_tag from live single & batch flower pick capture
   const FLOWER_PICK_CHECK = 6148914691236517205n;
+  // Standalone auto flower-pick (split out of autoWater; does not require autoWater.enabled and consumes no stamina).
+  const flowerPick = {
+    enabled: false, teleport: true, skipHybrid: true, rangeM: 120, gatherRangeM: 4.5, intervalMs: 350,
+    nextAt: 0, picked: 0, attempts: 0, teleports: 0, failed: 0, lastError: null,
+    seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
+  // Standalone tree-shake loop learned from real plum-tree capture (tag 1017968191, slot 31, 125 f11=3, drops via 909).
+  const SHAKE_INTERACT_TAG = 1017968191;
+  const SHAKE_POS14_OFFSETS = [[-2, 2], [0, 2], [2, 2], [-2, 0], [-2, -2], [0, -2], [2, -2]];
+  const SHAKE_POS15_OFFSETS = [[-4, 4], [-2, 4], [0, 4], [-4, 2], [2, 4], [-4, 0], [-4, -2], [-4, -4], [-2, -4], [0, -4], [2, -4]];
+  const shakeTree = {
+    enabled: false, teleport: true, pickDrops: true, rangeM: 120, gatherRangeM: 4.5, swings: 5, intervalMs: 380,
+    nextAt: 0, rounds: 0, swingsSent: 0, picked: 0, teleports: 0, failed: 0, lastError: null,
+    seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
+  };
+  const shakeCd = new Map();        // tree guid -> cooldown-until (10s like Photon shake_cd)
+  const shakeEmptyUntil = new Map();// tree guid -> until (backoff after a 0-drop round)
+  const shakePendPick = new Map();  // drop guid -> { at } pending 943 ack (944)
+  let shakeSession = null;          // per-tree shake session state machine
   const waterPickFailUntil = new Map();      // guid -> until (rejected/timeout flower backoff)
   const waterPickPending = new Map();        // guid -> { at } auto-initiated flowers awaiting 987 confirmation
   let waterPickSession = null;               // mini state machine for one flower pick sequence
@@ -6750,7 +6779,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
     if (waterPickPending.has(String(n.guid))) return false;
     if ((waterPickFailUntil.get(String(n.guid)) || 0) > now) return false;
-    if (autoWater.pickSkipHybrid !== false) {
+    if (flowerPick.skipHybrid !== false) {
       const r = Number((itemInfo(n.configId) || {}).rank) || 0;
       if (r >= 1) return false; // rank 1/2/3 = blue/purple/gold quality hybrid flowers
     }
@@ -6800,7 +6829,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       stage: 'interact', mode, anchorGuid: String(anchor.guid), targetGuids,
       anchorPos: { x: Number(anchor.x), y: Number(anchor.y) || 0, z: Number(anchor.z) }, nextAt: now + 320,
     };
-    autoWater.nextAt = now + 320;
+    flowerPick.nextAt = now + 320;
     dlog('water', 'flower pick 2614+992 interact anchor=' + anchor.guid + ' mode=' + mode + ' targets=' + targetGuids.length);
     stateDirty = true;
     return true;
@@ -6815,7 +6844,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         const n = gatherNodes.get(String(g));
         return n ? flowerPickEligible(n, now) : false;
       });
-      if (!list.length) { waterPickSession = { stage: 'stop', nextAt: now + 120 }; autoWater.nextAt = now + 120; return; }
+      if (!list.length) { waterPickSession = { stage: 'stop', nextAt: now + 120 }; flowerPick.nextAt = now + 120; return; }
       let sent = false;
       if (s.mode === 'batch') {
         const guids = list.slice(0, 9);
@@ -6829,25 +6858,311 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         const r = injectCommand(125, b125);
         if (r) { waterPickPending.set(g, { at: now }); sent = true; }
       }
-      if (!sent) { waterCancelPickSession(true); autoWater.nextAt = now + 600; return; }
+      if (!sent) { waterCancelPickSession(true); flowerPick.nextAt = now + 600; return; }
       waterPickSession = { stage: 'stop', nextAt: now + 200 };
-      autoWater.nextAt = now + 200;
+      flowerPick.nextAt = now + 200;
       return;
     }
     if (s.stage === 'stop') {
       waterCancelPickSession(false);
       if (playerGuid) injectCommand(994, pbVarint(1, playerGuid));
-      autoWater.nextAt = now + 250;
+      flowerPick.nextAt = now + 250;
     }
   }
 
-  const autoWaterTick = () => {
+  // ---- Shared local standoff seek helpers for independent non-stamina modules ----
+  const resetSeekOf = (s) => {
+    if (!s) return;
+    s.phase = 'idle'; s.originPos = null; s.serverPos = null; s.stand = null; s.targetGuid = null;
+    s.nextAt = 0; s.idleSince = 0; s.lastMoveAt = lastMoveReportAt;
+  };
+  const restoreOriginOf = (st, label) => {
+    const s = st.seek;
+    const origin = s && s.originPos;
+    const wasAway = !!(s && s.phase !== 'idle');
+    resetSeekOf(s);
+    if (!wasAway || !origin || !playerGuid) return false;
+    const ok = waterReportPos(origin, false);
+    if (ok) dlog('gather', label + ' restored origin (' + Number(origin.x).toFixed(2) + ', ' + Number(origin.z).toFixed(2) + ')');
+    return ok;
+  };
+  const beginSeekOf = (st, target, now, standoffM, label) => {
+    if (!playerPos || playerPos.x === null || playerPos.z === null || !playerGuid) return false;
+    const s = st.seek;
+    const dx = Number(playerPos.x) - Number(target.x), dz = Number(playerPos.z) - Number(target.z);
+    const dLen = Math.hypot(dx, dz) || 1;
+    const stand = { x: Math.round((Number(target.x) + (dx / dLen) * standoffM) * 100) / 100, z: Math.round((Number(target.z) + (dz / dLen) * standoffM) * 100) / 100 };
+    const origin = s.originPos || { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+    const targetY = Number(target.y);
+    const rp = Number.isFinite(targetY) ? { x: stand.x, y: targetY, z: stand.z } : { x: stand.x, y: origin.y, z: stand.z };
+    if (!waterReportPos(rp)) { st.lastError = 'no injector for teleport'; return false; }
+    s.phase = 'settle'; s.originPos = origin; s.stand = stand; s.serverPos = stand;
+    s.targetGuid = String(target.guid); s.nextAt = now + 350; s.idleSince = 0; s.lastMoveAt = lastMoveReportAt;
+    st.teleports = (st.teleports || 0) + 1;
+    st.nextAt = now + 350;
+    waterSeekCd.set(String(target.guid), now + 3500);
+    dlog('gather', label + ' seek TP -> guid=' + target.guid + ' stand=(' + stand.x + ', ' + stand.z + ')');
+    stateDirty = true;
+    return true;
+  };
+
+  const flowerPickTick = () => {
     const now = Date.now();
     for (const [g, p] of [...waterPickPending.entries()]) {
       if (now - p.at > 4500) { waterPickPending.delete(g); waterPickFailUntil.set(g, now + 60000); }
     }
-    if (!autoWater.enabled) {
+    if (!flowerPick.enabled) {
       if (waterPickSession) waterCancelPickSession(true);
+      if (flowerPick.seek.phase !== 'idle') restoreOriginOf(flowerPick, 'flowerPick');
+      return;
+    }
+    if (toolJob.active || autoRefresh.phase !== 'idle') return;
+    if (autoWater.enabled && autoWater.seek && autoWater.seek.phase !== 'idle') return;
+    if (shakeTree.enabled && shakeTree.seek && shakeTree.seek.phase !== 'idle') return;
+    const s = flowerPick.seek;
+    if (s.phase !== 'idle' && lastMoveReportAt > (s.lastMoveAt || 0)) {
+      waterCancelPickSession(false);
+      resetSeekOf(s);
+    }
+    if (sceneLoadBusy(now)) {
+      waterCancelPickSession(false);
+      if (s.phase !== 'idle') resetSeekOf(s);
+      return;
+    }
+    if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
+    if (waterPickSession) { waterAdvancePickSession(now); return; }
+    if (now < flowerPick.nextAt) return;
+    if (s.phase === 'settle' && now >= s.nextAt) { s.phase = 'anchored'; s.targetGuid = null; s.idleSince = 0; }
+    const center = s.phase !== 'idle' ? (s.serverPos || playerPos) : playerPos;
+    const nearPick = flowerPickNear(center, flowerPick.gatherRangeM, now);
+    if (nearPick.length) {
+      if (waterStartPick(nearPick, now)) { flowerPick.attempts += 1; flowerPick.lastError = null; }
+      else flowerPick.nextAt = now + 800;
+      s.idleSince = 0;
+      return;
+    }
+    if (!flowerPick.teleport) { flowerPick.nextAt = now + 400; return; }
+    const originRef = s.originPos || playerPos;
+    const range = Math.max(1, Number(flowerPick.rangeM) || 120);
+    const far = [];
+    for (const n of gatherNodes.values()) {
+      if (!flowerPickEligible(n, now)) continue;
+      if (waterDist2d(n, originRef) > range) continue;
+      if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
+      far.push({ n, d: waterDist2d(n, center) });
+    }
+    far.sort((a, b) => a.d - b.d);
+    if (far.length) { if (!beginSeekOf(flowerPick, far[0].n, now, 1.8, 'flowerPick')) flowerPick.nextAt = now + 500; return; }
+    if (s.phase !== 'idle') {
+      if (!s.idleSince) s.idleSince = now;
+      if (now - s.idleSince >= 3500) restoreOriginOf(flowerPick, 'flowerPick');
+      else flowerPick.nextAt = now + 250;
+      return;
+    }
+    flowerPick.nextAt = now + 400;
+  };
+
+  const shakeEligible = (n, now) => {
+    if (!n || n.category !== 'tree') return false;
+    if (n.x === null || n.x === undefined || n.z === null || n.z === undefined) return false;
+    if ((shakeCd.get(String(n.guid)) || 0) > now) return false;
+    if ((shakeEmptyUntil.get(String(n.guid)) || 0) > now) return false;
+    if (shakeSession && String(shakeSession.guid) === String(n.guid)) return false;
+    if (typeof n.shakeDropCount === 'number' && n.shakeDropCount <= 0) return false;
+    return true;
+  };
+  const shakeNear = (center, radius, now) => {
+    if (!center) return [];
+    const out = [];
+    for (const n of gatherNodes.values()) {
+      if (!shakeEligible(n, now)) continue;
+      const d = waterDist2d(n, center);
+      if (d <= radius) out.push({ n, d });
+    }
+    out.sort((a, b) => a.d - b.d);
+    return out.map((x) => x.n);
+  };
+  const buildShakeAttackBody = (targetGuidNum, target) => {
+    const parts = [
+      pbVarint(1, playerGuid), pbVarint(3, targetGuidNum),
+      pbVarint(4, 8), pbVarint(5, 2), pbVarint(6, 8), pbVarint(7, 1), pbVarint(11, 3),
+    ];
+    const cell = cellForLanding(Number(target.x), Number(target.z));
+    const gx = Number(cell[0]) || 0, gz = Number(cell[1]) || 0;
+    for (const off of SHAKE_POS14_OFFSETS) parts.push(pbMessage(14, [pbVarint(1, gx + off[0]), pbVarint(2, gz + off[1]), pbVarint(3, 1)]));
+    for (const off of SHAKE_POS15_OFFSETS) parts.push(pbMessage(15, [pbVarint(1, gx + off[0]), pbVarint(2, gz + off[1]), pbVarint(3, 1)]));
+    return Buffer.concat(parts);
+  };
+  const sendShakeStop994 = () => {
+    if (playerGuid && typeof onInject === 'function') injectCommand(994, pbVarint(1, playerGuid));
+  };
+  const shakeTreeOnDropNotify = (srcGuid, dropGuids) => {
+    if (!shakeSession || srcGuid === null || String(srcGuid) !== String(shakeSession.guid)) return;
+    if (!Array.isArray(dropGuids) || !dropGuids.length) return;
+    for (const g of dropGuids) {
+      const s = String(g);
+      if (!shakeSession.drops.includes(s)) shakeSession.drops.push(s);
+    }
+    shakeSession.gotDrops = (shakeSession.gotDrops || 0) + dropGuids.length;
+    shakeSession.lastDropAt = Date.now();
+    shakeTree.lastError = null;
+  };
+  const shakeTreeOnPickAck = (ret, guid) => {
+    if (guid === null || guid === undefined) return false;
+    const key = String(guid);
+    if (!shakePendPick.has(key)) return false;
+    shakePendPick.delete(key);
+    if (Number(ret) === 0) shakeTree.picked += 1;
+    else shakeTree.failed += 1;
+    shakeTree.nextAt = Math.min(shakeTree.nextAt || Date.now(), Date.now() + 80);
+    stateDirty = true;
+    return true;
+  };
+  const shakeAdvanceSession = (now) => {
+    const s = shakeSession;
+    if (!s || now < s.nextAt) return;
+    if (s.stage === 'interact') {
+      s.stage = 'swing'; s.swingIndex = 0; s.nextAt = now; shakeTree.nextAt = now;
+      return;
+    }
+    if (s.stage === 'swing') {
+      const liveTree = gatherNodes.get(String(s.guid));
+      const liveCount = liveTree && typeof liveTree.shakeDropCount === 'number' ? liveTree.shakeDropCount : null;
+      const cfgTree = { x: s.treePos.x, y: s.treePos.y, z: s.treePos.z };
+      injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(s.guid))), pbVarint(2, SHAKE_INTERACT_TAG)]));
+      injectCommand(125, buildShakeAttackBody(s.guid, cfgTree));
+      s.swingIndex += 1;
+      shakeTree.swingsSent += 1;
+      const countReached = liveCount !== null && liveCount <= 0 && s.swingIndex >= 1;
+      if (s.swingIndex >= Math.max(1, Number(shakeTree.swings) || 5) || countReached) {
+        s.stage = 'stop'; s.nextAt = now + 140;
+      } else {
+        s.nextAt = now + Math.max(250, Math.min(1200, Number(shakeTree.intervalMs) || 380));
+      }
+      shakeTree.nextAt = s.nextAt;
+      return;
+    }
+    if (s.stage === 'stop') {
+      sendShakeStop994();
+      shakeCd.set(String(s.guid), now + 10000);
+      if (!s.gotDrops) shakeEmptyUntil.set(String(s.guid), now + 45000);
+      shakeTree.rounds += 1;
+      const queue = [];
+      for (const g of s.drops) if (gatherNodes.has(String(g)) && !queue.includes(String(g))) queue.push(String(g));
+      if (shakeTree.pickDrops && queue.length) {
+        s.queue = queue; s.stage = 'pick'; s.nextAt = now + 180; shakeTree.nextAt = s.nextAt;
+      } else {
+        shakeSession = null; shakeTree.nextAt = now + 250;
+      }
+      return;
+    }
+    if (s.stage === 'pick') {
+      while (s.queue.length && !gatherNodes.has(String(s.queue[0]))) s.queue.shift();
+      if (shakePendPick.size >= 2) { s.nextAt = now + 150; shakeTree.nextAt = s.nextAt; return; }
+      if (!s.queue.length) {
+        s.stage = 'drain'; s.drainUntil = now + 2500; s.nextAt = now + 120; shakeTree.nextAt = s.nextAt; return;
+      }
+      const g = String(s.queue.shift());
+      const r = injectCommand(943, Buffer.concat([pbVarint(1, BigInt(g)), pbVarint(3, playerGuid)]));
+      if (r) shakePendPick.set(g, { at: now });
+      else { shakeTree.failed += 1; shakeTree.lastError = 'no injector for drop pickup'; }
+      s.nextAt = now + 180;
+      shakeTree.nextAt = s.nextAt;
+      return;
+    }
+    if (s.stage === 'drain') {
+      if (!shakePendPick.size || now > s.drainUntil) {
+        shakeSession = null; shakeTree.nextAt = now + 250;
+      } else s.nextAt = now + 100;
+      shakeTree.nextAt = shakeSession ? shakeSession.nextAt : shakeTree.nextAt;
+    }
+  };
+  const shakeTreeTick = () => {
+    const now = Date.now();
+    for (const [g, p] of [...shakePendPick.entries()]) if (now - p.at > 3500) shakePendPick.delete(g);
+    if (!shakeTree.enabled) {
+      if (shakeSession) { if (shakeSession.stage === 'interact' || shakeSession.stage === 'swing') sendShakeStop994(); shakeSession = null; }
+      if (shakeTree.seek.phase !== 'idle') restoreOriginOf(shakeTree, 'shakeTree');
+      return;
+    }
+    if (shakeSession) { shakeAdvanceSession(now); return; }
+    if (toolJob.active || autoRefresh.phase !== 'idle') return;
+    if (waterPickSession) return;
+    if (flowerPick.enabled && flowerPick.seek && flowerPick.seek.phase !== 'idle') return;
+    if (autoWater.enabled && autoWater.seek && autoWater.seek.phase !== 'idle') return;
+    const s = shakeTree.seek;
+    if (s.phase !== 'idle' && lastMoveReportAt > (s.lastMoveAt || 0)) { resetSeekOf(s); }
+    if (sceneLoadBusy(now)) { if (s.phase !== 'idle') resetSeekOf(s); return; }
+    if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
+    if (now < shakeTree.nextAt) return;
+    if (s.phase === 'settle' && now >= s.nextAt) { s.phase = 'anchored'; s.targetGuid = null; s.idleSince = 0; }
+    const center = s.phase !== 'idle' ? (s.serverPos || playerPos) : playerPos;
+    const nearTrees = shakeNear(center, shakeTree.gatherRangeM, now);
+    if (nearTrees.length) {
+      const t = nearTrees[0];
+      shakeSession = {
+        stage: 'interact', guid: String(t.guid), treePos: { x: Number(t.x), y: Number(t.y) || 0, z: Number(t.z) },
+        swingIndex: 0, drops: [], gotDrops: 0, nextAt: now + 320, queue: [],
+      };
+      shakeTree.nextAt = now + 320;
+      const ok2614 = injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(t.guid))), pbVarint(2, SHAKE_INTERACT_TAG)]));
+      const b992 = Buffer.concat([
+        pbVarint(1, BigInt(String(t.guid))), pbVarint(2, 31), pbVarint(3, SHAKE_INTERACT_TAG),
+        pbVarint(4, playerGuid), pbVarint(5, 6148914691236517205n),
+      ]);
+      const ok992 = injectCommand(992, b992);
+      if (!ok2614 || !ok992) { shakeSession = null; shakeTree.lastError = 'no injector for shake interact'; shakeTree.nextAt = now + 800; return; }
+      shakeTree.lastError = null;
+      dlog('gather', 'shake tree start guid=' + t.guid + ' tag=' + SHAKE_INTERACT_TAG + ' swingsTarget=' + shakeTree.swings);
+      return;
+    }
+    if (!shakeTree.teleport) { shakeTree.nextAt = now + 400; return; }
+    const originRef = s.originPos || playerPos;
+    const range = Math.max(1, Number(shakeTree.rangeM) || 120);
+    const far = [];
+    for (const n of gatherNodes.values()) {
+      if (!shakeEligible(n, now)) continue;
+      if (waterDist2d(n, originRef) > range) continue;
+      if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
+      far.push({ n, d: waterDist2d(n, center) });
+    }
+    far.sort((a, b) => a.d - b.d);
+    if (far.length) { if (!beginSeekOf(shakeTree, far[0].n, now, 2.0, 'shakeTree')) shakeTree.nextAt = now + 500; return; }
+    if (s.phase !== 'idle') {
+      if (!s.idleSince) s.idleSince = now;
+      if (now - s.idleSince >= 3500) restoreOriginOf(shakeTree, 'shakeTree');
+      else shakeTree.nextAt = now + 250;
+      return;
+    }
+    shakeTree.nextAt = now + 400;
+  };
+
+  const flowerPickView = () => {
+    let nearCandidates = 0;
+    const now = Date.now();
+    for (const n of gatherNodes.values()) if (flowerPickEligible(n, now) && playerPos && waterDist2d(n, playerPos) <= (flowerPick.rangeM || 120)) nearCandidates += 1;
+    return {
+      enabled: flowerPick.enabled, teleport: flowerPick.teleport !== false, skipHybrid: flowerPick.skipHybrid !== false,
+      rangeM: flowerPick.rangeM, gatherRangeM: flowerPick.gatherRangeM, intervalMs: flowerPick.intervalMs,
+      candidates: nearCandidates, picked: flowerPick.picked || 0, attempts: flowerPick.attempts || 0, teleports: flowerPick.teleports || 0,
+      failed: flowerPick.failed || 0, seekPhase: flowerPick.seek ? flowerPick.seek.phase : 'idle', lastError: flowerPick.lastError || null,
+    };
+  };
+  const shakeTreeView = () => {
+    const now = Date.now();
+    let candidates = 0;
+    for (const n of gatherNodes.values()) if (shakeEligible(n, now) && playerPos && waterDist2d(n, playerPos) <= (shakeTree.rangeM || 120)) candidates += 1;
+    return {
+      enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
+      rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
+      candidates, rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
+      failed: shakeTree.failed || 0, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
+    };
+  };
+
+  const autoWaterTick = () => {
+    const now = Date.now();
+    if (!autoWater.enabled) {
       if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin();
       return;
     }
@@ -6860,7 +7175,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       return;
     }
     if (toolJob.active || autoRefresh.phase !== 'idle') {
-      if (waterPickSession) waterCancelPickSession(true);
       if (autoWater.seek && autoWater.seek.phase !== 'idle') waterRestoreOrigin();
       return;
     }
@@ -6874,7 +7188,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       return;
     }
     if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
-    if (waterPickSession) { waterAdvancePickSession(now); return; }
     if (now < autoWater.nextAt) return;
     if (!autoWater.coldSyncedAt || now - autoWater.coldSyncedAt >= 60000) {
       let anyPlant = false;
@@ -6896,14 +7209,9 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       s.idleSince = 0;
       return;
     }
-    const nearPick = autoWater.pickEnabled ? flowerPickNear(center, gatherR, now) : [];
-    if (nearPick.length) {
-      if (!waterStartPick(nearPick, now)) autoWater.nextAt = now + 800;
-      return;
-    }
     if (!autoWater.teleport) {
       autoWater.nextAt = now + 400;
-      ddecision('autoWater', 'no water/pick targets in local radius');
+      ddecision('autoWater', 'no water targets in local radius');
       return;
     }
     const originRef = s.originPos || playerPos;
@@ -6915,14 +7223,6 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
       farMap.set(String(n.guid), n);
     }
-    if (autoWater.pickEnabled) {
-      for (const n of gatherNodes.values()) {
-        if (!flowerPickEligible(n, now)) continue;
-        if (waterDist2d(n, originRef) > range) continue;
-        if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
-        farMap.set(String(n.guid), n);
-      }
-    }
     const far = [...farMap.values()].map((n) => ({ n, d: waterDist2d(n, center) })).sort((a, b) => a.d - b.d);
     if (far.length) { if (!waterBeginSeek(far[0].n, now)) autoWater.nextAt = now + 500; return; }
     if (s.phase !== 'idle') {
@@ -6932,7 +7232,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       return;
     }
     autoWater.nextAt = now + 400;
-    ddecision('autoWater', 'no water/pick targets in search range');
+    ddecision('autoWater', 'no water targets in search range');
   };
   const tpFloatVal = (e) => {
     if (!e) return null;
@@ -11149,6 +11449,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       ['snowdrift', '雪堆扫除', (v) => { snowdriftGather.enabled = v; }, snowdriftGather.enabled],
       ['mushroom', '蘑菇与杂草采集', (v) => { mushroomGather.enabled = v; }, mushroomGather.enabled],
       ['loot', '杂项掉落拾取', (v) => { lootPickup.enabled = v; }, lootPickup.enabled],
+      ['flowerPick', '自动摘花', (v) => { flowerPick.enabled = v; }, flowerPick.enabled],
+      ['shakeTree', '自动摇树', (v) => { shakeTree.enabled = v; }, shakeTree.enabled],
     ];
     for (const [key, label, setter, curVal] of pairs) {
       if (prevOut && typeof curVal === 'boolean') prevOut[key] = curVal;
@@ -11272,6 +11574,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         snowdriftGather.enabled = pf.snowdrift === true;
         mushroomGather.enabled = pf.mushroom === true;
         lootPickup.enabled = pf.loot === true;
+        flowerPick.enabled = pf.flowerPick === true;
+        shakeTree.enabled = pf.shakeTree === true;
       }
       multiGuard.prevFlags = null;
       stateDirty = true;
@@ -11494,6 +11798,8 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     try { lootPickupTick(); } catch (error) { lootPickup.lastError = error.message; }
     try { multiGuardTick(); } catch (error) { multiGuard.lastError = error.message; }
     try { autoWaterTick(); } catch (error) { autoWater.lastError = error.message; }
+    try { flowerPickTick(); } catch (error) { flowerPick.lastError = error.message; }
+    try { shakeTreeTick(); } catch (error) { shakeTree.lastError = error.message; }
     try { autoEatTick(); } catch (error) { autoEat.lastError = error.message; }
     try { autoCookTick(); } catch (error) { autoCook.lastError = error.message; }
     try { autoSellTick(); } catch (error) { autoSell.lastError = error.message; }
@@ -12375,6 +12681,40 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       stateDirty = true;
       return api.autoWaterState;
     },
+    setFlowerPick(opts = {}) {
+      if (typeof opts.teleport === 'boolean') { flowerPick.teleport = opts.teleport; if (!opts.teleport) restoreOriginOf(flowerPick, 'flowerPick'); }
+      if (typeof opts.skipHybrid === 'boolean') flowerPick.skipHybrid = opts.skipHybrid;
+      if (typeof opts.enabled === 'boolean') {
+        if (flowerPick.enabled && !opts.enabled) { if (waterPickSession) waterCancelPickSession(true); restoreOriginOf(flowerPick, 'flowerPick'); }
+        flowerPick.enabled = opts.enabled;
+      }
+      if (Number.isFinite(Number(opts.rangeM))) flowerPick.rangeM = Math.max(1, Math.min(300, Number(opts.rangeM)));
+      if (Number.isFinite(Number(opts.gatherRangeM))) flowerPick.gatherRangeM = Math.max(1.5, Math.min(10, Number(opts.gatherRangeM)));
+      if (Number.isFinite(Number(opts.intervalMs))) flowerPick.intervalMs = Math.max(150, Math.min(3000, Math.round(Number(opts.intervalMs))));
+      if (flowerPick.enabled) { flowerPick.nextAt = 0; flowerPick.lastError = null; }
+      stateDirty = true;
+      return flowerPickView();
+    },
+    get flowerPickState() { return flowerPickView(); },
+    setShakeTree(opts = {}) {
+      if (typeof opts.teleport === 'boolean') shakeTree.teleport = opts.teleport;
+      if (typeof opts.pickDrops === 'boolean') shakeTree.pickDrops = opts.pickDrops;
+      if (typeof opts.enabled === 'boolean') {
+        if (shakeTree.enabled && !opts.enabled) {
+          if (shakeSession && (shakeSession.stage === 'interact' || shakeSession.stage === 'swing')) sendShakeStop994();
+          shakeSession = null; shakePendPick.clear(); restoreOriginOf(shakeTree, 'shakeTree');
+        }
+        shakeTree.enabled = opts.enabled;
+      }
+      if (Number.isFinite(Number(opts.rangeM))) shakeTree.rangeM = Math.max(1, Math.min(300, Number(opts.rangeM)));
+      if (Number.isFinite(Number(opts.gatherRangeM))) shakeTree.gatherRangeM = Math.max(1.5, Math.min(10, Number(opts.gatherRangeM)));
+      if (Number.isFinite(Number(opts.swings))) shakeTree.swings = Math.max(1, Math.min(10, Math.round(Number(opts.swings))));
+      if (Number.isFinite(Number(opts.intervalMs))) shakeTree.intervalMs = Math.max(250, Math.min(1200, Math.round(Number(opts.intervalMs))));
+      if (shakeTree.enabled) { shakeTree.nextAt = 0; shakeTree.lastError = null; }
+      stateDirty = true;
+      return shakeTreeView();
+    },
+    get shakeTreeState() { return shakeTreeView(); },
     get autoWaterState() {
       const now = Date.now();
       let candidates = 0;
