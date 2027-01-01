@@ -1576,10 +1576,10 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
         else if (fb.w === 2 && fb.raw) { for (const bb of fb.raw) { shakeFruitTotal += 1; if (bb) shakeFruitRemain += 1; } }
       }
     }
-    const rawEntState = numOf(pfield(m, 5), 0), rawGadState = numOf(pfield(m, 19), 0);
-    if ((type === 1 || type === 8) && ((rawEntState || 0) !== 0 || (rawGadState || 0) !== 0)) {
-      const obKey = configId + ':' + (rawEntState || 0) + ':' + (rawGadState || 0);
-      if (!treeStateObs.has(obKey) && treeStateObs.size < 48) treeStateObs.set(obKey, { cfg: configId, state: rawEntState || 0, gadgetState: rawGadState || 0, count: 0, lastAt: 0 });
+    const rawEntState = numOf(pfield(m, 5), 0), rawGadState = numOf(pfield(m, 19), 0), rawBehState = numOf(pfield(m, 7), 0);
+    if ((type === 1 || type === 8) && ((rawEntState || 0) !== 0 || (rawGadState || 0) !== 0 || (rawBehState || 0) !== 0)) {
+      const obKey = configId + ':' + (rawEntState || 0) + ':' + (rawGadState || 0) + ':' + (rawBehState || 0);
+      if (!treeStateObs.has(obKey) && treeStateObs.size < 48) treeStateObs.set(obKey, { cfg: configId, state: rawEntState || 0, gadgetState: rawGadState || 0, behaviorId: rawBehState || 0, count: 0, lastAt: 0 });
       const ob = treeStateObs.get(obKey);
       if (ob) { ob.count += 1; ob.lastAt = Date.now(); }
     }
