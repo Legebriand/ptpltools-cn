@@ -3753,7 +3753,7 @@ function drawRadarCanvas() {
     // Forward direction on screen: world forward (sin(yaw), cos(yaw)) projected via axes
     let fwx = 0, fwz = -1;
     if (player.yaw !== null && player.yaw !== undefined && Number.isFinite(Number(player.yaw))) {
-      const yv = Number(player.yaw), yr = (Math.abs(yv) <= Math.PI * 2 + 0.2 ? yv * 180 / Math.PI : yv) * Math.PI / 180;
+      const yv = Number(player.yaw), yr = yv * Math.PI / 180; // player.yaw is always degrees (0..360)
       fwx = Math.sin(yr); fwz = Math.cos(yr);
     }
     const fscr = radarOffsetToScreen(fwx, fwz, 1, axes);
