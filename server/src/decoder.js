@@ -11149,6 +11149,15 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     get autoEatState() {
       const foodCfg = autoEat.food && autoEat.food.configId !== undefined && autoEat.food.configId !== null
         ? Number(autoEat.food.configId) : null;
+      // Pure preview of the exact next item the eat loop will pick (does NOT touch autoEat.food learned state).
+      const nextFood = pickFoodCandidate(Date.now());
+      let nextFoodCfg = null;
+      if (nextFood && nextFood.configId !== undefined && nextFood.configId !== null) {
+        nextFoodCfg = Number(nextFood.configId);
+      } else if (nextFood) {
+        const bagIt = itemBag.get(String(nextFood.guid));
+        if (bagIt && bagIt.configId !== undefined && bagIt.configId !== null) nextFoodCfg = Number(bagIt.configId);
+      }
       const foods = foodsInBag();
       let knownFoods = foods.length;
       let preferredFoods = 0;
@@ -11169,6 +11178,9 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         attempts: autoEat.attempts,
         food: autoEat.food,
         foodInfo: foodInfo(foodCfg),
+        nextFood,
+        nextFoodInfo: nextFoodCfg !== null ? foodInfo(nextFoodCfg) : null,
+        nextFoodSource: nextFood && nextFood.source ? String(nextFood.source) : '',
         lastError: autoEat.lastError,
         staminaPoints: semantic.staminaPoints,
         staminaLimit: semantic.staminaLimit,
