@@ -68,3 +68,26 @@ test('partial 5016 carrying only guid + tree_info f4=0 updates shakeDropCount an
   h.s2c(5016, pbMessage(1, [Buffer.concat([pbVarint(1, 9301), pbMessage(40, [pbVarint(4, 0)])])]));
   assert.equal(h.dec.shakeTreeState.candidates, 0, 'partial 5016 inherited type/cfg from prev node and zeroed shakeDropCount');
 });
+
+test('fruit_slot_list visible fruits prioritized over nearer empty tree and stop early once slots clear', async (t) => {
+  const h = mkH(t);
+  const withSlots = (guid, x, slotsHex, shakeCnt) => Buffer.concat([
+    pbVarint(1, guid), pbVarint(2, 1), pbVarint(3, 50295), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, 0)])])]),
+    pbMessage(40, [pbMessage(2, [Buffer.from(slotsHex, 'hex')]), pbVarint(4, shakeCnt)]),
+  ]);
+  h.s2c(5018, Buffer.concat([
+    pbMessage(1, [withSlots(9601, 2, '0000', 20)]),
+    pbMessage(1, [withSlots(9602, 4, '0100', 50)]),
+  ]));
+  assert.equal(h.dec.shakeTreeState.fruitBearing, 1, 'only tree 9602 has a true visible fruit slot');
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 3, intervalMs: 260, pickDrops: false });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 992 && fieldNum(f.body, 1) === 9602), 3000);
+  const first992 = h.injected.find((f) => f && f.cmdId === 992);
+  assert.equal(fieldNum(first992.body, 1), 9602, 'tree with visible fruit (9602) shaken BEFORE nearer empty-slot tree (9601)');
+  await waitFor(() => h.injected.filter((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 9602).length >= 1, 2000);
+  h.s2c(5016, pbMessage(1, [withSlots(9602, 4, '0000', 49)]));
+  await waitFor(() => h.dec.shakeTreeState.rounds >= 1, 2500);
+  const swingsOn9602 = h.injected.filter((f) => f && f.cmdId === 125 && fieldNum(f.body, 3) === 9602).length;
+  assert.ok(swingsOn9602 < 3, 'stopped early after visible fruit slots cleared, swings=' + swingsOn9602);
+  h.dec.setShakeTree({ enabled: false });
+});

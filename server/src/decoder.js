@@ -1567,8 +1567,22 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const pi = pfield(m, 42);
     const piFields = pi && pi.w === 2 ? (pi.m || []) : null;
     const treeInfo = pfield(m, 40);
-    let shakeDropCount = null;
-    if (treeInfo && treeInfo.w === 2 && treeInfo.m) shakeDropCount = numOf(pfield(treeInfo.m, 4), 0) || 0;
+    let shakeDropCount = null, shakeFruitTotal = null, shakeFruitRemain = null;
+    if (treeInfo && treeInfo.w === 2 && treeInfo.m) {
+      shakeDropCount = numOf(pfield(treeInfo.m, 4), 0) || 0;
+      shakeFruitTotal = 0; shakeFruitRemain = 0;
+      for (const fb of pfields(treeInfo.m, 2)) {
+        if (fb.w === 0) { shakeFruitTotal += 1; if ((numOf(fb, 0) || 0) > 0) shakeFruitRemain += 1; }
+        else if (fb.w === 2 && fb.raw) { for (const bb of fb.raw) { shakeFruitTotal += 1; if (bb) shakeFruitRemain += 1; } }
+      }
+    }
+    const rawEntState = numOf(pfield(m, 5), 0), rawGadState = numOf(pfield(m, 19), 0);
+    if ((type === 1 || type === 8) && ((rawEntState || 0) !== 0 || (rawGadState || 0) !== 0)) {
+      const obKey = configId + ':' + (rawEntState || 0) + ':' + (rawGadState || 0);
+      if (!treeStateObs.has(obKey) && treeStateObs.size < 48) treeStateObs.set(obKey, { cfg: configId, state: rawEntState || 0, gadgetState: rawGadState || 0, count: 0, lastAt: 0 });
+      const ob = treeStateObs.get(obKey);
+      if (ob) { ob.count += 1; ob.lastAt = Date.now(); }
+    }
     // f64 FlowerEntityInfo: is_watered_today (bool, f2).
     // f42 CropPlantInfo: water_status enum (f1) 0=PLANT_WATERED, 1=PLANT_UNWATERED, 2=PLANT_DRIED.
     const waterStatus = piFields ? (numOf(pfield(piFields, 1), 0) ?? 0) : null;
@@ -1579,6 +1593,8 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       name: cfg ? cfg.name : ('#' + configId),
       category,
       shakeDropCount,
+      shakeFruitTotal,
+      shakeFruitRemain,
       x: pos ? pos.x : (prevNode ? prevNode.x : null),
       y: pos ? pos.y : (prevNode ? prevNode.y : 0),
       z: pos ? pos.z : (prevNode ? prevNode.z : null),
@@ -1613,7 +1629,11 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const flower = node.flower || prev.flower || null;
       let shakeDropCount = node.shakeDropCount;
       if (shakeDropCount === null || shakeDropCount === undefined) shakeDropCount = prev.shakeDropCount;
-      gatherNodes.set(node.guid, { ...prev, ...node, flower, shakeDropCount, addedAt: prev.addedAt });
+      let shakeFruitRemain = node.shakeFruitRemain;
+      if (shakeFruitRemain === null || shakeFruitRemain === undefined) shakeFruitRemain = prev.shakeFruitRemain;
+      let shakeFruitTotal = node.shakeFruitTotal;
+      if (shakeFruitTotal === null || shakeFruitTotal === undefined) shakeFruitTotal = prev.shakeFruitTotal;
+      gatherNodes.set(node.guid, { ...prev, ...node, flower, shakeDropCount, shakeFruitTotal, shakeFruitRemain, addedAt: prev.addedAt });
       // Server says this flower needs water again: let the next splash retry
       // immediately even if we optimistically marked it watered seconds ago.
       if (flower && flower.watered === false) autoWater.wateredGuids.delete(node.guid);
@@ -6778,6 +6798,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     seek: { phase: 'idle', originPos: null, serverPos: null, stand: null, targetGuid: null, nextAt: 0, idleSince: 0, lastMoveAt: 0 },
   };
   const shakeCd = new Map();        // tree guid -> cooldown-until (10s like Photon shake_cd)
+  const treeStateObs = new Map();    // passive obs of non-zero EntityData.state/gadget_state on trees
   const shakePendPick = new Map();  // drop guid -> { at } pending 943 ack (944)
   let shakeSession = null;          // per-tree shake session state machine
   const waterPickFailUntil = new Map();      // guid -> until (rejected/timeout flower backoff)
@@ -6989,7 +7010,12 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const d = waterDist2d(n, center);
       if (d <= radius) out.push({ n, d });
     }
-    out.sort((a, b) => a.d - b.d);
+    out.sort((a, b) => {
+      const fa = Number(a.n.shakeFruitRemain) > 0 ? 1 : 0;
+      const fb = Number(b.n.shakeFruitRemain) > 0 ? 1 : 0;
+      if (fa !== fb) return fb - fa;
+      return a.d - b.d;
+    });
     return out.map((x) => x.n);
   };
   const buildShakeAttackBody = (targetGuidNum, target) => {
@@ -7058,12 +7084,14 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     if (s.stage === 'swing') {
       const liveTree = gatherNodes.get(String(s.guid));
       const liveCount = liveTree && typeof liveTree.shakeDropCount === 'number' ? liveTree.shakeDropCount : null;
+      const liveFruitRemain = liveTree && typeof liveTree.shakeFruitRemain === 'number' ? liveTree.shakeFruitRemain : null;
       const cfgTree = { x: s.treePos.x, y: s.treePos.y, z: s.treePos.z };
       injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(s.guid))), pbVarint(2, SHAKE_INTERACT_TAG)]));
       injectCommand(125, buildShakeAttackBody(s.guid, cfgTree));
       s.swingIndex += 1;
       shakeTree.swingsSent += 1;
-      const countReached = liveCount !== null && liveCount <= 0 && s.swingIndex >= 1;
+      let countReached = liveCount !== null && liveCount <= 0 && s.swingIndex >= 1;
+      if (s.fruitPriority && liveFruitRemain === 0 && s.swingIndex >= 1) countReached = true;
       if (s.swingIndex >= Math.max(1, Number(shakeTree.swings) || 3) || countReached) {
         s.stage = 'stop'; s.nextAt = now + 140;
       } else {
@@ -7141,7 +7169,7 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       const t = nearTrees[0];
       shakeSession = {
         stage: 'interact', guid: String(t.guid), treePos: { x: Number(t.x), y: Number(t.y) || 0, z: Number(t.z) },
-        swingIndex: 0, drops: [], gotDrops: 0, nextAt: now + 320, queue: [], attempted: [],
+        swingIndex: 0, drops: [], gotDrops: 0, nextAt: now + 320, queue: [], attempted: [], fruitPriority: Number(t.shakeFruitRemain) > 0,
       };
       shakeTree.nextAt = now + 320;
       const ok2614 = injectCommand(2614, Buffer.concat([pbVarint(1, BigInt(String(t.guid))), pbVarint(2, SHAKE_INTERACT_TAG)]));
@@ -7165,7 +7193,12 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
       if ((waterSeekCd.get(String(n.guid)) || 0) > now) continue;
       far.push({ n, d: waterDist2d(n, center) });
     }
-    far.sort((a, b) => a.d - b.d);
+    far.sort((a, b) => {
+      const fa = Number(a.n.shakeFruitRemain) > 0 ? 1 : 0;
+      const fb = Number(b.n.shakeFruitRemain) > 0 ? 1 : 0;
+      if (fa !== fb) return fb - fa;
+      return a.d - b.d;
+    });
     if (far.length) { if (!beginSeekOf(shakeTree, far[0].n, now, 0, 'shakeTree')) shakeTree.nextAt = now + 500; return; }
     if (s.phase !== 'idle') {
       if (!s.idleSince) s.idleSince = now;
@@ -7191,18 +7224,19 @@ const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid,
     const now = Date.now();
     const center = shakeTree.seek && shakeTree.seek.originPos ? shakeTree.seek.originPos : playerPos;
     const range = Number(shakeTree.rangeM) || 120;
-    let candidates = 0, readyCount = 0;
+    let candidates = 0, readyCount = 0, fruitBearing = 0;
     for (const n of gatherNodes.values()) {
       if (!n || n.category !== 'tree' || n.x === null || n.x === undefined || n.z === null || n.z === undefined) continue;
       if (typeof n.shakeDropCount !== 'number' || n.shakeDropCount <= 0) continue;
       if (!center || waterDist2d(n, center) > range) continue;
       candidates += 1;
+      if (Number(n.shakeFruitRemain) > 0) fruitBearing += 1;
       if (shakeEligible(n, now)) readyCount += 1;
     }
     return {
       enabled: shakeTree.enabled, teleport: shakeTree.teleport !== false, pickDrops: shakeTree.pickDrops !== false,
       rangeM: shakeTree.rangeM, gatherRangeM: shakeTree.gatherRangeM, swings: shakeTree.swings, intervalMs: shakeTree.intervalMs,
-      candidates, readyCount, rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
+      candidates, readyCount, fruitBearing, treeStateObs: [...treeStateObs.values()].sort((a, b) => b.lastAt - a.lastAt).slice(0, 20), rounds: shakeTree.rounds || 0, swingsSent: shakeTree.swingsSent || 0, picked: shakeTree.picked || 0, teleports: shakeTree.teleports || 0,
       failed: shakeTree.failed || 0, seekPhase: shakeTree.seek ? shakeTree.seek.phase : 'idle', active: !!shakeSession, lastError: shakeTree.lastError || null,
     };
   };
