@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHarness, waitFor, fieldNum } from './helpers.mjs';
+import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
+
+const ent = (guid, cfg, type, x, z, shakeOrNull) => {
+  const parts = [pbVarint(1, guid), pbVarint(2, type), pbVarint(3, cfg), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])])];
+  if (shakeOrNull !== null) parts.push(pbMessage(40, [pbVarint(4, shakeOrNull)]));
+  return Buffer.concat(parts);
+};
+const drop909 = (srcGuid, dropGuid, cfg, x) => Buffer.concat([
+  pbMessage(1, [pbVarint(1, srcGuid), pbVarint(2, 50295)]),
+  pbBytes(4, Buffer.concat([pbVarint(1, dropGuid), pbVarint(2, 101), pbVarint(3, cfg), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, 0)])])]), pbMessage(44, [pbVarint(1, cfg), pbVarint(2, 1)])])),
+]);
+const mkH = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shake-cnt-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stateFile = path.join(dir, 's.json');
+  fs.writeFileSync(stateFile, JSON.stringify({ sceneId: 2, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 0, z: 0 } }));
+  return createHarness(t, { stateFile });
+};
+
+test('candidates stays stable total of shakeDropCount>0 trees (includes bamboo & cactus, ignores cooldowns)', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, Buffer.concat([
+    pbMessage(1, [ent(9001, 50295, 1, 2, 0, 5)]),
+    pbMessage(1, [ent(9002, 50270, 1, 3, 0, 7)]),
+    pbMessage(1, [ent(9003, 50362, 1, 4, 0, 4)]),
+    pbMessage(1, [ent(9004, 50135, 1, 5, 0, 0)]),
+    pbMessage(1, [ent(9005, 50135, 1, 6, 0, null)]),
+  ]));
+  assert.equal(h.dec.shakeTreeState.candidates, 3, 'plum + bamboo + cactus counted; 0 and unknown excluded');
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 1, intervalMs: 250, pickDrops: false });
+  await waitFor(() => h.dec.shakeTreeState.rounds >= 1, 3000);
+  assert.equal(h.dec.shakeTreeState.candidates, 3, '10s per-tree target cooldown does NOT shrink displayed 可摇果树 total');
+  assert.ok(h.dec.shakeTreeState.readyCount < 3, 'readyCount reflects cooldown-eligible subset');
+  h.dec.setShakeTree({ enabled: false });
+});
+
+test('shake picks nearby leftover ground drops and late 909 drops including bamboo shoots 30268', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, Buffer.concat([
+    pbMessage(1, [ent(9101, 50270, 1, 2, 0, 20)]),
+    pbMessage(1, [dropEntity(92001, 30268, 3, 1)]),
+  ]));
+  function dropEntity(guid, cfg, x, z) {
+    return Buffer.concat([pbVarint(1, guid), pbVarint(2, 101), pbVarint(3, cfg), pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])]), pbMessage(21, []), pbMessage(44, [pbVarint(1, cfg), pbVarint(2, 1)])]);
+  }
+  h.dec.setShakeTree({ enabled: true, teleport: false, gatherRangeM: 10, swings: 1, intervalMs: 260, pickDrops: true });
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 125 && fieldNum(f.body, 11) === 3), 3000);
+  h.s2c(909, drop909(9101, 92002, 30268, 4));
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 943 && fieldNum(f.body, 1) === 92001), 4000);
+  await waitFor(() => h.injected.some((f) => f && f.cmdId === 943 && fieldNum(f.body, 1) === 92002), 4000);
+  h.s2c(944, pbVarint(2, 92001));
+  h.s2c(944, pbVarint(2, 92002));
+  await waitFor(() => h.dec.shakeTreeState.picked >= 2, 2000);
+  assert.equal(h.dec.shakeTreeState.picked, 2, 'both pre-existing nearby drop and session drop credited via 944');
+  h.dec.setShakeTree({ enabled: false });
+});
+
+test('partial 5016 carrying only guid + tree_info f4=0 updates shakeDropCount and removes from candidates', async (t) => {
+  const h = mkH(t);
+  h.s2c(5018, pbMessage(1, [ent(9301, 50295, 1, 3, 0, 8)]));
+  assert.equal(h.dec.shakeTreeState.candidates, 1);
+  h.s2c(5016, pbMessage(1, [Buffer.concat([pbVarint(1, 9301), pbMessage(40, [pbVarint(4, 0)])])]));
+  assert.equal(h.dec.shakeTreeState.candidates, 0, 'partial 5016 inherited type/cfg from prev node and zeroed shakeDropCount');
+});
