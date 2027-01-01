@@ -1,0 +1,184 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createHarness, spawnEntities } from './helpers.mjs';
+import { createPage } from '../server/src/page.js';
+import { parseDeep, pfield, numOf } from '../server/src/deep.js';
+
+function makeVmPage(t) {
+  class FakeEl {
+    constructor(tag = 'div') {
+      this.tagName = String(tag).toUpperCase(); this.style = {}; this.children = [];
+      this.value = ''; this.checked = false; this.disabled = false; this.textContent = ''; this.className = '';
+      this.width = 640; this.height = 440; this.clientWidth = 640; this.clientHeight = 440;
+      this.listeners = {}; this._html = ''; this.complete = false; this.naturalWidth = 0;
+      const self = this;
+      this.classList = { add(c) { const s = new Set(self.className.split(/\s+/).filter(Boolean)); s.add(c); self.className = [...s].join(' '); }, remove(c) { self.className = self.className.split(/\s+/).filter((x) => x !== c).join(' '); } };
+      const noop = () => {};
+      const grad = { addColorStop: noop };
+      this._ctx = { clearRect: noop, beginPath: noop, arc: noop, fill: noop, stroke: noop, moveTo: noop, lineTo: noop, closePath: noop, save: noop, restore: noop, fillRect: noop, fillText: noop, drawImage: noop, setLineDash: noop, setTransform: noop, createRadialGradient: () => grad };
+    }
+    set innerHTML(v) { this._html = String(v); if (!v) this.children = []; }
+    get innerHTML() { return this._html; }
+    get firstChild() { return this.children[0] || null; }
+    get lastChild() { return this.children[this.children.length - 1] || null; }
+    appendChild(c) { this.children.push(c); c.parent = this; return c; }
+    addEventListener(t, fn) { (this.listeners[t] || (this.listeners[t] = [])).push(fn); }
+    getContext() { return this._ctx; }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 640, height: 440 }; }
+  }
+  const byId = new Map();
+  const posts = [];
+  const document = {
+    activeElement: null,
+    getElementById(id) { if (!byId.has(id)) byId.set(id, new FakeEl()); return byId.get(id); },
+    createElement(tag) { return new FakeEl(tag); },
+    addEventListener() {},
+  };
+  const fetchMock = (url, opts) => {
+    const u = String(url);
+    if (opts && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      posts.push({ url: u, body });
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, target: { x: 5, y: 1, z: 6 } }) });
+    }
+    return new Promise(() => {});
+  };
+  const ctx = vm.createContext({ document, window: { devicePixelRatio: 1, addEventListener() {} }, navigator: { language: 'zh-CN' }, localStorage: { getItem: () => null, setItem: () => {} }, fetch: fetchMock, setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {}, btoa: (s) => Buffer.from(s, 'binary').toString('base64'), atob: (s) => Buffer.from(s, 'base64').toString('binary'), console: { log() {}, warn() {}, error() {} } });
+  return createPage({ relay: { counters: {}, fastTravelState: { points: [] } }, decoder: null, host: '127.0.0.1', port: 0 }).then(async (page) => {
+    t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
+    const html = await (await fetch('http://127.0.0.1:' + page.port + '/')).text();
+    const m = html.match(/<script>([\s\S]*?)<\/script>/);
+    vm.runInContext(m[1], ctx);
+    const api = vm.runInContext('globalThis.__sphereRadarTest', ctx);
+    return { api, byId, posts, html };
+  });
+}
+
+test('sphereProject math: spherical coordinates, arc-length invariance across R, unit vectors', async (t) => {
+  const { api } = await makeVmPage(t);
+  const p0 = api.sphereProject(0, 0, 200);
+  assert.equal(p0.dist, 0); assert.equal(p0.rho, 0); assert.ok(Math.abs(p0.latDeg - 90) < 1e-9);
+  const pn = api.sphereProject(0, 20, 200);
+  assert.ok(Math.abs(pn.rho - 0.1) < 1e-12, 'rho = dist / R');
+  assert.ok(pn.latDeg < 90 && pn.latDeg > 0, 'north offset reduces latitude from pole');
+  assert.ok(Math.abs(pn.lonDeg) < 1e-6, 'due north lon ~0');
+  const pe = api.sphereProject(20, 0, 200);
+  assert.ok(Math.abs(pe.lonDeg - 90) < 1e-6, 'due east lon = +90 deg');
+  for (const [x, z] of [[0, 0], [20, 0], [0, 20], [-37.3, 44.8]]) {
+    const a = api.sphereProject(x, z, 100), b = api.sphereProject(x, z, 400);
+    assert.ok(Math.abs(a.arcM - Math.hypot(x, z)) < 1e-9 && a.arcM === b.arcM, 'arc length unchanged by R');
+    for (const p of [a, b]) assert.ok(Math.abs(Math.hypot(p.ux, p.uy, p.uz) - 1) < 1e-9, 'unit normal has norm 1');
+    assert.ok(Math.abs(a.lonDeg - b.lonDeg) < 1e-9, 'longitude unchanged by R');
+  }
+});
+
+function harnessWithPlayer(t, withPlayer = true) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ptpl-sph-'));
+  const sf = path.join(dir, 's.json');
+  const state = withPlayer ? { sceneId: 10000030, sceneConfigId: 2, playerGuid: '10001', playerPos: { x: 0, y: 1, z: 0 } } : {};
+  fs.writeFileSync(sf, JSON.stringify(state));
+  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); });
+  return createHarness(t, { stateFile: sf });
+}
+const read150Pos = (body) => {
+  const f6 = pfield(parseDeep(body), 6);
+  const raw = f6.raw;
+  return { x: raw.readFloatLE(1), y: raw.readFloatLE(6), z: raw.readFloatLE(11) };
+};
+
+test('decoder getRadar enrichment and direct 150 teleportToPosition / standoff / rate-limit / return origin', (t) => {
+  const h = harnessWithPlayer(t, true);
+  spawnEntities(h, [{ guid: 6101, configId: 41003, type: 7, x: 10, z: 8 }]);
+  const r = h.dec.getRadar();
+  assert.ok(r.player && r.player.x === 0 && r.player.z === 0);
+  const cpt = r.points.find((p) => p.creature === true && Number(p.configId) === 41003);
+  assert.ok(cpt && Object.prototype.hasOwnProperty.call(cpt, 'icon') && Object.prototype.hasOwnProperty.call(cpt, 'sizeStar') && Object.prototype.hasOwnProperty.call(cpt, 'rarity'), 'creature points enriched with icon/star/rarity');
+  assert.equal(r.teleport.canReturn, false);
+  const r1 = h.dec.teleportToPosition({ x: 100, y: 5, z: 120, standoffM: 0, snapGround: false });
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(h.injected.filter((f) => f && f.cmdId === 902).length, 0, 'never uses 902 for radar position teleport');
+  const sent150 = h.injected.filter((f) => f && f.cmdId === 150);
+  assert.equal(sent150.length, 1);
+  const p1 = read150Pos(sent150[0].body);
+  assert.ok(Math.abs(p1.x - 100) < 0.01 && Math.abs(p1.y - 5.3) < 0.01 && Math.abs(p1.z - 120) < 0.01, '150 body floats match exact target + 0.3 lift: ' + JSON.stringify(p1));
+  // rate limit within 800ms
+  const rFast = h.dec.teleportToPosition({ x: 200, y: 5, z: 220, standoffM: 0 });
+  assert.equal(rFast.ok, false); assert.ok(String(rFast.error).includes('太快'));
+  t.mock.timers.tick(1000);
+  const r2 = h.dec.teleportToPosition({ x: 100, y: 5, z: 120, standoffM: 1.6, snapGround: false });
+  assert.equal(r2.ok, true);
+  const p2 = read150Pos(h.injected.filter((f) => f && f.cmdId === 150).slice(-1)[0].body);
+  const dLand = Math.hypot(p2.x, p2.z), dTar = Math.hypot(100, 120);
+  assert.ok(Math.abs(dLand - (dTar - 1.6)) < 0.05, 'standoff 1.6m from target toward player: dLand=' + dLand.toFixed(2));
+  assert.ok(Math.abs(p2.y - 5.35) < 0.02, 'standoff y lift +0.35 like Photon');
+  t.mock.timers.tick(1000);
+  const rb = h.dec.returnRadarOrigin();
+  assert.equal(rb.ok, true);
+  const pb = read150Pos(h.injected.filter((f) => f && f.cmdId === 150).slice(-1)[0].body);
+  assert.ok(Math.abs(pb.x) < 0.01 && Math.abs(pb.z) < 0.01 && Math.abs(pb.y - 1) < 0.01, 'return origin restores original player coords');
+});
+
+test('teleportToPosition rejects cleanly when player position unknown and sends nothing', (t) => {
+  const h = harnessWithPlayer(t, false);
+  const res = h.dec.teleportToPosition({ x: 10, y: 2, z: 10, standoffM: 0 });
+  assert.equal(res.ok, false);
+  assert.equal(h.injected.filter((f) => f && f.cmdId === 150).length, 0);
+});
+
+test('HTTP /api/radar-teleport and /api/radar-return boundaries and forwarding', async (t) => {
+  const calls = [];
+  const mockRelay = {
+    counters: {}, fastTravelState: { points: [] },
+    teleportToPosition(opts) { calls.push(opts); return opts && opts.badBiz ? { ok: false, error: '业务拒绝测试' } : { ok: true, target: { x: opts.x, y: opts.y, z: opts.z } }; },
+    returnRadarOrigin() { return { ok: true, target: { x: 0, y: 1, z: 0 } }; },
+  };
+  const page = await createPage({ relay: mockRelay, decoder: null, host: '127.0.0.1', port: 0 });
+  t.after(() => new Promise((resolve) => { if (page.server.closeAllConnections) page.server.closeAllConnections(); page.server.close(() => resolve()); }));
+  const base = 'http://127.0.0.1:' + page.port;
+  const post = (u, obj) => fetch(base + u, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj) });
+  let res = await post('/api/radar-teleport', { x: 'bad', z: 3 });
+  assert.equal(res.status, 400); assert.equal(calls.length, 0);
+  res = await post('/api/radar-teleport', { x: 1, z: 3, standoffM: -2 }); assert.equal(res.status, 400); assert.equal(calls.length, 0);
+  res = await post('/api/radar-teleport', { x: 1, z: 3, standoffM: 12 }); assert.equal(res.status, 400); assert.equal(calls.length, 0);
+  res = await post('/api/radar-teleport', { x: 1, z: 3, snapGround: 'yes' }); assert.equal(res.status, 400); assert.equal(calls.length, 0);
+  res = await post('/api/radar-teleport', { guid: 'abc' }); assert.equal(res.status, 400); assert.equal(calls.length, 0);
+  res = await post('/api/radar-teleport', { guid: '12345', standoffM: 1.6 });
+  assert.equal(res.status, 200); assert.equal(calls.length, 1); assert.equal(calls[0].guid, '12345');
+  res = await post('/api/radar-return', {});
+  assert.equal(res.status, 200);
+});
+
+test('sphere radar UI: filters, draw projection list, selection shows coords and NEVER teleports until button/send', async (t) => {
+  const { api, byId, posts } = await makeVmPage(t);
+  const mk = (guid, rarity, x, z, extra = {}) => Object.assign({ guid: String(guid), id: String(guid), configId: 41000 + Number(guid) % 10, creature: true, kind: 'insect', nameZh: '生物' + guid, rarity, sizeStar: 2, colorId: 0, x, y: 0, z }, extra);
+  const r = { player: { x: 0, y: 0, z: 0, yaw: null }, points: [mk(101, 1, 3, 4, { kind: 'fish' }), mk(102, 3, 5, 5), mk(103, 2, -4, 2, { colorId: 7 }), { guid: '900', creature: false, x: 1, z: 1 }], teleport: { canReturn: false } };
+  const state = { radar: r };
+  api.renderRadarPanel(state);
+  assert.equal(byId.get('radarStatTotal').textContent, '3');
+  assert.equal(byId.get('radarStatSpecies').textContent, '3');
+  assert.ok(api.radarUi.projected.length >= 2, 'drawSphereRadar projects front creature points onto screen');
+  // Toggle fish off
+  api.radarUi.showFish = false; api.renderRadarPanel(state);
+  assert.equal(byId.get('radarStatShown').textContent, '2');
+  api.radarUi.showFish = true; api.radarUi.rank = 'shiny'; api.renderRadarPanel(state);
+  assert.equal(byId.get('radarStatShown').textContent, '1');
+  api.radarUi.rank = 'all'; api.renderRadarPanel(state);
+  // Select point 101 -> detail shown, zero POSTs issued
+  api.selectRadarTarget('101', true);
+  assert.equal(byId.get('radarDetailBody').style.display, '');
+  assert.ok(byId.get('radarDLon').textContent.includes('°') && byId.get('radarDLat').textContent.includes('°'));
+  assert.equal(posts.length, 0, 'selecting creature never triggers teleport POST');
+  // Explicit send triggers exactly one POST /api/radar-teleport with guid and standoff
+  await api.send(false);
+  const tpPosts = posts.filter((p) => p.url === '/api/radar-teleport');
+  assert.equal(tpPosts.length, 1, 'explicit send posts once to /api/radar-teleport');
+  assert.equal(tpPosts[0].body.guid, '101');
+  assert.equal(typeof tpPosts[0].body.standoffM, 'number');
+  // Sort mode cycle labels
+  assert.equal(api.getState().sortMode, 0);
+});

@@ -79,4 +79,3 @@ test('autoEat fixedMode scans bag dishes and eats ONLY selected configId (mutual
   await waitFor(() => h2.injected.some((f) => f && f.cmdId === 1619), 3000);
   assert.equal(fieldNum(h2.injected.filter((f) => f && f.cmdId === 1619)[0].body, 1), 50001, 'fixed mode ignores quickbar slot0 and eats chosen bag dish guid 50001');
 });
-

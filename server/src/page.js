@@ -529,6 +529,29 @@ const PAGE = `<!doctype html>
     .grid { grid-template-columns: 1fr 1fr; }
   }
 .cap-shiny-badge { background: #fae8ff; color: #c026d3; border: 1px solid #f5d0fe; }
+
+  .radar-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+  .radar-chip { padding: 4px 10px; border: 1px solid #d4c19c; border-radius: 999px; background: #fffdf6; color: #6b5a45; font: inherit; font-size: 12px; cursor: pointer; }
+  .radar-chip.on { background: #c86a2a; border-color: #c86a2a; color: #fff; font-weight: 700; }
+  .radar-stats { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
+  .radar-stat { flex: 1; min-width: 96px; background: var(--paper-3); border: 1px solid #dccbae; border-radius: 12px; padding: 6px 10px; display: flex; flex-direction: column; cursor: pointer; user-select: none; }
+  .radar-stat strong { font-size: 16px; color: var(--brown); font-family: Consolas, monospace; }
+  .radar-stat span { font-size: 11px; color: var(--ink-soft); }
+  .radar-main { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr); gap: 12px; align-items: start; margin-top: 8px; }
+  @media (max-width: 1100px) { .radar-main { grid-template-columns: 1fr; } }
+  .radar-canvas { width: 100%; height: 440px; display: block; border-radius: 14px; background: #f7f1e5; border: 1px solid #dccbae; cursor: grab; touch-action: none; }
+  .radar-side { background: var(--paper-3); border: 1px solid #dccbae; border-radius: 14px; padding: 10px 12px; min-height: 440px; box-sizing: border-box; }
+  .radar-detail-title { font-size: 15px; font-weight: 800; color: var(--brown); margin-bottom: 4px; }
+  .radar-kv { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px dashed #e5d6bd; }
+  .radar-kv span { color: var(--ink-soft); flex: none; }
+  .radar-kv strong { font-weight: 600; text-align: right; word-break: break-all; }
+  .radar-list-head { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; font-size: 12.5px; color: var(--ink-soft); }
+  .radar-list { max-height: 280px; overflow-y: auto; margin-top: 6px; border: 1px solid #e3d3b8; border-radius: 10px; background: #fffdf6; }
+  .radar-row { display: grid; grid-template-columns: 4px 44px minmax(110px, 1.4fr) 44px minmax(130px, 1.2fr) 62px 56px; align-items: center; gap: 6px; padding: 5px 8px 5px 0; font-size: 12px; border-bottom: 1px solid #f2e8d5; cursor: pointer; }
+  .radar-row:last-child { border-bottom: none; }
+  .radar-row:hover { background: #f9f1e3; }
+  .radar-row.sel { background: #fbead3; }
+  .radar-row .bar { align-self: stretch; border-radius: 2px; margin: 2px 0 2px 4px; }
 </style>
 <body>
 <header class='topbar'>
@@ -590,7 +613,7 @@ const PAGE = `<!doctype html>
     </div>
     <div class='nav-group'>
       <div class='nav-group-title'>世界</div>
-      <button class='nav-item' id='nav-esp' type='button'>透视 ESP</button>
+      <button class='nav-item' id='nav-esp' type='button'>生物雷达</button>
       <button class='nav-item' id='nav-camera' type='button'>镜头与世界</button>
       <button class='nav-item' id='nav-building' type='button'>建造</button>
     </div>
@@ -1092,9 +1115,67 @@ const PAGE = `<!doctype html>
       <section class='card'>
         <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
-          <h2>透视 ESP</h2>
+          <h2>生物雷达</h2>
+          <span class='sub' id='radarLiveBadge'>球面投影雷达</span>
         </div>
-        <div class='sub'>本工具不提供游戏内 ESP 叠层；附近的生物与捕捉记录继续显示在右侧栏。</div>
+        <div class='row' style='flex-wrap:wrap;gap:8px;align-items:center'>
+          <input type='search' id='radarSearch' placeholder='搜索生物名称 / ID（ESC 清空）' style='flex:1;min-width:180px;padding:6px 10px;border:2px solid #d4c19c;border-radius:8px;font:inherit;background:#fffdf6;color:var(--ink)'>
+          <div class='radar-chips' id='radarRankChips'>
+            <button type='button' class='radar-chip on' data-rank='all'>全部</button>
+            <button type='button' class='radar-chip' data-rank='3'>金</button>
+            <button type='button' class='radar-chip' data-rank='2'>紫</button>
+            <button type='button' class='radar-chip' data-rank='1'>普通</button>
+            <button type='button' class='radar-chip' data-rank='shiny'>炫彩</button>
+          </div>
+        </div>
+        <div class='row' style='flex-wrap:wrap;gap:10px;align-items:center;margin-top:6px'>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowFish' checked> <span>显示鱼类</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarFollowPlayer' checked> <span>视角跟随玩家</span></label>
+          <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarShowBack'> <span>背面淡化显示</span></label>
+          <label class='field'>区域 <select id='radarRegion'><option value='all'>全部区域</option></select></label>
+          <label class='field'>球体半径 R <input type='number' id='radarPlanetR' min='20' max='10000' step='10' value='200' style='width:72px'></label>
+          <button type='button' class='btn' id='radarHomeBtn'>回到玩家</button>
+          <span class='sub' style='font-size:11px'>R 仅影响球面展示比例，不影响传送落点</span>
+        </div>
+        <div class='radar-stats'>
+          <div class='radar-stat' title='在场生物总数'><strong id='radarStatTotal'>0</strong><span>在场生物</span></div>
+          <div class='radar-stat' title='不同物种数量'><strong id='radarStatSpecies'>0</strong><span>物种数</span></div>
+          <div class='radar-stat' id='radarSortBox' title='点击切换列表排序（稀有度/数量/名称）'><strong id='radarStatShown'>0</strong><span id='radarSortLabel'>显示中 · 排序：稀有度</span></div>
+        </div>
+        <div class='radar-main'>
+          <div>
+            <canvas id='sphereRadarCanvas' class='radar-canvas'></canvas>
+            <div class='sub' style='margin-top:4px;font-size:11.5px'>拖拽旋转球面 · 滚轮缩放 · 双击回正玩家 · 单击点选生物（传送需点右侧按钮）</div>
+          </div>
+          <div class='radar-side'>
+            <div class='sub' id='radarDetailEmpty'>在球体或下方列表点击一只生物查看球面坐标与详情；传送需显式点击「传送到位置」按钮。</div>
+            <div id='radarDetailBody' style='display:none'>
+              <div class='radar-detail-title' id='radarDName'>-</div>
+              <div class='sub' id='radarDMeta'>-</div>
+              <div class='radar-kv'><span>球面经度 lon</span><strong id='radarDLon'>-</strong></div>
+              <div class='radar-kv'><span>球面纬度 lat</span><strong id='radarDLat'>-</strong></div>
+              <div class='radar-kv'><span>球心角 / 参考弧距</span><strong id='radarDRho'>-</strong></div>
+              <div class='radar-kv'><span>世界坐标 (x, y, z)</span><strong id='radarDW'>-</strong></div>
+              <div class='radar-kv'><span>距玩家直线距离</span><strong id='radarDDist'>-</strong></div>
+              <div class='row' style='gap:8px;flex-wrap:wrap;margin-top:8px'>
+                <label class='field'>站距 <select id='radarTpMode'><option value='1.6'>旁站 1.6m</option><option value='0'>落点 0m</option><option value='2.5'>旁站 2.5m</option></select></label>
+                <label class='field' style='flex-direction:row;align-items:center;gap:4px'><input type='checkbox' id='radarSnapGround' checked> <span>贴地修正</span></label>
+              </div>
+              <div class='row' style='gap:6px;flex-wrap:wrap;margin-top:8px'>
+                <button type='button' class='btn primary' id='radarTpBtn'>传送到位置</button>
+                <button type='button' class='btn' id='radarBackBtn'>返回原位</button>
+                <button type='button' class='btn' id='radarFocusBtn'>定位视角</button>
+                <button type='button' class='btn' id='radarClearSelBtn'>取消选择</button>
+              </div>
+            </div>
+            <div class='sub' id='radarTpStatus' style='margin-top:6px'>传送通过 cmd 150 位置上报直达目标旁，不占用官方传送点。</div>
+          </div>
+        </div>
+        <div class='radar-list-head'>
+          <span>生物列表（单击选中并在球面上定位；同名合并模式下点「数量」合并显示）</span>
+          <button type='button' class='btn' id='radarSortBtn'>列表排序：稀有度</button>
+        </div>
+        <div class='radar-list' id='radarList'></div>
       </section>
     </div>
     <div class='page-panel' id='page-camera' data-page='camera'>
@@ -1522,6 +1603,7 @@ function render(st) {
   }
   }
   renderCreatures(st.creatures || []);
+  renderRadarPanel(st);
   renderAuto(st);
   renderChopState(st.autoChop || {});
   renderMiningState(st.autoMining || {});
@@ -3287,10 +3369,628 @@ function bindLockProtectionEvents() {
     for (const g of lastBagProtData.guids || []) await sendBagLock({ lock: false, guid: g });
   });
 }
+
+const radarUi = {
+  rank: 'all', search: '', showFish: true, followPlayer: true, showBack: false, region: 'all',
+  planetR: 200, sortMode: 0, selectedGuid: null, viewYaw: 0, viewPitch: 0.8, zoom: 1.3,
+  lastPlayerPos: null, playerHeadingDeg: null, icons: {}, projected: [], tpBusyUntil: 0,
+  drag: null, listKey: '', regionKey: '', bound: false, lastSelSnap: null,
+};
+let lastRadarState = null;
+const RADAR_SORT_NAMES = ['稀有度', '数量', '名称'];
+const RADAR_RANK_COLORS = { 1: '#7c6a55', 2: '#7a5bc7', 3: '#c48a0a' };
+
+function sphereProject(x, z, R) {
+  const rr = Number(R) > 0 ? Number(R) : 200;
+  const dx = Number(x) || 0, dz = Number(z) || 0;
+  const dist = Math.hypot(dx, dz);
+  const rho = dist / rr;
+  const az = Math.atan2(dx, dz);
+  const ux = Math.sin(rho) * Math.sin(az), uy = Math.cos(rho), uz = Math.sin(rho) * Math.cos(az);
+  const latDeg = Math.asin(Math.max(-1, Math.min(1, uy))) * 180 / Math.PI;
+  const lonDeg = Math.atan2(ux, uz) * 180 / Math.PI;
+  return { dist, rho, arcM: dist, latDeg, lonDeg, ux, uy, uz };
+}
+function radarVecFromLonLat(lonDeg, latDeg) {
+  const la = latDeg * Math.PI / 180, lo = lonDeg * Math.PI / 180;
+  return { x: Math.cos(la) * Math.sin(lo), y: Math.sin(la), z: Math.cos(la) * Math.cos(lo) };
+}
+function radarRotateVec(v, yaw, pitch) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const x1 = v.x * cy + v.z * sy, z1 = -v.x * sy + v.z * cy, y1 = v.y;
+  return { x: x1, y: y1 * cp - z1 * sp, z: y1 * sp + z1 * cp };
+}
+function radarAnglesForVector(p) {
+  return { yaw: Math.atan2(-p.ux, p.uz), pitch: Math.atan2(p.uy, Math.hypot(p.ux, p.uz)) };
+}
+function radarPointColor(c) {
+  if (Number(c.colorId) > 0) return '#be185d';
+  return RADAR_RANK_COLORS[Number(c.rarity)] || '#94a3b8';
+}
+function radarPointName(c) {
+  return c.nameZh || c.name || ('#' + (c.configId || c.guid));
+}
+function radarCreatureList(r) {
+  const pts = r && Array.isArray(r.points) ? r.points : [];
+  return pts.filter((p) => p.creature === true && p.x !== null && p.x !== undefined && p.z !== null && p.z !== undefined);
+}
+function radarDistToPlayer(c, player) {
+  if (player && Number.isFinite(Number(player.x)) && Number.isFinite(Number(player.z))) return Math.hypot(Number(c.x) - Number(player.x), Number(c.z) - Number(player.z));
+  if (c.distance !== null && c.distance !== undefined && Number.isFinite(Number(c.distance))) return Number(c.distance);
+  return null;
+}
+function radarFilteredList(r) {
+  const all = radarCreatureList(r);
+  const q = String(radarUi.search || '').trim().toLowerCase();
+  return all.filter((c) => {
+    if (radarUi.rank === 'shiny') { if (!(Number(c.colorId) > 0)) return false; }
+    else if (radarUi.rank !== 'all') { if (Number(c.rarity) !== Number(radarUi.rank)) return false; }
+    if (!radarUi.showFish && c.kind === 'fish') return false;
+    if (radarUi.region !== 'all' && c.terrainRegion !== radarUi.region) return false;
+    if (q) {
+      const nm = radarPointName(c).toLowerCase();
+      const cid = String(c.configId || '');
+      if (nm.indexOf(q) < 0 && cid.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+}
+function radarCmpDefault(a, b) {
+  const ra = a.rarity === null || a.rarity === undefined ? -1 : Number(a.rarity);
+  const rb = b.rarity === null || b.rarity === undefined ? -1 : Number(b.rarity);
+  if (rb !== ra) return rb - ra;
+  const sa = Number(a.sizeStar) || 0, sb = Number(b.sizeStar) || 0;
+  if (sb !== sa) return sb - sa;
+  return 0;
+}
+function radarRowsForList(r, filtered, player) {
+  const enrich = (c) => {
+    const pr = sphereProject(c.x, c.z, radarUi.planetR);
+    return { guid: String(c.guid || c.id), name: radarPointName(c), rarity: c.rarity, sizeStar: c.sizeStar, colorId: c.colorId, count: 1, lonDeg: pr.lonDeg, latDeg: pr.latDeg, dist: radarDistToPlayer(c, player), rep: c };
+  };
+  if (radarUi.sortMode !== 1) {
+    const arr = filtered.map(enrich);
+    if (radarUi.sortMode === 2) arr.sort((a, b) => a.name.localeCompare(b.name, 'zh'));
+    else arr.sort((a, b) => { const base = radarCmpDefault(a.rep, b.rep); if (base !== 0) return base; return (a.dist || 0) - (b.dist || 0); });
+    return arr;
+  }
+  const merged = new Map();
+  for (const c of filtered) {
+    const nm = radarPointName(c);
+    const d = radarDistToPlayer(c, player);
+    if (!merged.has(nm)) { merged.set(nm, { items: [], minD: Infinity }); }
+    const m = merged.get(nm);
+    m.items.push(c);
+    if (d !== null && d < m.minD) m.minD = d;
+  }
+  const out = [];
+  for (const [nm, m] of merged.entries()) {
+    const sorted = m.items.slice().sort((a, b) => (radarDistToPlayer(a, player) || 0) - (radarDistToPlayer(b, player) || 0));
+    const rep = enrich(sorted[0]);
+    const rarMax = Math.max.apply(null, m.items.map((it) => Number(it.rarity) || 0));
+    rep.name = nm; rep.count = m.items.length; rep.rarity = rarMax || null;
+    out.push(rep);
+  }
+  out.sort((a, b) => b.count - a.count || radarCmpDefault(a.rep, b.rep) || a.name.localeCompare(b.name, 'zh'));
+  return out;
+}
+function radarSetClass(el, cls, on) {
+  if (!el || !el.classList) return;
+  if (on) el.classList.add(cls);
+  else el.classList.remove(cls);
+}
+function radarIsPanelActive() {
+  const panel = $('page-esp');
+  if (!panel) return false;
+  return String(panel.className || '').indexOf('active') >= 0;
+}
+function setRadarFollow(on) {
+  radarUi.followPlayer = !!on;
+  const cb = $('radarFollowPlayer');
+  if (cb) cb.checked = radarUi.followPlayer;
+}
+function radarCenterViewOn(p) {
+  if (!p) return;
+  const pr = sphereProject(p.x, p.z, radarUi.planetR);
+  const an = radarAnglesForVector({ ux: pr.ux, uy: pr.uy, uz: pr.uz });
+  radarUi.viewYaw = an.yaw; radarUi.viewPitch = an.pitch;
+}
+function radarHomeToPlayer() {
+  const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+  const player = st && st.radar ? st.radar.player : null;
+  if (player && player.x !== null) radarCenterViewOn(player);
+  setRadarFollow(true);
+}
+function selectRadarTarget(guid, centerView) {
+  radarUi.selectedGuid = String(guid);
+  radarUi.listKey = '';
+  const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+  const list = st && st.radar ? radarCreatureList(st.radar) : [];
+  let found = null;
+  for (const c of list) { if (String(c.guid || c.id) === String(guid)) { found = c; break; } }
+  if (found) {
+    radarUi.lastSelSnap = { guid: String(guid), x: found.x, y: found.y, z: found.z, nameZh: radarPointName(found) };
+    if (centerView) { setRadarFollow(false); radarCenterViewOn(found); }
+  }
+  if (st) renderRadarPanel(st);
+}
+function radarSelectedPoint(r) {
+  if (!radarUi.selectedGuid) return null;
+  const list = radarCreatureList(r);
+  for (const c of list) {
+    if (String(c.guid || c.id) === String(radarUi.selectedGuid)) return { item: c, gone: false };
+  }
+  if (radarUi.lastSelSnap && String(radarUi.lastSelSnap.guid) === String(radarUi.selectedGuid)) {
+    return { item: radarUi.lastSelSnap, gone: true };
+  }
+  return null;
+}
+function radarIconImg(icon) {
+  if (!icon || typeof Image !== 'function') return null;
+  if (radarUi.icons[icon]) return radarUi.icons[icon];
+  try { const img = new Image(); img.src = '/ui/creatures/' + encodeURIComponent(icon); radarUi.icons[icon] = img; return img; } catch { return null; }
+}
+function radarCtx2d(cv) {
+  if (!cv || typeof cv.getContext !== 'function') return null;
+  try { return cv.getContext('2d'); } catch { return null; }
+}
+
+function drawSphereRadar() {
+  const cv = $('sphereRadarCanvas');
+  const ctx = radarCtx2d(cv);
+  if (!ctx || typeof ctx.clearRect !== 'function') return;
+  const w = Number(cv.clientWidth) || 640, h = Number(cv.clientHeight) || 440;
+  let dpr = 1;
+  if (typeof window !== 'undefined' && Number(window.devicePixelRatio) > 0) dpr = Number(window.devicePixelRatio);
+  const pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+  if (cv.width !== pw) cv.width = pw;
+  if (cv.height !== ph) cv.height = ph;
+  if (typeof ctx.setTransform === 'function') ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+  const r = st && st.radar ? st.radar : { points: [], player: null };
+  const player = r.player || null;
+  const R = radarUi.planetR;
+
+  if (radarUi.followPlayer && player && player.x !== null && player.x !== undefined) {
+    const pp = sphereProject(player.x, player.z, R);
+    const an = radarAnglesForVector(pp);
+    let dy = ((an.yaw - radarUi.viewYaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+    radarUi.viewYaw += dy * 0.18;
+    radarUi.viewPitch += (an.pitch - radarUi.viewPitch) * 0.18;
+  }
+  // Track player heading from position delta between state polls
+  if (player && player.x !== null && player.x !== undefined) {
+    if (radarUi.lastPlayerPos) {
+      const mdx = player.x - radarUi.lastPlayerPos.x, mdz = player.z - radarUi.lastPlayerPos.z;
+      if (Math.hypot(mdx, mdz) > 0.15) radarUi.playerHeadingDeg = Math.atan2(mdx, mdz) * 180 / Math.PI;
+    }
+    radarUi.lastPlayerPos = { x: Number(player.x), z: Number(player.z) };
+  }
+
+  const cx = w / 2, cy = h / 2, baseR = Math.min(w, h) * 0.42 * radarUi.zoom;
+  const cxC = cx, cyC = cy;
+  if (typeof ctx.createRadialGradient === 'function') {
+    const g = ctx.createRadialGradient(cxC - baseR * 0.3, cyC - baseR * 0.35, baseR * 0.1, cxC, cyC, baseR * 1.06);
+    g.addColorStop(0, '#fffdf7'); g.addColorStop(0.75, '#efe4ce'); g.addColorStop(1, '#d8c39d');
+    ctx.fillStyle = g;
+  } else ctx.fillStyle = '#efe4ce';
+  ctx.beginPath(); ctx.arc(cxC, cyC, baseR * 1.05, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(cxC, cyC, baseR, 0, Math.PI * 2);
+  ctx.fillStyle = '#f5ecda'; ctx.fill();
+  ctx.strokeStyle = '#9b7c56'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  const toScreen = (ux, uy, uz) => {
+    const v = radarRotateVec({ x: ux, y: uy, z: uz }, radarUi.viewYaw, radarUi.viewPitch);
+    return { sx: cxC + v.x * baseR, sy: cyC - v.y * baseR, z: v.z };
+  };
+  // Graticule (front hemisphere)
+  ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(155, 124, 86, 0.22)';
+  for (let lat = -60; lat <= 60; lat += 30) {
+    ctx.beginPath(); let pen = false;
+    for (let lon = 0; lon <= 360; lon += 6) {
+      const v = radarVecFromLonLat(lon, lat);
+      const s = toScreen(v.x, v.y, v.z);
+      if (s.z >= 0) { if (!pen) { ctx.moveTo(s.sx, s.sy); pen = true; } else ctx.lineTo(s.sx, s.sy); }
+      else pen = false;
+    }
+    if (ctx.stroke) ctx.stroke();
+  }
+  for (let lon = 0; lon < 360; lon += 30) {
+    ctx.beginPath(); let pen = false;
+    for (let lat = -90; lat <= 90; lat += 6) {
+      const v = radarVecFromLonLat(lon, lat);
+      const s = toScreen(v.x, v.y, v.z);
+      if (s.z >= 0) { if (!pen) { ctx.moveTo(s.sx, s.sy); pen = true; } else ctx.lineTo(s.sx, s.sy); }
+      else pen = false;
+    }
+    if (ctx.stroke) ctx.stroke();
+  }
+
+  const filtered = radarFilteredList(r);
+  const items = filtered.map((c) => {
+    const pr = sphereProject(c.x, c.z, R);
+    const s = toScreen(pr.ux, pr.uy, pr.uz);
+    return { c, pr, s };
+  });
+  radarUi.projected = [];
+  // Reference rings around player (16m / 32m ground distance on sphere surface)
+  if (player && player.x !== null && player.x !== undefined && typeof ctx.setLineDash === 'function') {
+    const pp = sphereProject(player.x, player.z, R);
+    const pn = { x: pp.ux, y: pp.uy, z: pp.uz };
+    let t1 = { x: pn.z, y: 0, z: -pn.x };
+    const tl = Math.hypot(t1.x, t1.z);
+    if (tl < 1e-4) t1 = { x: 1, y: 0, z: 0 }; else { t1.x /= tl; t1.z /= tl; }
+    const t2 = { x: pn.y * t1.z - pn.z * t1.y, y: pn.z * t1.x - pn.x * t1.z, z: pn.x * t1.y - pn.y * t1.x };
+    for (const rm of [16, 32]) {
+      const ang = rm / R;
+      ctx.beginPath(); let pen = false; ctx.strokeStyle = 'rgba(200, 106, 42, 0.35)';
+      for (let a = 0; a <= 360; a += 8) {
+        const th = a * Math.PI / 180, ca = Math.cos(ang), sa = Math.sin(ang), ct = Math.cos(th), stt = Math.sin(th);
+        const vx = ca * pn.x + sa * (ct * t1.x + stt * t2.x);
+        const vy = ca * pn.y + sa * (ct * t1.y + stt * t2.y);
+        const vz = ca * pn.z + sa * (ct * t1.z + stt * t2.z);
+        const s = toScreen(vx, vy, vz);
+        if (s.z >= 0) { if (!pen) { ctx.moveTo(s.sx, s.sy); pen = true; } else ctx.lineTo(s.sx, s.sy); }
+        else pen = false;
+      }
+      ctx.setLineDash([3, 4]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+
+  items.sort((a, b) => a.s.z - b.s.z);
+  let selEntry = null;
+  const selInfo = radarSelectedPoint(r);
+  const showText = items.length <= 30 || radarUi.zoom >= 1.5;
+  for (const e of items) {
+    const isSel = radarUi.selectedGuid && String(e.c.guid || e.c.id) === String(radarUi.selectedGuid);
+    const front = e.s.z >= 0;
+    if (!front && !radarUi.showBack) continue;
+    radarUi.projected.push({ guid: String(e.c.guid || e.c.id), sx: e.s.sx, sy: e.s.sy, front });
+    const col = radarPointColor(e.c);
+    ctx.save && ctx.save();
+    if (!front && typeof ctx.globalAlpha === 'number') ctx.globalAlpha = 0.3;
+    const sz = Number(e.c.sizeStar) || 0;
+    const rr = isSel ? 6 : (Number(e.c.rarity) >= 3 || Number(e.c.colorId) > 0 ? 5 : 4);
+    ctx.beginPath(); ctx.arc(e.s.sx, e.s.sy, rr + 1.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#fffdf7'; ctx.fill();
+    ctx.beginPath(); ctx.arc(e.s.sx, e.s.sy, rr, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+    const iconUrl = e.c.icon ? '/ui/creatures/' + encodeURIComponent(e.c.icon) : null;
+    const img = iconUrl ? radarIconImg(e.c.icon) : null;
+    if (img && img.complete && img.naturalWidth > 0 && typeof ctx.drawImage === 'function') {
+      ctx.drawImage(img, e.s.sx - 9, e.s.sy - 9, 18, 18);
+    }
+    if (isSel) { selEntry = e; if (typeof ctx.restore === 'function') ctx.restore(); continue; }
+    const highVal = (Number(e.c.rarity) >= 2 || Number(e.c.colorId) > 0 || e.c.isFishKing);
+    if (front && (showText || highVal) && typeof ctx.fillText === 'function') {
+      const label = radarPointName(e.c) + (e.c.isFishKing ? '♛' : '') + (sz >= 3 ? '★' : '');
+      ctx.font = '11px Microsoft YaHei, sans-serif';
+      ctx.fillStyle = 'rgba(255, 253, 247, 0.86)';
+      if (ctx.fillRect) ctx.fillRect(e.s.sx + 6, e.s.sy - 9, label.length * 11 + 4, 14);
+      ctx.fillStyle = col;
+      ctx.fillText(label, e.s.sx + 8, e.s.sy + 3);
+    }
+    if (typeof ctx.restore === 'function') ctx.restore();
+  }
+
+  // Selected highlight rings and label (or ghost if gone)
+  let selDraw = selEntry;
+  if (!selDraw && selInfo) {
+    const pr = sphereProject(selInfo.item.x, selInfo.item.z, R);
+    const s = toScreen(pr.ux, pr.uy, pr.uz);
+    selDraw = { c: selInfo.item, s, gone: selInfo.gone || !s || s.z < 0 };
+  }
+  if (selDraw && (selDraw.s.z >= 0 || radarUi.showBack)) {
+    const col = radarPointColor(selDraw.c);
+    ctx.beginPath(); ctx.arc(selDraw.s.sx, selDraw.s.sy, 13, 0, Math.PI * 2);
+    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke();
+    ctx.beginPath(); ctx.arc(selDraw.s.sx, selDraw.s.sy, 8, 0, Math.PI * 2);
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(selDraw.s.sx, selDraw.s.sy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = col; ctx.fill();
+    if (typeof ctx.fillText === 'function') {
+      ctx.font = 'bold 12px Microsoft YaHei, sans-serif';
+      ctx.fillStyle = '#3d2e20';
+      const nm = radarPointName(selDraw.c) + (selDraw.gone ? '（已离开）' : '');
+      ctx.fillText(nm, selDraw.s.sx + 15, selDraw.s.sy + 4);
+    }
+    // Link line from player to selected when both on front
+    if (player && player.x !== null && player.x !== undefined) {
+      const pp = sphereProject(player.x, player.z, R);
+      const ps = toScreen(pp.ux, pp.uy, pp.uz);
+      if (ps.z >= 0 && selDraw.s.z >= 0 && typeof ctx.setLineDash === 'function') {
+        ctx.beginPath(); ctx.setLineDash([4, 4]); ctx.strokeStyle = col; ctx.lineWidth = 1.2;
+        ctx.moveTo(ps.sx, ps.sy); ctx.lineTo(selDraw.s.sx, selDraw.s.sy); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
+  }
+
+  // Player marker last (on top)
+  if (player && player.x !== null && player.x !== undefined) {
+    const pp = sphereProject(player.x, player.z, R);
+    const ps = toScreen(pp.ux, pp.uy, pp.uz);
+    ctx.beginPath(); ctx.arc(ps.sx, ps.sy, 11, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(200, 106, 42, 0.4)'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.arc(ps.sx, ps.sy, 6.5, 0, Math.PI * 2);
+    ctx.fillStyle = ps.z >= 0 ? '#c86a2a' : 'rgba(200,106,42,0.4)'; ctx.fill();
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+    if (typeof ctx.fillText === 'function') {
+      ctx.font = 'bold 11px Microsoft YaHei, sans-serif'; ctx.fillStyle = '#c86a2a';
+      ctx.fillText(ps.z >= 0 ? '你' : '你(背面)', ps.sx - 6, ps.sy - 13);
+    }
+    let headDeg = radarUi.playerHeadingDeg;
+    if (player.yaw !== null && player.yaw !== undefined && Number.isFinite(Number(player.yaw))) {
+      const yv = Number(player.yaw);
+      headDeg = Math.abs(yv) <= Math.PI * 2 + 0.2 ? yv * 180 / Math.PI : yv;
+    }
+    if (ps.z >= 0 && headDeg !== null && headDeg !== undefined && typeof ctx.lineTo === 'function') {
+      const la = (Number(headDeg) - 90) * Math.PI / 180;
+      const hx = Math.cos(la), hy = Math.sin(la);
+      const tx = ps.sx + hx * 22, ty = ps.sy + hy * 22;
+      ctx.beginPath(); ctx.moveTo(ps.sx, ps.sy); ctx.lineTo(tx, ty);
+      ctx.strokeStyle = '#c86a2a'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - hx * 7 - hy * 4, ty - hy * 7 + hx * 4);
+      ctx.lineTo(tx - hx * 7 + hy * 4, ty - hy * 7 - hx * 4);
+      ctx.closePath(); ctx.fillStyle = '#c86a2a'; ctx.fill();
+    }
+  }
+}
+
+function renderRadarRegionOptions(list) {
+  const sel = $('radarRegion');
+  if (!sel) return;
+  const set = new Set();
+  for (const c of list) { if (c.terrainRegion) set.add(String(c.terrainRegion)); }
+  const regs = Array.from(set).sort();
+  const key = regs.join('|');
+  if (key === radarUi.regionKey) return;
+  radarUi.regionKey = key;
+  sel.innerHTML = '';
+  const optAll = document.createElement('option'); optAll.value = 'all'; optAll.textContent = '全部区域'; sel.appendChild(optAll);
+  for (const rg of regs) { const o = document.createElement('option'); o.value = rg; o.textContent = rg; sel.appendChild(o); }
+  if (radarUi.region !== 'all' && regs.indexOf(radarUi.region) < 0) radarUi.region = 'all';
+  sel.value = radarUi.region;
+}
+
+function renderRadarPanel(st) {
+  lastRadarState = st || lastRadarState;
+  const r = st && st.radar ? st.radar : (lastRadarState ? lastRadarState.radar : null);
+  if (!r) return;
+  const allCreat = radarCreatureList(r);
+  const filtered = radarFilteredList(r);
+  const spSet = new Set();
+  for (const c of allCreat) spSet.add(String(c.configId || radarPointName(c)));
+  const stTotal = $('radarStatTotal'), stSp = $('radarStatSpecies'), stShown = $('radarStatShown');
+  if (stTotal) stTotal.textContent = String(allCreat.length);
+  if (stSp) stSp.textContent = String(spSet.size);
+  if (stShown) stShown.textContent = String(filtered.length);
+  const sortName = RADAR_SORT_NAMES[radarUi.sortMode] || '稀有度';
+  const sortLbl = $('radarSortLabel'), sortBtn = $('radarSortBtn');
+  if (sortLbl) sortLbl.textContent = '显示中 · 排序：' + sortName;
+  if (sortBtn) sortBtn.textContent = '列表排序：' + sortName;
+  const badge = $('radarLiveBadge');
+  if (badge) badge.textContent = '球面投影 · 显示 ' + filtered.length + '/' + allCreat.length;
+
+  renderRadarRegionOptions(allCreat);
+  // Detail panel
+  const sel = radarSelectedPoint(r);
+  const emptyEl = $('radarDetailEmpty'), bodyEl = $('radarDetailBody');
+  if (emptyEl) emptyEl.style.display = sel ? 'none' : '';
+  if (bodyEl) bodyEl.style.display = sel ? '' : 'none';
+  if (sel) {
+    const c = sel.item;
+    const pr = sphereProject(c.x, c.z, radarUi.planetR);
+    const rarTxt = c.rarity === null || c.rarity === undefined ? '未知' : (c.rarity === 3 ? '金' : (c.rarity === 2 ? '紫' : '普通'));
+    let nm = radarPointName(c);
+    if (Number(c.colorId) > 0) nm += ' ✨炫彩';
+    if (c.isFishKing) nm += ' ♛金边';
+    const nameEl = $('radarDName'); if (nameEl) nameEl.textContent = nm;
+    const meta = $('radarDMeta'); if (meta) meta.textContent = 'ID ' + (c.configId || '-') + ' · 稀有度 ' + rarTxt + ' · 体型 ' + (c.sizeStar ? c.sizeStar + '★' : '-') + (c.terrainRegion ? ' · ' + c.terrainRegion : '') + (sel.gone ? ' · 已离开当前列表（显示最后坐标）' : '');
+    const put = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+    put('radarDLon', pr.lonDeg.toFixed(2) + '°');
+    put('radarDLat', pr.latDeg.toFixed(2) + '°');
+    put('radarDRho', (pr.rho * 180 / Math.PI).toFixed(2) + '° / ' + pr.arcM.toFixed(1) + ' m');
+    put('radarDW', Number(c.x).toFixed(2) + ', ' + Number(c.y || 0).toFixed(2) + ', ' + Number(c.z).toFixed(2));
+    const dPlayer = radarDistToPlayer(c, r.player);
+    put('radarDDist', dPlayer !== null ? dPlayer.toFixed(1) + ' m' : '-');
+  }
+  const tpState = r.teleport || {};
+  const backBtn = $('radarBackBtn'); if (backBtn) backBtn.disabled = !tpState.canReturn;
+  const tpBtn = $('radarTpBtn');
+  if (tpBtn) tpBtn.disabled = !sel || Date.now() < radarUi.tpBusyUntil;
+
+  // List rows
+  const rows = radarRowsForList(r, filtered, r.player);
+  const sigParts = [radarUi.sortMode, radarUi.selectedGuid || '', rows.length];
+  for (const row of rows.slice(0, 200)) sigParts.push(row.guid + ':' + row.name + ':' + row.count + ':' + (row.dist !== null ? row.dist.toFixed(1) : '-'));
+  const key = sigParts.join('|');
+  const box = $('radarList');
+  if (box && key !== radarUi.listKey) {
+    radarUi.listKey = key;
+    box.innerHTML = '';
+    if (!rows.length) {
+      const emp = document.createElement('div');
+      emp.className = 'sub'; emp.style.padding = '10px'; emp.textContent = '暂无符合筛选条件的生物';
+      box.appendChild(emp);
+    }
+    for (const row of rows.slice(0, 200)) {
+      const div = document.createElement('div');
+      div.className = 'radar-row';
+      if (row.guid === radarUi.selectedGuid) radarSetClass(div, 'sel', true);
+      const bar = document.createElement('div');
+      bar.className = 'bar'; bar.style.background = row.colorId > 0 ? '#be185d' : (RADAR_RANK_COLORS[Number(row.rarity)] || '#94a3b8');
+      div.appendChild(bar);
+      const rk = document.createElement('span');
+      rk.textContent = row.colorId > 0 ? '炫彩' : (row.rarity === 3 ? '金' : (row.rarity === 2 ? '紫' : '普通'));
+      rk.style.color = row.colorId > 0 ? '#be185d' : (RADAR_RANK_COLORS[Number(row.rarity)] || '#64748b');
+      div.appendChild(rk);
+      const nm = document.createElement('span');
+      nm.textContent = row.name + (row.count > 1 ? ' ×' + row.count : '');
+      div.appendChild(nm);
+      const st = document.createElement('span'); st.textContent = row.sizeStar ? row.sizeStar + '★' : '-'; div.appendChild(st);
+      const ll = document.createElement('span'); ll.textContent = (row.lonDeg >= 0 ? '+' : '') + row.lonDeg.toFixed(1) + ', ' + (row.latDeg >= 0 ? '+' : '') + row.latDeg.toFixed(1); ll.title = '球面经度, 球面纬度 (°)'; div.appendChild(ll);
+      const dd = document.createElement('span'); dd.textContent = row.dist !== null ? row.dist.toFixed(1) + 'm' : '-'; div.appendChild(dd);
+      const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn'; btn.textContent = '定位';
+      btn.addEventListener('click', (ev) => {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        selectRadarTarget(row.guid, true);
+      });
+      div.appendChild(btn);
+      div.addEventListener('click', () => selectRadarTarget(row.guid, true));
+      box.appendChild(div);
+    }
+  }
+  drawSphereRadar();
+}
+
+async function radarSendTeleport(useOrigin) {
+  const statusEl = $('radarTpStatus');
+  const now = Date.now();
+  if (now < radarUi.tpBusyUntil) return;
+  radarUi.tpBusyUntil = now + 800;
+  if (statusEl) { statusEl.textContent = '正在发送传送…'; statusEl.style.color = ''; }
+  const tpBtn = $('radarTpBtn'); if (tpBtn) tpBtn.disabled = true;
+  try {
+    let res = null;
+    if (useOrigin) res = await post('/api/radar-return', {});
+    else {
+      const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+      const sel = st && st.radar ? radarSelectedPoint(st.radar) : null;
+      if (!sel) throw new Error('请先选中一只生物');
+      const modeEl = $('radarTpMode'), snapEl = $('radarSnapGround');
+      const standoffM = modeEl ? Number(modeEl.value) : 1.6;
+      const snapGround = snapEl ? snapEl.checked !== false : true;
+      const body = { standoffM, snapGround };
+      if (!sel.gone && sel.item && sel.item.guid) body.guid = String(sel.item.guid);
+      else { body.x = Number(sel.item.x); body.y = Number(sel.item.y); body.z = Number(sel.item.z); }
+      res = await post('/api/radar-teleport', body);
+    }
+    if (res && res.ok === false) throw new Error(res.error || '传送失败');
+    const t = res && res.target ? res.target : null;
+    if (statusEl) {
+      statusEl.textContent = t ? '已发送位置传送：(' + Number(t.x).toFixed(2) + ', ' + Number(t.y).toFixed(2) + ', ' + Number(t.z).toFixed(2) + ')' : '已发送传送请求';
+      statusEl.style.color = '#15803d';
+    }
+    if (lastRadarState && lastRadarState.radar && res && res.target) {
+      lastRadarState.radar.teleport = lastRadarState.radar.teleport || {};
+      lastRadarState.radar.teleport.canReturn = true;
+    }
+  } catch (e) {
+    if (statusEl) { statusEl.textContent = (e && e.message) ? e.message : String(e); statusEl.style.color = '#b91c1c'; }
+  }
+  radarUi.tpBusyUntil = 0;
+  const tpB = $('radarTpBtn'); if (tpB) tpB.disabled = !radarUi.selectedGuid;
+}
+
+function radarAnimLoop() {
+  if (radarIsPanelActive()) drawSphereRadar();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
+}
+
+function initSphereRadar() {
+  if (radarUi.bound) return;
+  radarUi.bound = true;
+  const searchEl = $('radarSearch');
+  if (searchEl && searchEl.addEventListener) {
+    searchEl.addEventListener('input', () => { radarUi.search = searchEl.value || ''; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
+    searchEl.addEventListener('keydown', (ev) => { if (ev && ev.key === 'Escape') { searchEl.value = ''; radarUi.search = ''; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); } });
+  }
+  const chipBox = $('radarRankChips');
+  if (chipBox) {
+    const ranks = ['all', '3', '2', '1', 'shiny'];
+    const kids = Array.from(chipBox.children || []);
+    ranks.forEach((rk, idx) => {
+      const b = kids[idx];
+      if (!b || !b.addEventListener) return;
+      b.addEventListener('click', () => {
+        radarUi.rank = rk; radarUi.listKey = '';
+        ranks.forEach((rk2, j) => radarSetClass(kids[j], 'on', rk2 === rk));
+        if (lastRadarState) renderRadarPanel(lastRadarState);
+      });
+    });
+  }
+  const bindCheck = (id, key) => {
+    const el = $(id); if (!el || !el.addEventListener) return;
+    el.addEventListener('change', () => { radarUi[key] = el.checked === true; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
+  };
+  bindCheck('radarShowFish', 'showFish');
+  bindCheck('radarShowBack', 'showBack');
+  bindCheck('radarFollowPlayer', 'followPlayer');
+  const regEl = $('radarRegion');
+  if (regEl && regEl.addEventListener) regEl.addEventListener('change', () => { radarUi.region = regEl.value || 'all'; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
+  const rInput = $('radarPlanetR');
+  if (rInput && rInput.addEventListener) rInput.addEventListener('change', () => {
+    const v = Number(rInput.value);
+    if (Number.isFinite(v) && v >= 20 && v <= 10000) radarUi.planetR = v;
+    else if (v < 20 && Number.isFinite(v)) radarUi.planetR = 20;
+    rInput.value = String(radarUi.planetR);
+    radarUi.listKey = '';
+    if (lastRadarState) renderRadarPanel(lastRadarState);
+  });
+  const sortCycle = () => { radarUi.sortMode = (radarUi.sortMode + 1) % 3; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); };
+  const sb = $('radarSortBtn'); if (sb && sb.addEventListener) sb.addEventListener('click', sortCycle);
+  const sbx = $('radarSortBox'); if (sbx && sbx.addEventListener) sbx.addEventListener('click', sortCycle);
+  const homeBtn = $('radarHomeBtn'); if (homeBtn && homeBtn.addEventListener) homeBtn.addEventListener('click', radarHomeToPlayer);
+  const tpB = $('radarTpBtn'); if (tpB && tpB.addEventListener) tpB.addEventListener('click', () => radarSendTeleport(false));
+  const backB = $('radarBackBtn'); if (backB && backB.addEventListener) backB.addEventListener('click', () => radarSendTeleport(true));
+  const focusB = $('radarFocusBtn'); if (focusB && focusB.addEventListener) focusB.addEventListener('click', () => {
+    const st = lastRadarState || (typeof lastState !== 'undefined' ? lastState : null);
+    const sel = st && st.radar ? radarSelectedPoint(st.radar) : null;
+    if (sel) { setRadarFollow(false); radarCenterViewOn(sel.item); }
+  });
+  const clrB = $('radarClearSelBtn'); if (clrB && clrB.addEventListener) clrB.addEventListener('click', () => { radarUi.selectedGuid = null; radarUi.listKey = ''; if (lastRadarState) renderRadarPanel(lastRadarState); });
+
+  const cv = $('sphereRadarCanvas');
+  if (cv && cv.addEventListener) {
+    cv.addEventListener('pointerdown', (e) => {
+      radarUi.drag = { x: e.clientX, y: e.clientY, yaw: radarUi.viewYaw, pitch: radarUi.viewPitch, moved: false };
+    });
+    cv.addEventListener('pointermove', (e) => {
+      const d = radarUi.drag; if (!d) return;
+      const dx = e.clientX - d.x, dy = e.clientY - d.y;
+      if (Math.abs(dx) + Math.abs(dy) > 5) d.moved = true;
+      if (d.moved) {
+        radarUi.viewYaw = d.yaw - dx * 0.006;
+        radarUi.viewPitch = Math.max(-1.35, Math.min(1.35, d.pitch + dy * 0.006));
+        setRadarFollow(false);
+      }
+    });
+    const endDrag = (e) => {
+      const d = radarUi.drag; if (!d) return;
+      radarUi.drag = null;
+      if (d.moved) return;
+      let rect = { left: 0, top: 0 };
+      if (typeof cv.getBoundingClientRect === 'function') rect = cv.getBoundingClientRect();
+      const px = e.clientX - rect.left, py = e.clientY - rect.top;
+      let best = null, bestD = 14;
+      for (const pt of radarUi.projected) {
+        if (!pt.front) continue;
+        const dist = Math.hypot(pt.sx - px, pt.sy - py);
+        if (dist < bestD) { bestD = dist; best = pt; }
+      }
+      if (best) selectRadarTarget(best.guid, false);
+    };
+    cv.addEventListener('pointerup', endDrag);
+    if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pointerup', endDrag);
+    cv.addEventListener('dblclick', () => radarHomeToPlayer());
+    cv.addEventListener('wheel', (e) => {
+      if (e && e.preventDefault) e.preventDefault();
+      const dy = e && Number(e.deltaY) ? Number(e.deltaY) : 0;
+      radarUi.zoom = Math.max(0.6, Math.min(5, radarUi.zoom - (dy > 0 ? 0.15 : -0.15)));
+    });
+    if (typeof ResizeObserver === 'function') { try { new ResizeObserver(() => drawSphereRadar()).observe(cv); } catch { /* ignore */ } }
+  }
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(radarAnimLoop);
+}
+globalThis.__sphereRadarTest = { sphereProject, renderRadarPanel, drawSphereRadar, radarUi, radarFilteredList, radarRowsForList, selectRadarTarget, send: radarSendTeleport, getState: () => ({ selectedGuid: radarUi.selectedGuid, sortMode: radarUi.sortMode }) };
+
 bindNewFeatureEvents();
 bindLockProtectionEvents();
 renderSoundState();
 loadOfficialCookRecipes();
+initSphereRadar();
 tick();
 setInterval(tick, 1000);
 </script>
@@ -3893,6 +4593,40 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       const result = relay.deleteFastTravelPoint ? relay.deleteFastTravelPoint(pointId) : { ok: false, error: 'decoder not ready' };
       if (!result.ok) { json(400, result); return; }
       json(200, { ok: true, fastTravel: relay.fastTravelState });
+      return;
+    }
+    if (url.pathname === '/api/radar-teleport' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw badRequest('请求体必须是 JSON 对象');
+      const opts = {};
+      const hasGuid = body.guid !== undefined && body.guid !== null && String(body.guid).trim() !== '';
+      if (hasGuid) {
+        if (!/^\d+$/.test(String(body.guid))) throw badRequest('guid 必须是数字字符串');
+        opts.guid = String(body.guid);
+      } else {
+        if (typeof body.x !== 'number' || !Number.isFinite(body.x) || typeof body.z !== 'number' || !Number.isFinite(body.z)) throw badRequest('x/z 必须是有限数字（或提供 guid）');
+        opts.x = body.x; opts.z = body.z;
+        if (body.y !== undefined && body.y !== null) {
+          if (typeof body.y !== 'number' || !Number.isFinite(body.y)) throw badRequest('y 必须是有限数字');
+          opts.y = body.y;
+        }
+      }
+      if (body.standoffM !== undefined) {
+        if (typeof body.standoffM !== 'number' || !Number.isFinite(body.standoffM) || body.standoffM < 0 || body.standoffM > 8) throw badRequest('standoffM 必须是 0..8 的数字');
+        opts.standoffM = body.standoffM;
+      }
+      opts.snapGround = optBoundaryBool(body.snapGround, 'snapGround');
+      if (!relay || typeof relay.teleportToPosition !== 'function') { json(400, { error: 'teleport unavailable' }); return; }
+      const res = relay.teleportToPosition(opts);
+      if (!res || res.ok === false) { json(400, { error: (res && res.error) || 'teleport failed' }); return; }
+      json(200, res);
+      return;
+    }
+    if (url.pathname === '/api/radar-return' && req.method === 'POST') {
+      if (!relay || typeof relay.returnRadarOrigin !== 'function') { json(400, { error: 'teleport unavailable' }); return; }
+      const res = relay.returnRadarOrigin();
+      if (!res || res.ok === false) { json(400, { error: (res && res.error) || 'return failed' }); return; }
+      json(200, res);
       return;
     }
     if (url.pathname === '/api/fast-travel' && req.method === 'POST') {

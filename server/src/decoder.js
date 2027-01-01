@@ -11074,6 +11074,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   }, 10);
   autoTimer.unref?.();
 
+  const radarTpState = { origin: null, target: null, lastAt: 0, lastError: null, lastSentAt: -1e9 };
   const api = {
     onClientPacket(info) { handle('c2s', info); },
     onServerPacket(info) { handle('s2c', info); },
@@ -12114,12 +12115,20 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         };
       });
     },
-    getRadar({ radius = 60 } = {}) {
+    getRadar({ radius = 120 } = {}) {
       let px = playerPos ? playerPos.x : null;
+      let py = playerPos ? playerPos.y : null;
       let pz = playerPos ? playerPos.z : null;
+      let pyaw = playerPos && playerPos.yaw !== undefined && playerPos.yaw !== null ? Number(playerPos.yaw) : null;
+      if (pyaw !== null && !Number.isFinite(pyaw)) pyaw = null;
       if (playerEntityId !== null) {
         const pe = entities.get(String(playerEntityId));
-        if (pe && typeof pe.x === 'number' && typeof pe.z === 'number') { px = pe.x; pz = pe.z; }
+        if (pe) {
+          if (typeof pe.x === 'number') px = pe.x;
+          if (typeof pe.y === 'number') py = pe.y;
+          if (typeof pe.z === 'number') pz = pe.z;
+          if (pyaw === null && pe.yaw !== undefined && pe.yaw !== null && Number.isFinite(Number(pe.yaw))) pyaw = Number(pe.yaw);
+        }
       }
       const now = Date.now();
       const points = [];
@@ -12127,18 +12136,116 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       for (const c of creatures.values()) {
         if (c.x === null || c.z === null) continue;
         seenIds.add(c.guid);
+        const ci = creatureInfo(c.configId);
+        let tReg = null;
+        if (typeof c.x === 'number' && typeof c.z === 'number') tReg = terrainCache.regionAt(Number(c.x), Number(c.z));
         points.push({
-          id: c.guid, x: c.x, y: c.y, z: c.z, kind: c.kind, name: c.name, nameZh: nameZhOf(c.configId) || null,
+          id: String(c.guid), guid: String(c.guid), x: c.x, y: c.y, z: c.z, kind: c.kind,
+          name: c.name, nameZh: (ci && ci.nameZh) || nameZhOf(c.configId) || c.name,
           configId: c.configId, creature: true,
+          rarity: ci && ci.rarity ? Number(ci.rarity) : null,
+          sizeStar: sizeStarFromScale(c.sizeScale), sizeScale: c.sizeScale ?? null,
+          colorId: c.colorId || 0, isFishKing: c.isFishKing === true,
+          icon: ci && ci.icon ? ci.icon : null,
+          terrainRegion: tReg && tReg.primary ? tReg.primary : null,
+          distance: Number.isFinite(distanceToCreature(c)) ? distanceToCreature(c) : null,
         });
       }
       for (const e of entities.values()) {
         if (e.id === playerEntityId || e.x === null || e.z === null) continue;
         if (seenIds.has(e.id)) continue;
         if (now - e.lastSeen > 120000) continue;
-        points.push({ id: e.id, x: e.x, y: e.y, z: e.z, yaw: e.yaw, kind: e.kind, name: e.name });
+        points.push({ id: e.id, x: e.x, y: e.y, z: e.z, yaw: e.yaw, kind: e.kind, name: e.name, creature: false });
       }
-      return { radius, player: px === null ? null : { x: px, z: pz }, points };
+      return {
+        radius, origin: { x: 0, z: 0 },
+        player: px === null ? null : { x: px, y: py === null || py === undefined ? 0 : py, z: pz, yaw: pyaw },
+        points,
+        teleport: {
+          canReturn: !!radarTpState.origin,
+          origin: radarTpState.origin ? { ...radarTpState.origin } : null,
+          lastTarget: radarTpState.target ? { ...radarTpState.target } : null,
+          lastAt: radarTpState.lastAt || 0,
+          lastError: radarTpState.lastError || null,
+        },
+      };
+    },
+    teleportToPosition(opts = {}) {
+      const now = Date.now();
+      const fail = (msg) => { radarTpState.lastError = msg; stateDirty = true; return { ok: false, error: msg }; };
+      if (typeof onInject !== 'function' || !playerGuid) return fail('尚未获取玩家 GUID 或注入通道');
+      if (!playerPos || !Number.isFinite(Number(playerPos.x)) || !Number.isFinite(Number(playerPos.z))) return fail('尚无玩家坐标');
+      if (sceneLoadBusy(now)) return fail('场景正在加载中，请稍候再传送');
+      if (toolJob.active || meteoriteDig.active) return fail('砍树/挖矿/陨星自动任务运行中，请先停止该任务再手动传送');
+      if (autoWater.enabled && autoWater.seek && autoWater.seek.phase !== 'idle') return fail('自动浇水正在瞬移寻址中，请稍候或先关闭自动浇水再传送');
+      if (now - radarTpState.lastSentAt < 800) return fail('操作太快，请稍候再传送');
+      if (opts.useOrigin) {
+        if (!radarTpState.origin) return fail('还没有可返回的原位记录');
+        const ox = Number(radarTpState.origin.x), oy = Number(radarTpState.origin.y), oz = Number(radarTpState.origin.z);
+        const ro = injectCommand(150, jobPosBody(ox, oy, oz));
+        if (!ro) return fail('位置传送包注入失败');
+        radarTpState.lastSentAt = now; radarTpState.target = { x: ox, y: oy, z: oz }; radarTpState.lastAt = now; radarTpState.lastError = null;
+        pushEvent('travel', 'radar return to origin');
+        dlog('travel', 'radar teleport back to origin (' + ox.toFixed(2) + ', ' + oy.toFixed(2) + ', ' + oz.toFixed(2) + ')');
+        stateDirty = true;
+        return { ok: true, target: { x: ox, y: oy, z: oz }, origin: { ...radarTpState.origin } };
+      }
+      let tx = null, ty = null, tz = null;
+      if (opts.guid !== undefined && opts.guid !== null && String(opts.guid).trim() !== '') {
+        const c = creatures.get(String(opts.guid).trim());
+        if (!c || c.x === null || c.x === undefined || c.z === null || c.z === undefined) return fail('目标生物已离开当前场景列表或无坐标');
+        tx = Number(c.x); tz = Number(c.z);
+        ty = Number.isFinite(Number(c.y)) ? Number(c.y) : (Number(playerPos.y) || 0);
+      } else {
+        tx = Number(opts.x); tz = Number(opts.z); ty = opts.y !== undefined && opts.y !== null ? Number(opts.y) : NaN;
+        if (!Number.isFinite(tx) || !Number.isFinite(tz) || Math.abs(tx) > 1e6 || Math.abs(tz) > 1e6) return fail('目标坐标无效');
+        if (!Number.isFinite(ty)) ty = Number(playerPos.y) || 0;
+        if (Math.abs(ty) > 1e5) return fail('目标高度无效');
+      }
+      const standoff = opts.standoffM !== undefined ? Number(opts.standoffM) : 1.6;
+      if (!Number.isFinite(standoff) || standoff < 0 || standoff > 8) return fail('站距必须是 0..8 之间的数字');
+      const snapGround = opts.snapGround !== false;
+      let sx = tx, sz = tz;
+      if (standoff > 0) {
+        const pdx = Number(playerPos.x) - tx, pdz = Number(playerPos.z) - tz;
+        const dl = Math.hypot(pdx, pdz);
+        if (dl > 0.1) { sx = tx + (pdx / dl) * standoff; sz = tz + (pdz / dl) * standoff; }
+        else { sx = tx; sz = tz + standoff; }
+      }
+      const spotBad = (x, z) => {
+        if (typeof terrainCache.layersAt === 'function') return terrainCache.layersAt(x, z).includes('Fishing');
+        return false;
+      };
+      if (snapGround && (spotBad(sx, sz) || terrainCache.groundHeightAt(sx, sz) === null)) {
+        let found = null;
+        for (let r = 1; r <= 8 && !found; r += 1) {
+          for (let k = 0; k < 8; k += 1) {
+            const ang = k * (Math.PI / 4);
+            const cx = sx + Math.cos(ang) * r, cz = sz + Math.sin(ang) * r;
+            if (!spotBad(cx, cz) && terrainCache.groundHeightAt(cx, cz) !== null) { found = { x: cx, z: cz }; break; }
+          }
+        }
+        if (found) { sx = Math.round(found.x * 100) / 100; sz = Math.round(found.z * 100) / 100; }
+      }
+      let fy = ty + (standoff > 0 ? 0.35 : 0.3);
+      if (snapGround) {
+        const sy = snapTerrainYAt(sx, sz);
+        if (sy !== null) fy = sy;
+      }
+      sx = Math.round(sx * 1000) / 1000; sz = Math.round(sz * 1000) / 1000; fy = Math.round(fy * 1000) / 1000;
+      const originBefore = { x: Number(playerPos.x), y: Number(playerPos.y) || 0, z: Number(playerPos.z) };
+      const r = injectCommand(150, jobPosBody(sx, fy, sz));
+      if (!r) return fail('位置传送包注入失败');
+      radarTpState.origin = originBefore;
+      radarTpState.target = { x: sx, y: fy, z: sz };
+      radarTpState.lastAt = now; radarTpState.lastSentAt = now; radarTpState.lastError = null;
+      pushEvent('travel', 'radar teleport to position');
+      dlog('travel', 'radar position teleport (' + sx + ', ' + fy + ', ' + sz + ') origin=(' + originBefore.x.toFixed(2) + ', ' + originBefore.z.toFixed(2) + ')');
+      stateDirty = true;
+      return { ok: true, target: { x: sx, y: fy, z: sz }, origin: { ...radarTpState.origin } };
+    },
+    returnRadarOrigin() {
+      return api.teleportToPosition({ useOrigin: true });
     },
     get playerState() { return { uid: playerUid, name: playerName, pos: playerPos, entityId: playerEntityId, guid: playerGuid ? playerGuid.toString() : null }; },
     get regionState() {

@@ -33,7 +33,7 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
   assert.deepEqual(tokens, [
     'G:自动化', 'collect:采集', 'routes:路线', 'cook:烹饪', 'bag:背包与礼物', 'daily:NPC与每日',
     'G:角色', 'move:移动与传送', 'outfit:换装', 'qol:便捷工具',
-    'G:世界', 'esp:透视 ESP', 'camera:镜头与世界', 'building:建造',
+    'G:世界', 'esp:生物雷达', 'camera:镜头与世界', 'building:建造',
     'G:系统', 'settings:系统设置', 'debug:调试模式',
   ]);
   const pagesHtml = html.slice(html.indexOf("<div class='col page-panels'"), html.indexOf("<div class='col focus-col'"));
@@ -54,6 +54,9 @@ test('dashboard navigation keeps Photon taxonomy, adds debug under system, and p
     return html.slice(i, j);
   };
   // Collect page: 3 quadrant cards remaining after autoEat moved to focus + seasonal card
+  const espPanel = sliceBetween("id='page-esp'", "id='page-camera'");
+  assert.ok(espPanel.includes('<h2>生物雷达</h2>') && espPanel.includes("id='sphereRadarCanvas'") && espPanel.includes("id='radarTpBtn'") && espPanel.includes("id='radarBackBtn'"), 'ESP panel renamed to 生物雷达 with sphere radar UI');
+  assert.equal(espPanel.includes('本工具不提供游戏内 ESP'), false, 'old ESP placeholder removed');
   const collect = sliceBetween("id='page-collect'", "id='page-routes'");
   const collectCards = collect.split("      <section class='card'>").slice(1);
   assert.equal(collectCards.length, 4, 'collect page has 4 cards after autoEat moved to focus');

@@ -697,6 +697,8 @@ export function createRelay(args) {
     get lootPickupState() { return decoder?.lootPickupState || null; },
     setMultiGuard: (opts) => (decoder?.setMultiGuard ? decoder.setMultiGuard(opts) : null),
     get multiGuardState() { return decoder?.multiGuardState || null; },
+    teleportToPosition: (opts) => (decoder?.teleportToPosition ? decoder.teleportToPosition(opts) : { ok: false, error: 'decoder not ready' }),
+    returnRadarOrigin: () => (decoder?.returnRadarOrigin ? decoder.returnRadarOrigin() : { ok: false, error: 'decoder not ready' }),
     startChopJob: (opts) => (decoder?.startChopJob ? decoder.startChopJob(opts) : { ok: false, error: 'decoder not ready' }),
     stopChopJob: () => (decoder?.stopChopJob ? decoder.stopChopJob() : { ok: false, error: 'decoder not ready' }),
     startMiningJob: (opts) => (decoder?.startMiningJob ? decoder.startMiningJob(opts) : { ok: false, error: 'decoder not ready' }),
