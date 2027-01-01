@@ -6388,6 +6388,17 @@ export function createDecoder(options = {}) {
     if (sceneLoadBusy(now)) { if (autoWater.seek && autoWater.seek.phase !== 'idle') waterResetSeek(); return; }
     if (semantic.sceneId === null || !playerPos || playerPos.x === null || playerPos.z === null || !playerGuid || typeof onInject !== 'function') return;
     if (now < autoWater.nextAt) return;
+    // Cold-start / post-restart: gatherNodes is memory-only. If no plant nodes
+    // are known yet, pull a fresh full 5001 via one stealth 5026 resync.
+    if (!autoWater.coldSyncedAt || now - autoWater.coldSyncedAt >= 60000) {
+      let anyPlant = false;
+      for (const n of gatherNodes.values()) { if (n.category === 'plant') { anyPlant = true; break; } }
+      if (!anyPlant) {
+        autoWater.coldSyncedAt = now;
+        dlog('water', 'no plant nodes cached yet; triggering 5026 resync to fetch fresh entity list');
+        if (startResyncRefresh(now, semantic.sceneId, 'autoWater plant list cold sync')) return;
+      }
+    }
     const itemGuid = pickWateringCanGuid();
     if (!itemGuid) {
       if (autoWater.lastError !== 'no watering can in bag (configId 20012/20014)') autoWater.lastError = 'no watering can in bag (configId 20012/20014)';
