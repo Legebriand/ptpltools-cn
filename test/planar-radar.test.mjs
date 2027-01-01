@@ -65,6 +65,7 @@ test('planar projection uses fixed axes (view rotation feature deleted) and no r
   assert.ok(!espHtml.includes('球面') && espHtml.includes('平面'), 'radar panel copy uses planar terms and no sphere labels');
   assert.ok(!espHtml.includes('radarRotate') && !espHtml.includes('随视角旋转'), 'rotate checkbox removed from HTML');
   assert.ok(!html.includes("bindCheck('radarRotate'") && !html.includes('radarUi.rotate'), 'rotate state & binding removed from JS');
+  assert.ok(!html.includes('radarFollowPlayer') && !espHtml.includes('跟随玩家居中'), 'follow-player checkbox and label removed');
   assert.ok(!html.includes('[16, 32, 64, 128]'), 'concentric distance ring array removed');
 });
 function harnessWithPlayer(t, withPlayer = true) {
@@ -219,7 +220,7 @@ test('terrain & navmesh basemap draws polygons/rects without distance ring label
     nav: [[-4, -4, -2, -2, -4, -4, -2, -4, -2, -2]],
   };
   api.baseMap.off = null;
-  api.radarUi.followPlayer = true;
+  api.radarUi.viewMode = 'free';
   api.renderRadarPanel({ radar: { player: { x: 0, y: 0, z: 0, yaw: 45 }, points: [{ guid: 'c1', creature: true, x: 1, z: 2, rarity: 3, nameZh: '蝴蝶' }] } });
   api.drawRadarCanvas();
   assert.ok(calls.fills >= 3, 'layer rect fill + navmesh fill + creature/player fills executed');
@@ -236,4 +237,31 @@ test('terrain & navmesh basemap draws polygons/rects without distance ring label
   const body = await res.json();
   assert.equal(body.key, '2_10000030');
   assert.equal(body.layers[0].name, 'Beach');
+});
+
+test('radar camera stays put when player walks (no follow), and 回到玩家 jumps once to current player position', async (t) => {
+  const { api, byId } = await makeVmPage(t);
+  api.baseMap.data = { key: 'test', nav: [], layers: [] };
+  api.radarUi.viewMode = 'free';
+  api.radarUi.viewInited = false;
+  const st1 = { radar: { player: { x: 10, y: 1, z: 20, yaw: 0 }, points: [] } };
+  api.renderRadarPanel(st1);
+  api.drawRadarCanvas();
+  assert.equal(api.radarUi.viewX, 10);
+  assert.equal(api.radarUi.viewZ, 20);
+  // Player walks to (50, -30): free-pan camera must NOT follow
+  api.renderRadarPanel({ radar: { player: { x: 50, y: 1, z: -30, yaw: 0 }, points: [] } });
+  api.drawRadarCanvas();
+  assert.equal(api.radarUi.viewX, 10, 'camera viewX stays fixed while player walks');
+  assert.equal(api.radarUi.viewZ, 20, 'camera viewZ stays fixed while player walks');
+  // Click 回到玩家 -> one-shot jump to (50, -30), and still does not follow afterwards
+  const homeBtn = byId.get('radarHomeBtn');
+  assert.ok(homeBtn.listeners.click && homeBtn.listeners.click.length >= 1, 'home button click handler bound');
+  homeBtn.listeners.click[0]();
+  assert.equal(api.radarUi.viewX, 50);
+  assert.equal(api.radarUi.viewZ, -30);
+  assert.equal(api.radarUi.viewMode, 'free');
+  api.renderRadarPanel({ radar: { player: { x: 80, y: 1, z: 0, yaw: 0 }, points: [] } });
+  api.drawRadarCanvas();
+  assert.equal(api.radarUi.viewX, 50, 'after jumping once, camera does not keep following player');
 });
