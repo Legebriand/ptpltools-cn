@@ -691,6 +691,7 @@ export function createRelay(args) {
     setSnowdriftGather: (opts) => (decoder?.setSnowdriftGather ? decoder.setSnowdriftGather(opts) : null),
     get snowdriftGatherState() { return decoder?.snowdriftGatherState || null; },
     setMushroomGather: (opts) => (decoder?.setMushroomGather ? decoder.setMushroomGather(opts) : null),
+    setToolJobBatch990: (opts) => (decoder?.setToolJobBatch990 ? decoder.setToolJobBatch990(opts) : { batch990: true }),
     get mushroomGatherState() { return decoder?.mushroomGatherState || null; },
     setLootPickup: (opts) => (decoder?.setLootPickup ? decoder.setLootPickup(opts) : null),
     get lootPickupState() { return decoder?.lootPickupState || null; },

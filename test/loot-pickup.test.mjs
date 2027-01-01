@@ -73,7 +73,7 @@ test('lootPickup sends up to 3 per 300ms tick without serial in-flight lock; 501
   for (let i = 0; i < 7; i += 1) specs.push({ guid: 88100 + i, itemCfg: 30104, x: 1 + i * 0.5, z: 0 });
   spawnDrops(h, specs);
   assert.equal(h.dec.lootPickupState.dropsLive, 7);
-  h.dec.setLootPickup({ enabled: true, teleport: false });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 3, 1000));
   const firstAt = listOf(framesAt, 943)[0].at;
   assert.equal(listOf(framesAt, 943).length, 3, 'first batch sends exactly 3 immediately (no serial wait)');
@@ -97,7 +97,7 @@ test('lootPickup ignoreDropped skips player-dropped items; filterText matches Ch
     { guid: 88202, itemCfg: 30104, x: 1.2, z: 0, droppedByPlayer: true },
     { guid: 88203, itemCfg: 30108, x: 1.4, z: 0 },
   ]);
-  h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: true });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false, ignoreDropped: true });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 2, 1000));
   let ids = listOf(framesAt, 943).map((x) => numOf(pfield(parseDeep(x.frame.body), 1)));
   assert.ok(!ids.includes(88202), 'player-dropped item skipped when ignoreDropped=true');
@@ -105,9 +105,9 @@ test('lootPickup ignoreDropped skips player-dropped items; filterText matches Ch
   // Fresh harness-like filter check on new drops with filterText = Chinese name of 30104
   const zh30104 = ZH['30104'] || '';
   assert.ok(zh30104.length > 0, '30104 has Chinese name');
-  h.dec.setLootPickup({ enabled: false });
+  h.dec.setLootPickup({ batch990: false, enabled: false });
   spawnDrops(h, [{ guid: 88204, itemCfg: 30108, x: 0.8, z: 0.2 }]);
-  h.dec.setLootPickup({ enabled: true, ignoreDropped: false, filterText: zh30104 });
+  h.dec.setLootPickup({ batch990: false, enabled: true, ignoreDropped: false, filterText: zh30104 });
   t.mock.timers.tick(1500);
   ids = listOf(framesAt, 943).map((x) => numOf(pfield(parseDeep(x.frame.body), 1)));
   assert.ok(!ids.includes(88204), 'filterText ' + zh30104 + ' excludes 30108 drop');
@@ -118,7 +118,7 @@ test('lootPickup ignoreDropped skips player-dropped items; filterText matches Ch
 test('far drop auto_seek standoff 1.4m -> settle before 943 -> restore origin after idle', (t) => {
   const { h, framesAt } = setup(t);
   spawnDrops(h, [{ guid: 88301, itemCfg: 30104, x: 40, z: 0 }]);
-  h.dec.setLootPickup({ enabled: true, teleport: true, rangeM: 120 });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: true, rangeM: 120 });
   assert.ok(stepUntil(t, () => listOf(framesAt, 150).length >= 1, 1000));
   const tp1 = listOf(framesAt, 150)[0];
   const stand = posOf150(tp1.frame.body);
@@ -137,7 +137,7 @@ test('while toolJob chop runs, lootPickup picks nearby drops in place without co
   const { h, framesAt } = setup(t);
   spawnEntities(h, [{ guid: 88401, configId: 50134, type: 1, x: 20, z: 0 }]);
   spawnDrops(h, [{ guid: 88402, itemCfg: 30104, x: 20.5, z: 0 }]);
-  h.dec.setLootPickup({ enabled: true, teleport: true, rangeM: 120 });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: true, rangeM: 120 });
   const r = h.dec.startChopJob({ rangeM: 60, gatherRangeM: 6.5, teleport: true });
   assert.equal(r.ok, true);
   // Advance until job is active and near its target stand
@@ -151,12 +151,12 @@ test('while toolJob chop runs, lootPickup picks nearby drops in place without co
 test('furniture decoration with f48 dropped_player_uid (no f45) counts as player-dropped and skips when ignoreDropped=true', (t) => {
   const { h, framesAt } = setup(t);
   spawnDrops(h, [{ guid: 88201, itemCfg: 120054, x: 1, z: 0, droppedPlayerUid: 106724257 }]);
-  h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: true, rangeM: 120, gatherRangeM: 6.5 });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false, ignoreDropped: true, rangeM: 120, gatherRangeM: 6.5 });
   for (let i = 0; i < 50; i++) t.mock.timers.tick(10);
   assert.equal(listOf(framesAt, 943).length, 0, 'player-placed decoration skipped when ignoreDropped=true');
   assert.equal(h.dec.lootPickupState.dropsLive, 1, 'decoration still tracked as drop node');
-  h.dec.setLootPickup({ enabled: false });
-  h.dec.setLootPickup({ enabled: true, teleport: false, ignoreDropped: false });
+  h.dec.setLootPickup({ batch990: false, enabled: false });
+  h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false, ignoreDropped: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000), 'included again when ignoreDropped=false');
   const root = parseDeep(listOf(framesAt, 943)[0].frame.body);
   assert.equal(numOf(pfield(root, 1)), 88201);
