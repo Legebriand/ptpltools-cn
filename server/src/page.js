@@ -604,7 +604,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='autoEatState'>已关闭</div>
       </div>
-      </div>
       </section>
       <section class='card'>
         <div class='card-head'>
@@ -1126,7 +1125,6 @@ const PAGE = `<!doctype html>
         </div>
         <div class='sub' id='rapidSyncState'>已关闭</div>
       </div>
-      </section>
       </div>
     </div>
     <div class='page-panel' id='page-debug' data-page='debug'>
