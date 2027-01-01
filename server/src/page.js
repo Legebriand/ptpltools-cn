@@ -1031,7 +1031,6 @@ const PAGE = `<!doctype html>
       <div class='row'>
         <button class='btn' id='dailyStartBtn'>一键领取所选</button>
         <button class='btn cream' id='dailyStopBtn'>停止</button>
-        <button class='btn cream' id='dailyForgetBtn'>清除学习样本</button>
       </div>
       <div class='sub' id='dailyResults' style='margin-top:8px'></div>
     </section>
@@ -1720,7 +1719,7 @@ function renderDailyClaim(d) {
       const hint = $('dly_hint_' + src.key);
       if (hint) {
         if (src.builtin) hint.textContent = '已验证内置';
-        else hint.textContent = src.learnedSamples > 0 ? ('已学样本 ' + src.learnedSamples + ' 个') : '待手动领一次学习';
+        else hint.textContent = '已内置，无需学习样本';
       }
     }
   }
@@ -1760,7 +1759,6 @@ if ($('dailyStartBtn')) $('dailyStartBtn').addEventListener('click', () => {
   runDailyClaimRequest({ start: true, sources: keys });
 });
 if ($('dailyStopBtn')) $('dailyStopBtn').addEventListener('click', () => { runDailyClaimRequest({ stop: true }); });
-if ($('dailyForgetBtn')) $('dailyForgetBtn').addEventListener('click', () => { runDailyClaimRequest({ forgetSamples: true }); });
 function renderFastTravel(ft) {
   const tb = $('fastTravel');
   if (!tb) return;
@@ -3491,8 +3489,7 @@ export function createPage({ relay, decoder, uid = '', host = '127.0.0.1', port 
       if (body.sources !== undefined && (!Array.isArray(body.sources) || body.sources.some((x) => typeof x !== 'string'))) throw badRequest('sources 必须是字符串数组');
       if (body.stop !== undefined && typeof body.stop !== 'boolean') throw badRequest('stop 必须是布尔值');
       if (body && body.stop === true) { decoder.stopDailyClaim(); json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() }); return; }
-      if (body && body.forgetSamples === true) { decoder.startDailyClaim({ forgetSamples: true }); json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() }); return; }
-      const out = decoder.startDailyClaim({ sources: body ? body.sources : undefined });
+        const out = decoder.startDailyClaim({ sources: body ? body.sources : undefined });
       if (out && out.ok === false) { json(400, { error: out.error || '无法启动每日领取', dailyClaim: decoder.getDailyClaimState() }); return; }
       json(200, { ok: true, dailyClaim: decoder.getDailyClaimState() });
       return;
