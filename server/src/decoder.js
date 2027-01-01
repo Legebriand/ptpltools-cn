@@ -249,6 +249,24 @@ const SNOWDRIFT_CONFIG_IDS = new Set([30269, 30270, 30271, 30272]);
 const SNOW_CRYSTAL_CONFIG_ID = 30299;
 const CORAL_BRANCH_IDS = new Set([42017, 42018]);
 const MUSHROOM_GATHER_IDS = new Set([50130, 50131, 50132, 50138, 50139]);
+// Photon ESP Dew category: StarSea lucadrop trigger/container entity configIds.
+const DEW_RADAR_CONFIG_IDS = new Set([10507, 10508]);
+// 13 ESP categories aligned with Photon fcf esp_mask (user order: 鱼/虫/海产/矿/树/菇/花/作物/NPC/玩家/宝箱掉落/露水/流星).
+const RADAR_ESP_CATEGORIES = [
+  { key: 'fish', label: '鱼类', mask: 1, color: '#0284c7' },
+  { key: 'insect', label: '昆虫', mask: 2, color: '#65a30d' },
+  { key: 'sea', label: '海产', mask: 4, color: '#0891b2' },
+  { key: 'ore', label: '矿物', mask: 16, color: '#64748b' },
+  { key: 'tree', label: '树木', mask: 8, color: '#16a34a' },
+  { key: 'mushroom', label: '蘑菇', mask: 32, color: '#9333ea' },
+  { key: 'flower', label: '花卉', mask: 64, color: '#ec4899' },
+  { key: 'crop', label: '作物', mask: 128, color: '#ca8a04' },
+  { key: 'npc', label: 'NPC', mask: 256, color: '#7c3aed' },
+  { key: 'player', label: '玩家', mask: 512, color: '#dc2626' },
+  { key: 'drop', label: '宝箱掉落', mask: 1024, color: '#d97706' },
+  { key: 'dew', label: '露水', mask: 2048, color: '#06b6d4' },
+  { key: 'star', label: '流星', mask: 4096, color: '#e11d48' },
+];
 // Weed plant configIds (all have entityType 3 rows; rule: zh name ends with 杂草株
 // or equals 杂草 / ends with 普通杂草): 杂草 50000, 杂草株 50107-50110 & 50263-50266,
 // 普通杂草 50111-50124, 黄杂草株 50276-50279, 蓝杂草株 50280-50283 (31 ids total).
@@ -959,6 +977,8 @@ let lastStellarSeaAt = 0;
   // parallel to creatures; they arrive through the same 5001/5018 entity
   // lists and cmd 909 drop notifications.
   const gatherNodes = new Map();  // guid -> node record
+const radarDewNodes = new Map(); // Dew (10507/10508) entities are not gather targets, tracked separately for ESP
+const radarNpcNodes = new Map(); // SceneAllData.f3 NpcSyncData guids -> { guid, configId, x, y, z }
   const gatherAttempted = new Map(); // guid -> last gather attempt ms
   const gatherLog = [];           // recent gather outcomes for the dashboard
   const pushGatherLog = (entry) => {
@@ -1584,6 +1604,78 @@ let lastStellarSeaAt = 0;
     return !prev;
   };
 
+  let radarCookSetsCache = null;
+  const getRadarCookSets = () => {
+    if (radarCookSetsCache) return radarCookSetsCache;
+    const flower = new Set(), crop = new Set(), forage = new Set();
+    try {
+      const loaded = loadCookOfficial();
+      const items = loaded && loaded.items ? loaded.items : {};
+      for (const k of Object.keys(items)) {
+        const it = items[k];
+        const id = Number(k);
+        if (!it) continue;
+        if (it.kind === 'flower') flower.add(id);
+        if (it.kind === 'crop') crop.add(id);
+        if (it.kind === 'forage') forage.add(id);
+      }
+    } catch { /* catalog optional */ }
+    radarCookSetsCache = { flower, crop, forage };
+    return radarCookSetsCache;
+  };
+
+  // Map a tracked gather node to a non-creature Photon ESP category using packet-side config/type data.
+  const gatherEspCatFor = (n) => {
+    if (!n) return null;
+    const cfgId = Number(n.configId);
+    if (MUSHROOM_GATHER_IDS.has(cfgId)) return 'mushroom';
+    const sets = getRadarCookSets();
+    if (sets.flower.has(cfgId)) return 'flower';
+    if (n.flower && n.flower.source === 'flower') return 'flower';
+    if (n.category === 'shooting-star' || n.category === 'drifting-star') return 'star';
+    if (n.category === 'mineral') return 'ore';
+    // Real trees are entity type 1; type 8 non-material entries are flowers or wildgrass 50000.
+    if (n.category === 'tree' && Number(n.type) !== 8 && !sets.flower.has(cfgId)) return 'tree';
+    if (n.category === 'plant' && (sets.crop.has(cfgId) || sets.forage.has(cfgId) || (n.flower && n.flower.source === 'crop'))) return 'crop';
+    if (n.category === 'chest' || n.category === 'drop') return 'drop';
+    return null;
+  };
+
+  const trackRadarDewEntity = (m) => {
+    if (!m) return false;
+    const cid = numOf(pfield(m, 3), null);
+    if (cid === null || !DEW_RADAR_CONFIG_IDS.has(Number(cid))) return false;
+    const g = varintBigOf(pfield(m, 1));
+    if (g === null) return false;
+    const pos = readLocation(pfield(m, 4));
+    const key = String(g);
+    const prev = radarDewNodes.get(key);
+    let x = pos ? pos.x : null;
+    const y = pos ? pos.y : 0;
+    let z = pos ? pos.z : null;
+    if ((x === null || x === undefined) && prev) x = prev.x;
+    if ((z === null || z === undefined) && prev) z = prev.z;
+    radarDewNodes.set(key, { guid: key, configId: Number(cid), x, y, z, lastSeen: Date.now() });
+    return true;
+  };
+
+  // SceneAllData.f3 SceneNpcData { repeated NpcSyncData sync_data_list = 1 }; NpcSyncData { guid=1, config_id=2, location=5, is_hidden=12 }.
+  const trackSceneNpcs = (sceneAllFields) => {
+    const npcWrap = pfield(sceneAllFields, 3);
+    if (!npcWrap || !npcWrap.m) return;
+    for (const w of npcWrap.m) {
+      if (w.f !== 1 || !w.m) continue;
+      const g = varintBigOf(pfield(w.m, 1));
+      if (g === null) continue;
+      const hidden = numOf(pfield(w.m, 12), 0) || 0;
+      const key = String(g);
+      if (hidden) { radarNpcNodes.delete(key); continue; }
+      const cfgId = numOf(pfield(w.m, 2), 0) || 0;
+      const pos = readLocation(pfield(w.m, 5));
+      radarNpcNodes.set(key, { guid: key, configId: cfgId, x: pos ? pos.x : null, y: pos ? pos.y : 0, z: pos ? pos.z : null, lastSeen: Date.now() });
+    }
+  };
+
   // cmd 5018 s2c EntityDataNotify: f1 = EntityData for one newly spawned or
   // updated entity. Creatures appear here the moment the server spawns them.
   const applyEntityCreateNotify = (body) => {
@@ -1602,6 +1694,7 @@ let lastStellarSeaAt = 0;
     for (const wrap of pfields(root, 1)) {
       if (!wrap.m) continue;
       if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
+      trackRadarDewEntity(wrap.m);
       noteCookStove(wrap.m);
       noteStallEntity(wrap.m);
       notePlanetTreeEntity(wrap.m);
@@ -1638,6 +1731,7 @@ let lastStellarSeaAt = 0;
         // a drop that was picked up, a plant that was harvested.
         cookStoves.delete(guid);
         dailyStallCache.delete(guid);
+        radarDewNodes.delete(guid);
         if (gatherNodes.delete(guid)) {
           stateDirty = true;
           const pg = autoGather.pending;
@@ -1726,6 +1820,9 @@ let lastStellarSeaAt = 0;
       attempted.clear();       // guids are all new after a full scene rebuild
       ghostStrikes.clear();
       gatherNodes.clear();     // scene resources are rebuilt too
+      radarDewNodes.clear();
+      radarNpcNodes.clear();
+      trackSceneNpcs(f);
       shellGatherResetForScene();
       snowdriftGatherResetForScene();
       mushroomGatherResetForScene();
@@ -1760,6 +1857,7 @@ let lastStellarSeaAt = 0;
           const rec = creatureFromEntityData(m);
           if (rec) creatures.set(rec.guid, rec);
           trackGatherNode(gatherNodeFromEntityData(m));
+          trackRadarDewEntity(m);
           noteCookStove(m);
           noteStallEntity(m);
           notePlanetTreeEntity(m);
@@ -3286,6 +3384,7 @@ let lastStellarSeaAt = 0;
         for (const wrap of pfields(root, 1)) {
           if (!wrap.m) continue;
           if (trackGatherNode(gatherNodeFromEntityData(wrap.m))) stateDirty = true;
+      trackRadarDewEntity(wrap.m);
         }
       } catch { /* malformed 5016 */ }
       return;
@@ -12306,8 +12405,12 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         const ci = creatureInfo(c.configId);
         let tReg = null;
         if (typeof c.x === 'number' && typeof c.z === 'number') tReg = terrainCache.regionAt(Number(c.x), Number(c.z));
+        let espCat = null;
+        if (c.kind === 'fish') espCat = 'fish';
+        else if (c.kind === 'insect') espCat = 'insect';
+        else if (c.kind === 'shore') espCat = 'sea';
         points.push({
-          id: String(c.guid), guid: String(c.guid), x: c.x, y: c.y, z: c.z, kind: c.kind,
+          id: String(c.guid), guid: String(c.guid), x: c.x, y: c.y, z: c.z, kind: c.kind, espCat,
           name: c.name, nameZh: (ci && ci.nameZh) || nameZhOf(c.configId) || c.name,
           configId: c.configId, creature: true,
           rarity: ci && ci.rarity ? Number(ci.rarity) : null,
@@ -12317,6 +12420,48 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
           terrainRegion: tReg && tReg.primary ? tReg.primary : null,
           distance: Number.isFinite(distanceToCreature(c)) ? distanceToCreature(c) : null,
         });
+      }
+      const distXZ = (x, z) => (px !== null && pz !== null ? Math.hypot(Number(x) - Number(px), Number(z) - Number(pz)) : null);
+      const baseExtra = (id, espCat, x, y, z, nameZh, cfgId) => ({
+        id, guid: id, x, y: y || 0, z, kind: espCat, espCat, name: nameZh, nameZh,
+        configId: cfgId || 0, creature: false, rarity: null, sizeStar: null, sizeScale: null, colorId: 0, isFishKing: false, distance: distXZ(x, z),
+      });
+      for (const n of gatherNodes.values()) {
+        const espCat = gatherEspCatFor(n);
+        if (!espCat || n.x === null || n.z === null || n.x === undefined || n.z === undefined) continue;
+        const id = String(n.guid);
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        const nm = nameZhOf(n.configId) || n.name || ('#' + n.configId);
+        const pt = baseExtra(id, espCat, n.x, n.y, n.z, nm, n.configId);
+        pt.name = n.name || nm; pt.gatherCategory = n.category;
+        points.push(pt);
+      }
+      for (const n of radarDewNodes.values()) {
+        if (n.x === null || n.z === null || n.x === undefined || n.z === undefined || seenIds.has(n.guid)) continue;
+        seenIds.add(n.guid);
+        points.push(baseExtra(n.guid, 'dew', n.x, n.y, n.z, nameZhOf(n.configId) || '露水', n.configId));
+      }
+      for (const n of radarNpcNodes.values()) {
+        let nx = n.x, ny = n.y, nz = n.z;
+        const ent = entities.get(n.guid);
+        if (ent && typeof ent.x === 'number' && typeof ent.z === 'number') { nx = ent.x; ny = ent.y; nz = ent.z; }
+        if (nx === null || nz === null || nx === undefined || nz === undefined || seenIds.has(n.guid)) continue;
+        seenIds.add(n.guid);
+        points.push(baseExtra(n.guid, 'npc', nx, ny, nz, nameZhOf(n.configId) || ('NPC' + (n.configId ? '·' + n.configId : '')), n.configId));
+      }
+      for (const p of otherPlayers.values()) {
+        if (playerUid !== null && String(p.uid) === String(playerUid)) continue;
+        if (!p.sticky && now - p.lastSeen > 30000) continue;
+        const ent = p.entityId !== null && p.entityId !== undefined ? entities.get(String(p.entityId)) : null;
+        if (!ent || typeof ent.x !== 'number' || typeof ent.z !== 'number') continue;
+        const id = 'player-' + p.uid;
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        if (p.entityId !== null && p.entityId !== undefined) seenIds.add(String(p.entityId));
+        const pt = baseExtra(id, 'player', ent.x, ent.y, ent.z, p.name || '其他玩家', 0);
+        pt.isOtherPlayer = true; pt.entityId = String(p.entityId);
+        points.push(pt);
       }
       for (const e of entities.values()) {
         if (e.id === playerEntityId || e.x === null || e.z === null) continue;
@@ -12328,6 +12473,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         radius, origin: { x: 0, z: 0 },
         player: px === null ? null : { x: px, y: py === null || py === undefined ? 0 : py, z: pz, yaw: pyaw },
         points,
+        categories: RADAR_ESP_CATEGORIES,
         teleport: {
           canReturn: !!radarTpState.origin,
           origin: radarTpState.origin ? { ...radarTpState.origin } : null,
