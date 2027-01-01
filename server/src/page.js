@@ -733,8 +733,8 @@ const PAGE = `<!doctype html>
         <strong style='font-size:12px'>本组统一设定</strong>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='自动搜寻远处目标并瞬移寻址的半径（默认抄自 Photon seek_radius=120m）'>搜索半径
           <input type='number' id='grpStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
-        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
-          <input type='number' id='grpStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认 4m，参考 Photon 静默采集 silent_range=4m）'>原地作业半径
+          <input type='number' id='grpStaminaNearM' min='1' max='30' step='0.5' value='4' style='width:62px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
           <input type='checkbox' id='grpStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
@@ -810,8 +810,8 @@ const PAGE = `<!doctype html>
         <strong style='font-size:12px'>本组统一设定</strong>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='自动搜寻远处目标并瞬移寻址的半径（默认抄自 Photon seek_radius=120m）'>搜索半径
           <input type='number' id='grpNoStaminaRangeM' min='5' max='500' step='5' value='120' style='width:66px'> 米</label>
-        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认抄自 Photon gather_range/loot_range=6.5m）'>原地作业半径
-          <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='6.5' style='width:62px'> 米</label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='在该距离内原地直接作业、不再瞬移靠近的半径（默认 4m，参考 Photon 静默采集 silent_range=4m）'>原地作业半径
+          <input type='number' id='grpNoStaminaNearM' min='1' max='30' step='0.5' value='4' style='width:62px'> 米</label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='统一控制本组功能的自动瞬移寻址；关闭后只处理原地作业半径内的目标'>自动瞬移
           <input type='checkbox' id='grpNoStaminaTeleport' checked></label>
         <label class='field' style='flex-direction:row;align-items:center;gap:4px' title='开启后掉落物优先合并为一个 cmd 990 包批量拾取（最多 6 个），分项不再重复设置'>合并批量拾取
@@ -3312,7 +3312,7 @@ async function saveCollectGroup(gk) {
     const r = await post('/api/collect-group', {
       group: gk,
       rangeM: Number(elR.value) || 120,
-      gatherRangeM: Number(elN.value) || 6.5,
+      gatherRangeM: Number(elN.value) || 4,
       batch990: elB.checked === true,
       teleport: elT.checked === true,
     });
