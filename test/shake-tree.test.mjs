@@ -10,7 +10,7 @@ import { pbVarint, pbMessage, pbBytes } from '../server/src/proto-build.js';
 const treeEnt = (guid, x, z, availShake) => Buffer.concat([
   pbVarint(1, guid), pbVarint(2, 1), pbVarint(3, 50295),
   pbMessage(4, [pbMessage(100, [pbMessage(1, [pbVarint(1, x), pbVarint(3, z)])])]),
-  pbMessage(40, [pbVarint(4, availShake)]),
+  pbMessage(40, [pbMessage(2, [Buffer.from('0100', 'hex')]), pbVarint(4, availShake)]),
 ]);
 const drop909 = (srcGuid, dropGuid) => Buffer.concat([
   pbMessage(1, [pbVarint(1, srcGuid), pbVarint(2, 50295)]),

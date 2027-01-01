@@ -154,7 +154,7 @@ test('furniture decoration with f48 dropped_player_uid (no f45) counts as player
   h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false, ignoreDropped: true, rangeM: 120, gatherRangeM: 6.5 });
   for (let i = 0; i < 50; i++) t.mock.timers.tick(10);
   assert.equal(listOf(framesAt, 943).length, 0, 'player-placed decoration skipped when ignoreDropped=true');
-  assert.equal(h.dec.lootPickupState.dropsLive, 1, 'decoration still tracked as drop node');
+  assert.equal(h.dec.lootPickupState.dropsLive, 0, 'player-placed decoration excluded from dropsLive loot count');
   h.dec.setLootPickup({ batch990: false, enabled: false });
   h.dec.setLootPickup({ batch990: false, enabled: true, teleport: false, ignoreDropped: false });
   assert.ok(stepUntil(t, () => listOf(framesAt, 943).length >= 1, 1000), 'included again when ignoreDropped=false');
