@@ -841,7 +841,6 @@ export function createDecoder(options = {}) {
   const quickFoodSlots = new Map(); // slot index -> { guid, at } (s2c cmd 3931 FoodQuickBarNotify)
   const badFoodUntil = new Map(); // guid -> ms; rejected with retcode 601, skip for a while
   let attackTemplate = null;      // raw field chunks of a real c2s cmd 125
-  const dailyLearnedSamples = new Map(); // cmdId(number) -> Set(bodyHex), persisted
   const dailyCodexCache = new Map(); // subType -> Map(level -> takenBool)
   let dailyExpressCache = null;
   let dailyChefLevelCache = 0;
@@ -6602,7 +6601,6 @@ export function createDecoder(options = {}) {
         sceneEntities,
         creatures: [...creatures.values()],
         attackTemplate: attackTemplate ? attackTemplate.map((e) => ({ f: e.f, raw: e.raw.toString('hex') })) : null,
-        dailyLearnedSamples: [...dailyLearnedSamples.entries()].map(([cmd, set]) => [cmd, [...set]]),
         dailyStateCache: {
           codex: [...dailyCodexCache.entries()].map(([sub, lv]) => [sub, [...lv.entries()]]),
           express: dailyExpressCache ? { level: dailyExpressCache.level, claimed: [...dailyExpressCache.claimed] } : null,
@@ -6808,14 +6806,6 @@ export function createDecoder(options = {}) {
           const clean = learnedSwingTemplates.findIndex((x) => x.kind === t.kind && x.f2 === t.f2 && x.isShovel === !!t.isShovel);
           if (clean >= 0) learnedSwingTemplates[clean] = { ...t, isShovel: !!t.isShovel };
           else learnedSwingTemplates.push({ ...t, isShovel: !!t.isShovel });
-        }
-      }
-      if (Array.isArray(data.dailyLearnedSamples)) {
-        for (const pair of data.dailyLearnedSamples) {
-          if (Array.isArray(pair) && Number.isInteger(pair[0]) && Array.isArray(pair[1])) {
-            const hexes = pair[1].filter((h) => typeof h === 'string').slice(0, 4);
-            if (hexes.length) dailyLearnedSamples.set(pair[0], new Set(hexes));
-          }
         }
       }
       if (data.dailyStateCache && typeof data.dailyStateCache === 'object') {
@@ -8319,7 +8309,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
   let dailyRspSeq = 0;
   let dailyMailSeq = 0;
   const dailyRspTracked = new Set([2953, 2903, 1710, 10218, 10210, 9215, 1239, 1243, 1237, 3938, 11454, 11462, 11466, 11469, 11471, 11606, 9856, 11164, 8704, 10006]);
-  const dailyLearnCmdSet = new Set();
   const dailyMailMap = new Map();
   const dailyMailCooldown = new Map();
   let dailySeasonIds = [];
@@ -8364,18 +8353,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     dailyMailMap.set(idStr, { idStr, idBig, attachCount: items.length || 1, seq: ++dailyMailSeq, at: nowMs });
   }
   function trackDailyTraffic(direction, cmdId, body) {
-    if (direction === 'c2s') {
-      if (dailyLearnCmdSet.has(Number(cmdId))) {
-        const hex = Buffer.from(body || Buffer.alloc(0)).toString('hex');
-        if (!dailyLearnedSamples.has(Number(cmdId))) dailyLearnedSamples.set(Number(cmdId), new Set());
-        const s = dailyLearnedSamples.get(Number(cmdId));
-        s.delete(hex); s.add(hex);
-        while (s.size > 4) { const first = s.values().next().value; s.delete(first); }
-        stateDirty = true;
-        dlog('daily', 'learned sample for cmd ' + cmdId + ' (' + Buffer.from(body).length + 'B)');
-      }
-      return;
-    }
     if (direction !== 's2c') return;
     const nowMs = Date.now();
     if (dailyRspTracked.has(Number(cmdId))) {
@@ -8696,58 +8673,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
       stateDirty = true;
     } catch { /* malformed activity center notify */ }
   }
-  const DAILY_TEMPLATE_CMDS = {};
   const DAILY_SOURCE_ORDER = ['act', 'lomi', 'market', 'chef', 'hab', 'wheel', 'codex', 'mail', 'season', 'tree', 'express', 'stall'];
-
-  async function runDailyTemplateModule(key, run) {
-    const cmds = DAILY_TEMPLATE_CMDS[key] || [];
-    // Special: season tracker IDs from live 11162 with field number matched by sample value
-    if (key === 'season' && cmds.length && dailySeasonIds.length) {
-      const sset = dailyLearnedSamples.get(11163);
-      if (sset && sset.size) {
-        const sampleHex = [...sset][0];
-        const sampleBuf = Buffer.from(sampleHex, 'hex');
-        const sroot = parseDeep(sampleBuf);
-        const sfields = rawFields(sampleBuf);
-        let paramF = 0;
-        for (const e of sroot) if (e.w === 0 && dailySeasonIds.includes(Number(e.v))) { paramF = e.f; break; }
-        if (!paramF) { for (const e of sroot) if (e.w === 0) { paramF = e.f; break; } }
-        if (paramF) {
-          const baseParts = sfields.filter((e) => e.f !== paramF).map((e) => Buffer.from(e.raw));
-          const ids = dailySeasonIds.slice(0, 20);
-          let ok = 0;
-          for (const tid of ids) {
-            if (run.stop) break;
-            const body = Buffer.concat([...baseParts, pbVarint(paramF, tid)]);
-            const s = dailyRspSeq;
-            sendDaily(11163, body);
-            const r = await waitDailyRsp(11164, s, 1500, run);
-            if (r && r.ret === 0) ok += 1;
-            await dailySleep(350, run);
-          }
-          return { ok, note: '按当前赛季任务列表代入 ' + ids.length + ' 个 TrackerId，成功 ' + ok + ' 项' };
-        }
-      }
-    }
-    // Generic learned-template replay (bounded, paced, server validated)
-    const samples = [];
-    for (const c of cmds) {
-      const set = dailyLearnedSamples.get(c);
-      if (set) for (const hex of set) samples.push({ cmd: c, hex });
-    }
-    if (!samples.length) return { ok: 0, note: '未学到模板（请在游戏里手动领一次该模块奖励，自动记录后即可回放）' };
-    const capped = samples.slice(0, 8);
-    let ok = 0;
-    for (const s of capped) {
-      if (run.stop) break;
-      const s0 = dailyRspSeq;
-      sendDaily(s.cmd, Buffer.from(s.hex, 'hex'));
-      const r = await waitDailyRsp(s.cmd + 1, s0, 1500, run);
-      if (r && r.ret === 0) ok += 1;
-      await dailySleep(450, run);
-    }
-    return { ok, note: '模板回放 ' + capped.length + ' 个样本，返回成功 ' + ok + ' 个（已领过的会被服务器拒掉）' };
-  }
 
   async function runDailyHab(run) {
     let ok = 0, tried = 0;
@@ -8905,7 +8831,7 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
         dailyRun.results[key] = { ok: 0, status: 'running', note: '正在领取...' };
         stateDirty = true;
         try {
-          const fn = DAILY_BUILTIN[key] || ((r) => runDailyTemplateModule(key, r));
+          const fn = DAILY_BUILTIN[key];
           const out = await fn(run);
           dailyRun.results[key] = { ok: out.ok || 0, status: run.stop ? 'skip' : 'done', note: out.note || '' };
         } catch (err) {
@@ -8924,11 +8850,6 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     }
   }
   function startDailyClaim(opts = {}) {
-    if (opts && opts.forgetSamples) {
-      dailyLearnedSamples.clear();
-      stateDirty = true;
-      return { ok: true, state: api.getDailyClaimState() };
-    }
     if (dailyRun.running) return { ok: false, error: '每日领取正在运行中', state: api.getDailyClaimState() };
     // Optional sources contract: omitted means the 6 built-in modules; an array
     // must contain only known source keys (unknown entries are rejected, not dropped).
@@ -11551,14 +11472,10 @@ if (data.lootPickup && typeof data.lootPickup === 'object') {
     startDailyClaim: (opts) => startDailyClaim(opts || {}),
     stopDailyClaim: () => stopDailyClaim(),
     getDailyClaimState: () => {
-      const sources = DAILY_SOURCE_ORDER.map((k) => {
-        const learnedSamples = (DAILY_TEMPLATE_CMDS[k] || []).reduce((n, c) => n + (dailyLearnedSamples.get(c) ? dailyLearnedSamples.get(c).size : 0), 0);
-        return {
-          key: k, label: DAILY_LABELS_ZH[k] || k, builtin: !!DAILY_BUILTIN[k], learnedSamples,
-          ready: !!DAILY_BUILTIN[k] || learnedSamples > 0,
-          result: dailyRun.results[k] || null,
-        };
-      });
+      const sources = DAILY_SOURCE_ORDER.map((k) => ({
+        key: k, label: DAILY_LABELS_ZH[k] || k, builtin: !!DAILY_BUILTIN[k], ready: !!DAILY_BUILTIN[k],
+        result: dailyRun.results[k] || null,
+      }));
       const currentKey = Object.keys(dailyRun.results).find((k) => dailyRun.results[k] && dailyRun.results[k].status === 'running') || '';
       return {
         running: dailyRun.running,
