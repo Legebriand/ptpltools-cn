@@ -604,40 +604,6 @@ const PAGE = `<!doctype html>
     <div class='page-panel active' id='page-collect' data-page='collect'>
       <section class='card'>
         <div class='card-head'>
-          <img src='/ui/app-cook.webp' alt=''>
-          <h2>无需瞬移 · 不消耗体力</h2>
-          <span class='sub'>自动进食</span>
-        </div>
-      <div class='tool'>
-        <div class='tool-head'>
-          <img src='/ui/app-cook.webp' alt=''>
-          <div class='tool-title'>
-            <div class='tool-title-row'><strong>自动进食</strong><span class='tool-live' id='autoEatLive'>体力 -/- · 食物 0</span></div>
-            <span>静默进食（直连 1619）：自动方案先用便携餐格 0–2 再按背包体力恢复从高到低吃；开启「吃固定料理」则只吃下拉选中的背包料理（两种方案互斥）</span>
-          </div>
-          <label class='switch'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
-        </div>
-        <div class='row'>
-          <label class='field'>力气 ≤
-            <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
-          </label>
-          <span class='sub' style='margin:0'>时进食</span>
-        </div>
-        <div class='row' style='gap:12px'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatGold'> <span>使用金色食物</span></label>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatEdible'> <span>使用可食用素材（水果、蔬菜等作物）</span></label>
-        </div>
-        <div class='row' style='gap:8px;flex-wrap:wrap;align-items:center'>
-          <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatFixedMode'> <span>吃固定料理</span></label>
-          <label class='field' style='flex:1;min-width:200px'>背包料理
-            <select id='autoEatFixedDish'></select>
-          </label>
-        </div>
-        <div class='sub' id='autoEatState'>已关闭</div>
-      </div>
-      </section>
-      <section class='card'>
-        <div class='card-head'>
           <img src='/ui/app-creature.webp' alt=''>
           <h2>无需瞬移 · 消耗体力</h2>
           <span class='sub'>自动捕捉 · 捕捉飞流星</span>
@@ -1234,6 +1200,32 @@ const PAGE = `<!doctype html>
         <button class='btn coral' id='resyncNow'>立即重同步</button>
       </div>
       <div class='sub' id='autoRefreshState'>已关闭</div>
+    </section>
+    <section class='card focus-card'>
+      <div class='card-head'>
+        <img src='/ui/app-cook.webp' alt=''>
+        <h2>自动进食</h2>
+        <span class='sub' id='autoEatLive'>体力 -/- · 食物 0</span>
+        <label class='switch' style='margin-left:auto'><input type='checkbox' id='autoEat'><span class='slider'></span></label>
+      </div>
+      <div class='sub' style='margin-bottom:8px'>静默进食（直连 1619）：自动方案先用便携餐格 0–2 再按背包体力恢复从高到低吃；开启「吃固定料理」则只吃下拉选中的背包料理（两种方案互斥）</div>
+      <div class='row'>
+        <label class='field'>力气 ≤
+          <input type='number' id='autoEatThreshold' min='0' max='50' step='1' value='5'>
+        </label>
+        <span class='sub' style='margin:0'>时进食</span>
+      </div>
+      <div class='row' style='gap:12px;flex-wrap:wrap'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatGold'> <span>使用金色食物</span></label>
+        <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatEdible'> <span>使用可食用素材（水果、蔬菜等作物）</span></label>
+      </div>
+      <div class='row' style='gap:8px;flex-wrap:wrap;align-items:center'>
+        <label class='field' style='flex-direction:row;align-items:center;gap:6px'><input type='checkbox' id='autoEatFixedMode'> <span>吃固定料理</span></label>
+        <label class='field' style='flex:1;min-width:180px'>背包料理
+          <select id='autoEatFixedDish'></select>
+        </label>
+      </div>
+      <div class='sub' id='autoEatState'>已关闭</div>
     </section>
     <section class='card focus-card'>
       <div class='card-head'>
