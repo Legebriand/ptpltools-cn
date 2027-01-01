@@ -1200,34 +1200,25 @@ const PAGE = `<!doctype html>
       <div class='card-head'>
         <img src='/ui/app-season.webp' alt=''>
         <h2>自动刷新场景</h2>
-        <span class='sub'>抓空后重载场景触发刷怪</span>
+        <label class='switch' style='margin-left:auto'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
       </div>
-        <div class='tool' style='margin-bottom:0'>
-          <div class='tool-head'>
-            <img src='/ui/app-season.webp' alt=''>
-            <div class='tool-title'>
-              <strong>自动刷新场景</strong>
-              <span>通过 cmd 5026 原地重载当前场景数据（无加载界面），或往返 10030 辅助场景</span>
-            </div>
-            <label class='switch'><input type='checkbox' id='autoRefresh'><span class='slider'></span></label>
-          </div>
-          <div class='row'>
-            <label class='field'>模式
-              <select id='refreshMode'>
-                <option value='resync'>原地重同步同一场景</option>
-                <option value='switch'>10030 场景往返</option>
-              </select>
-            </label>
-            <label class='field'>空场延迟 (ms)
-              <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
-            </label>
-          </div>
-          <div class='row'>
-            <button class='btn' id='refreshNow'>立即刷新场景</button>
-            <button class='btn coral' id='resyncNow'>立即重同步</button>
-          </div>
-          <div class='sub' id='autoRefreshState'>已关闭</div>
-        </div>
+      <div class='sub' style='margin-bottom:8px'>抓空后重载场景触发刷怪：cmd 5026 原地重载（无加载界面），或往返 10030 辅助场景</div>
+      <div class='row'>
+        <label class='field'>模式
+          <select id='refreshMode'>
+            <option value='resync'>原地重同步同一场景</option>
+            <option value='switch'>10030 场景往返</option>
+          </select>
+        </label>
+        <label class='field'>空场延迟 (ms)
+          <input type='number' id='refreshDelay' min='500' max='15000' step='100' value='2000'>
+        </label>
+      </div>
+      <div class='row'>
+        <button class='btn' id='refreshNow'>立即刷新场景</button>
+        <button class='btn coral' id='resyncNow'>立即重同步</button>
+      </div>
+      <div class='sub' id='autoRefreshState'>已关闭</div>
     </section>
     <section class='card focus-card'>
       <div class='card-head'>
