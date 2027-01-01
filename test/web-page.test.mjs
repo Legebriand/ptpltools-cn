@@ -349,11 +349,11 @@ test('inline page script renders upstream features in Chinese using real state s
   let rows = byId.get('creatures').children;
   assert.equal(rows.length, 2);
   assert.equal(rows[0].children.length, 9, 'creature row has 9 cells');
-  assert.equal(rows[0].children[2].textContent, '普通', 'rarity 1 shows 普通');
-  assert.equal(rows[0].children[3].textContent, '3★', 'sizeStar 3 shows 3★ in its own column');
+  assert.equal(rows[0].children[2].textContent, '金', 'higher rarity sorted first (金 before 普通)');
+  assert.equal(rows[0].children[3].textContent, '1★', 'sizeStar column shows own star');
   assert.equal(rows[0].children[8].children[0].textContent, '捕捉', 'capture button in 9th cell');
-  assert.equal(rows[1].children[2].textContent, '金');
-  assert.equal(rows[1].children[3].textContent, '1★');
+  assert.equal(rows[1].children[2].textContent, '普通');
+  assert.equal(rows[1].children[3].textContent, '3★');
 
   byId.get('creatureRarityFilter').value = '1';
   ui.renderCreatures(two);
@@ -378,4 +378,14 @@ test('inline page script renders upstream features in Chinese using real state s
   const ctb = byId.get('creatures');
   const row = ctb.children[0];
   assert.ok(String(row.children[0].textContent).includes('♛'), 'fish king marker updates through domKey cache');
+  // Verify realtime creature list sorting: rarity desc, then sizeStar desc
+  ui.renderCreatures([
+    { guid: 'r1a', configId: 1, name: 'R1', nameZh: '普通三星', rarity: 1, sizeStar: 3, kind: 'fish', x: 1, z: 1, distance: 1 },
+    { guid: 'r3s1', configId: 2, name: 'R3s1', nameZh: '金一星', rarity: 3, sizeStar: 1, kind: 'fish', x: 1, z: 1, distance: 1 },
+    { guid: 'unk', configId: 3, name: 'U', nameZh: '未知稀有', rarity: null, sizeStar: 3, kind: 'fish', x: 1, z: 1, distance: 1 },
+    { guid: 'r3s3', configId: 4, name: 'R3s3', nameZh: '金三星', rarity: 3, sizeStar: 3, kind: 'fish', x: 1, z: 1, distance: 5 },
+  ]);
+  const sortedRows = byId.get('creatures').children;
+  const sortedNames = Array.from(sortedRows).map((tr) => tr.children[0].textContent);
+  assert.deepEqual(Array.from(sortedNames), ['金三星', '金一星', '普通三星', '未知稀有'], 'sorted rarity desc then sizeStar desc, unknown rarity last: ' + JSON.stringify(sortedNames));
 });

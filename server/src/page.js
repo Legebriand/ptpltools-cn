@@ -1883,6 +1883,18 @@ function renderCreatures(list) {
     if (regionFilter !== 'all') { const tl = Array.isArray(c.terrainLayers) ? c.terrainLayers : []; if (tl.indexOf(regionFilter) < 0) return false; }
     return true;
   });
+  // Sort: rarity high->low (unknown last), then sizeStar high->low, then nearest first.
+  const sorted = filtered.slice().sort((a, b) => {
+    const ra = a.rarity === null || a.rarity === undefined ? -1 : Number(a.rarity);
+    const rb = b.rarity === null || b.rarity === undefined ? -1 : Number(b.rarity);
+    if (rb !== ra) return rb - ra;
+    const sa = Number(a.sizeStar) || 0, sb = Number(b.sizeStar) || 0;
+    if (sb !== sa) return sb - sa;
+    const da = a.distance === null || a.distance === undefined ? Infinity : Number(a.distance);
+    const db = b.distance === null || b.distance === undefined ? Infinity : Number(b.distance);
+    if (da !== db) return da - db;
+    return String(a.guid).localeCompare(String(b.guid));
+  });
   let countText = '';
   if (filtered.length === list.length) { if (list.length) countText = '(' + list.length + ')'; }
   else countText = '(' + filtered.length + '/' + list.length + ')';
@@ -1890,7 +1902,7 @@ function renderCreatures(list) {
   const tb = $('creatures');
   // G.4 cache exception / F.2: skip rebuilding up to 120 rows when inputs unchanged.
   let domKey = filter + '|' + starFilter + '|' + regionFilter + '|' + list.length + '|' + filtered.length + ':';
-  for (const c of filtered.slice(0, 120)) {
+  for (const c of sorted.slice(0, 120)) {
     domKey += c.guid + ':' + (c.nameZh || c.name) + ':' + c.rarity + ':' + (c.sizeStar || 0) + ':' + c.kind + ':' + c.configId + ':' + (c.distance === null || c.distance === undefined ? '-' : c.distance.toFixed(1)) + ':' + (c.x === null ? '-' : c.x) + ':' + (c.z === null ? '-' : c.z) + ':' + (c.isFishKing ? 1 : 0) + ':' + (c.colorId || 0) + ':' + (c.terrainRegion || '') + ':' + (c.heightDiff || 0) + ',';
   }
   if (domKey === lastCreaturesDomKey) return;
@@ -1904,7 +1916,7 @@ function renderCreatures(list) {
     tb.innerHTML = '<tr><td colspan="9" class="empty">没有符合筛选条件的生物</td></tr>';
     return;
   }
-  for (const c of filtered.slice(0, 120)) {
+  for (const c of sorted.slice(0, 120)) {
     const dispName = c.nameZh || c.name || ('#' + c.guid);
     const tr = document.createElement('tr');
     tr.innerHTML = '<td></td><td></td><td></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td></td>';
